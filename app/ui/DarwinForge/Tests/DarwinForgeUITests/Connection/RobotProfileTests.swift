@@ -166,9 +166,15 @@ final class RobotProfileTests: XCTestCase {
                        "Gen2 게이트에 OP2 마커가 남으면 실기 기동이 거부된다")
         // systemd 자동실행 정지 — killall 재스폰(Restart=on-failure) 방지.
         XCTAssertTrue(script.contains("sudo -n systemctl stop darwin-demo"))
-        // OP2 스크립트에는 systemctl 미포함 (자동실행 유닛 없음 — 회귀 방지).
-        XCTAssertFalse(RobotSetupCommand.walkLabRobotisStart(profile: .op2)
-            .contains("systemctl stop"))
+        // 데몬 기동 = systemd restart (User=root — nohup 백그라운드 sudo 티켓 문제 회피).
+        XCTAssertTrue(script.contains("sudo -n systemctl restart darwin-demo"))
+        XCTAssertTrue(script.contains("DF_READY_START=unit_restart_failed"))
+        XCTAssertFalse(script.contains("nohup sudo -n \"$BIN\""),
+                       "Gen2 는 nohup 백그라운드 sudo 를 쓰지 않는다(티켓 미상속)")
+        // OP2 스크립트: systemctl 미포함, nohup 경로 유지 (회귀 방지).
+        let op2 = RobotSetupCommand.walkLabRobotisStart(profile: .op2)
+        XCTAssertFalse(op2.contains("systemctl"))
+        XCTAssertTrue(op2.contains("nohup sudo -n \"$BIN\""))
     }
 
     // MARK: - 자동실행 demo 원상 복구 (FR-4)

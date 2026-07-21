@@ -450,9 +450,7 @@ public enum RobotSetupCommand {
     # 실기 F8: progress 파일은 root 소유(이전 demo 인스턴스가 기록, sticky /tmp 라 rm 불가)
     # 라 stale "walklab-active" 가 남는다. 시작 시각을 기록해 mtime 게이트로 무효화한다.
     DF_START_TS=$(date +%s)
-    # nohup 이 sudo 를 감싸야 비대화형 SSH 에서 동작 (sudo nohup 은 nohup 이 NOPASSWD 화이트리스트에
-    # 없어 비밀번호 프롬프트 → 실패). demo 바이너리는 NOPASSWD 등록됨.
-    nohup sudo -n "$BIN" >/tmp/df-demo.log 2>&1 &
+    \#(demoLaunchFragment(profile: profile))
     sleep 1
 
     PROC=$(pgrep -x "$(basename "$BIN")" 2>/dev/null)
@@ -558,6 +556,29 @@ public enum RobotSetupCommand {
     static func autostartStopFragment(profile: RobotProfile) -> String {
         guard let unit = profile.bootAutostartUnit else { return ":" }
         return "sudo -n systemctl stop \(unit) 2>/dev/null   # 자동실행 유닛 정지(재스폰 방지)"
+    }
+
+    /// **demo 기동 fragment (2026-07-21 실기)** — 기종별 데몬 실행 방식.
+    ///
+    /// OP2: `nohup sudo -n "$BIN" &` (NOPASSWD demo 화이트리스트, 종전 동작).
+    /// Gen2: systemd `darwin-demo.service`(User=root) 재시작 — nohup 백그라운드 sudo 는
+    /// 워밍업 티켓을 상속 못 받아 "암호 필요"로 실패했다(실기 df-demo.log 확인). systemctl
+    /// 은 **포그라운드** sudo 라 워밍업 티켓을 재사용하고, 데몬이 root 로 떠 이후 sudo 문제도
+    /// 원천 회피한다. 유닛 ExecStart 가 곧 `$BIN`(마커 검증한 그 바이너리)이라 경로 일치.
+    static func demoLaunchFragment(profile: RobotProfile) -> String {
+        if let unit = profile.bootAutostartUnit {
+            return """
+            # Gen2: systemd 유닛(User=root) 재시작 — 데몬이 /tmp/df-pilot-mode(=walklab) 읽음.
+            if ! sudo -n systemctl restart \(unit) 2>/tmp/df-demo.log; then
+              echo "DF_READY_START=unit_restart_failed"
+              echo "systemd \(unit) 재시작 실패 — sudo 권한/유닛 상태 확인"
+              cat /tmp/df-demo.log 2>/dev/null
+              exit 5
+            fi
+            """
+        }
+        // OP2: nohup 이 sudo 를 감싸야 비대화형 SSH 에서 동작 (demo 바이너리 NOPASSWD 등록).
+        return #"nohup sudo -n "$BIN" >/tmp/df-demo.log 2>&1 &"#
     }
 
     /// **자동실행 demo 원상 복구 (2026-07-21, Gen2 FR-4)** — 세팅 실패 시 부팅 자동실행
