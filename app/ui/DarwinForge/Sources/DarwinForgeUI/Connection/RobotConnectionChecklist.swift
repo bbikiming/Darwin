@@ -77,13 +77,17 @@ public enum RobotConnectionChecklist {
         case .demoBinary:
             let candidates = demoBinaryCandidatePaths(profile: profile)
                 .map { "\"\($0)\"" }.joined(separator: " ")
+            // 성공 버전 마커는 프로파일 정의 (기동 게이트와 동일 기준 — 판정 어긋남 방지).
+            let markerChain = profile.demoPatchMarkers
+                .map { "grep -qa \"\($0)\" \"$BIN\" 2>/dev/null" }
+                .joined(separator: " && ")
             return """
             BIN=""; for b in \(candidates); do \
             if [ -x "$b" ]; then BIN="$b"; break; fi; done; \
             if [ -z "$BIN" ]; then echo "DF_DEMO=missing"; else \
             echo "DF_DEMO=$BIN"; \
             echo "DF_DEMO_FILE=$(file -b "$BIN" 2>/dev/null | head -1)"; \
-            if grep -qa "ROBOTIS onboard brokerage, switch fix" "$BIN" 2>/dev/null; \
+            if \(markerChain); \
             then echo "DF_DEMO_PATCH=ok"; else echo "DF_DEMO_PATCH=missing"; fi; fi
             """
 

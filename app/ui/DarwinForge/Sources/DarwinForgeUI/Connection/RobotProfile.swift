@@ -38,6 +38,10 @@ public struct RobotProfile: Identifiable, Equatable, Sendable {
     public let frameworkRootCandidates: [String]
     /// demo 바이너리명 후보 (우선순위 순) — OP2 는 `demo-pilot` 우선, Gen2 는 `demo`.
     public let demoBinaryNames: [String]
+    /// WalkLab 성공 버전 판정 마커 — 바이너리 안에 **모두** 존재해야 기동 허용.
+    /// OP2: 주입 로그 문장. Gen2(ARM64 포트, 2026-07-21 실기 확인): 주입 문장이 없고
+    /// 클래스명 + ACK 파일 경로 문자열이 정본.
+    public let demoPatchMarkers: [String]
     public let sudoMode: SudoMode
     /// CM 보드 시리얼 디바이스 경로.
     public let serialDevice: String
@@ -45,8 +49,10 @@ public struct RobotProfile: Identifiable, Equatable, Sendable {
     public let cameraDevice: String
     /// `file` 판정에서 요구할 아키텍처 토큰 (예: "aarch64"). nil 이면 존재만 확인.
     public let expectedArchToken: String?
-    /// 부팅 시 rc.local 류가 demo 를 자동 기동하는 기종 — 세팅 실패 시 원상 복구 대상.
-    public let bootAutostartsDemo: Bool
+    /// 부팅 자동실행 systemd 유닛명 (예: "darwin-demo"). 세팅 시 `systemctl stop` 으로
+    /// 정지(killall 은 Restart=on-failure 재스폰 위험 — 2026-07-21 실기 확인), 실패 시
+    /// `systemctl start` 로 원상 복구. nil = 자동실행 없음(OP2).
+    public let bootAutostartUnit: String?
     /// LAN(5530 forge-bridge) 경로 지원 여부 — Gen2 는 SSH 온보드 전용.
     public let supportsLanBridge: Bool
 
@@ -63,11 +69,12 @@ public struct RobotProfile: Identifiable, Equatable, Sendable {
         mdnsNamePrefixes: [],
         frameworkRootCandidates: ["$HOME/Framework", "$HOME/darwin", "/darwin", "/robotis"],
         demoBinaryNames: ["demo-pilot", "demo"],
+        demoPatchMarkers: ["ROBOTIS onboard brokerage, switch fix"],
         sudoMode: .passwordless,
         serialDevice: "/dev/ttyUSB0",
         cameraDevice: "/dev/video0",
         expectedArchToken: nil,
-        bootAutostartsDemo: false,
+        bootAutostartUnit: nil,
         supportsLanBridge: true
     )
 
@@ -90,11 +97,14 @@ public struct RobotProfile: Identifiable, Equatable, Sendable {
         mdnsNamePrefixes: ["darwin-m2"],
         frameworkRootCandidates: ["$HOME/darwin", "/robotis", "$HOME/Framework", "/darwin"],
         demoBinaryNames: ["demo", "demo-pilot"],
+        // 2026-07-21 실기 strings 확인: ARM64 포트엔 OP2 주입 문장이 없다 — 클래스명 +
+        // 14-token ACK 파일 경로가 브로커리지 포함의 정본 증거.
+        demoPatchMarkers: ["WalkLabBrokerage", "/tmp/df-walklab-ack"],
         sudoMode: .password,
         serialDevice: "/dev/ttyUSB0",
         cameraDevice: "/dev/video99",
         expectedArchToken: "aarch64",
-        bootAutostartsDemo: true,
+        bootAutostartUnit: "darwin-demo",
         supportsLanBridge: false
     )
 
@@ -118,6 +128,9 @@ public struct RobotProfile: Identifiable, Equatable, Sendable {
     public var defaultHost: String {
         hostCandidates.first ?? DFConnectionConstants.robotEthernetIP
     }
+
+    /// 부팅 자동실행 demo 기종 여부 — 세팅 실패 시 원상 복구 대상.
+    public var bootAutostartsDemo: Bool { bootAutostartUnit != nil }
 
     /// demo 디렉터리 후보 (프레임워크 루트 + 고정 하위 경로).
     public var demoSearchDirs: [String] {

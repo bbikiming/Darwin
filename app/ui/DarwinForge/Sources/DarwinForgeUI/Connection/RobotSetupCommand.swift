@@ -432,6 +432,7 @@ public enum RobotSetupCommand {
     echo "▶ /tmp/df-pilot-mode = walklab"
 
     echo "▶ 이전 데모 종료 + 카메라/장치 해제 대기"
+    \#(autostartStopFragment(profile: profile))
     sudo killall demo demo-pilot walk_demo action_editor 2>/dev/null
     # **fix (2026-06-02)**: 이전 demo 가 카메라(/dev/video0)를 쥔 채라 0.3s 로는 해제 전에
     # 새 demo 가 떠 "VIDIOC_S_FMT busy" 로 크래시했다. 프로세스 종료 + 카메라 해제까지 대기.
@@ -524,6 +525,12 @@ public enum RobotSetupCommand {
     /// 하드코딩(demo-pilot 우선 → demo 폴백)과 동일 구조. `OLD_PATCH` 는 첫 발견만
     /// 유지(비-첫 루프 guard — 종전 2)번 루프와 동일).
     static func demoBinarySearchBlock(profile: RobotProfile) -> String {
+        // 성공 버전 판정 — 프로파일 마커 **전부** 매치해야 한다 (AND 체인).
+        // OP2: 주입 로그 문장 1개(종전과 동일). Gen2: 클래스명 + ACK 경로(ARM64 포트엔
+        // OP2 주입 문장이 없음 — 2026-07-21 실기 strings 확인).
+        let markerChain = profile.demoPatchMarkers
+            .map { "grep -qa \"\($0)\" \"$d\" 2>/dev/null" }
+            .joined(separator: " && ")
         var blocks: [String] = []
         for (idx, name) in profile.demoBinaryNames.enumerated() {
             let pathList = profile.demoSearchDirs
@@ -534,7 +541,7 @@ public enum RobotSetupCommand {
             # \(idx + 1)) `\(name)` 후보 — 성공 버전 marker 필요 (프로파일 주입).
             for d in \(pathList); do
               if [ -x "$d" ]; then
-                if grep -qa "ROBOTIS onboard brokerage, switch fix" "$d" 2>/dev/null; then
+                if \(markerChain); then
                   if grep -qa "camera stream pump" "$d" 2>/dev/null; then BIN="$d"; PATCHED=1; break; fi
                   [ -z "$FALLBACK_BIN" ] && FALLBACK_BIN="$d"
                 elif \(oldPatchGuard)grep -qa "df-walklab-cmd" "$d" 2>/dev/null; then OLD_PATCH="$d"; fi
@@ -546,16 +553,22 @@ public enum RobotSetupCommand {
         return blocks.joined(separator: "\n")
     }
 
+    /// 부팅 자동실행 systemd 유닛 정지 fragment — killall 은 `Restart=on-failure` 재스폰
+    /// 위험이 있어 유닛을 먼저 `systemctl stop` 한다(inactive 여도 무해). 유닛 없으면 빈 줄.
+    static func autostartStopFragment(profile: RobotProfile) -> String {
+        guard let unit = profile.bootAutostartUnit else { return ":" }
+        return "sudo -n systemctl stop \(unit) 2>/dev/null   # 자동실행 유닛 정지(재스폰 방지)"
+    }
+
     /// **자동실행 demo 원상 복구 (2026-07-21, Gen2 FR-4)** — 세팅 실패 시 부팅 자동실행
-    /// 상태(READY 모드 demo)로 되돌린다. walklab 모드 파일을 지우고 demo 를 재기동.
+    /// 상태로 되돌린다. walklab 잔여 파일을 지우고 systemd 유닛으로 재기동
+    /// (2026-07-21 실기: Gen2 자동실행 = `darwin-demo.service`, User=root).
     /// `bootAutostartsDemo == true` 프로파일에서만 호출된다.
     public static func demoAutostartRestore(profile: RobotProfile) -> String {
-        let candidates = profile.demoBinaryNames
-            .flatMap { name in profile.demoSearchDirs.map { "\"\($0)/\(name)\"" } }
-            .joined(separator: " \\\n         ")
+        let unit = profile.bootAutostartUnit ?? "darwin-demo"
         return #"""
     set +e
-    echo "▶ 자동실행 demo 원상 복구 (READY 모드)"
+    echo "▶ 자동실행 demo 원상 복구 (systemd \#(unit))"
     sudo killall demo demo-pilot 2>/dev/null
     for i in $(seq 1 15); do
       pgrep -x demo >/dev/null 2>&1 || pgrep -x demo-pilot >/dev/null 2>&1 || break
@@ -563,22 +576,16 @@ public enum RobotSetupCommand {
     done
     sudo -n rm -f /tmp/df-pilot-mode /tmp/df-walklab-cmd 2>/dev/null
     rm -f /tmp/df-pilot-mode /tmp/df-walklab-cmd 2>/dev/null
-    BIN=""
-    for b in \#(candidates); do
-      if [ -x "$b" ]; then BIN="$b"; break; fi
-    done
-    if [ -z "$BIN" ]; then
-      echo "DF_RESTORE=missing"
+    if ! sudo -n systemctl start \#(unit) 2>/dev/null; then
+      echo "DF_RESTORE=unit_start_failed"
       exit 1
     fi
-    cd "$(dirname "$BIN")" || exit 1
-    nohup sudo -n "$BIN" >/tmp/df-demo.log 2>&1 &
     sleep 1
-    if pgrep -x "$(basename "$BIN")" >/dev/null 2>&1; then
+    if systemctl is-active --quiet \#(unit) 2>/dev/null; then
       echo "DF_RESTORE=ok"
     else
       echo "DF_RESTORE=start_failed"
-      tail -20 /tmp/df-demo.log 2>/dev/null
+      systemctl status \#(unit) --no-pager 2>/dev/null | head -8
     fi
     """#
     }

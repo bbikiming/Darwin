@@ -41,7 +41,11 @@ final class RobotProfileTests: XCTestCase {
         XCTAssertEqual(p.serialDevice, "/dev/ttyUSB0")
         XCTAssertEqual(p.cameraDevice, "/dev/video99")
         XCTAssertEqual(p.expectedArchToken, "aarch64")
-        XCTAssertTrue(p.bootAutostartsDemo, "rc.local 자동실행 — 세팅 전 kill 필요")
+        // 2026-07-21 실기: 자동실행 = systemd darwin-demo.service (Restart=on-failure).
+        XCTAssertEqual(p.bootAutostartUnit, "darwin-demo")
+        XCTAssertTrue(p.bootAutostartsDemo)
+        // 2026-07-21 실기 strings: ARM64 포트엔 OP2 주입 문장이 없다 — 클래스명+ACK 경로.
+        XCTAssertEqual(p.demoPatchMarkers, ["WalkLabBrokerage", "/tmp/df-walklab-ack"])
         XCTAssertFalse(p.supportsLanBridge, "Gen2 는 SSH 온보드 전용")
     }
 
@@ -155,6 +159,16 @@ final class RobotProfileTests: XCTestCase {
         XCTAssertLessThan(demoIdx, pilotIdx)
         // 부팅 root 잔존 파일 선제 정리 (sticky /tmp write 거부 방지).
         XCTAssertTrue(script.contains("sudo -n rm -f /tmp/df-pilot-mode /tmp/df-walklab-cmd"))
+        // Gen2 마커: 실기 바이너리의 정본 문자열 (OP2 주입 문장 아님 — 2026-07-21 확인).
+        XCTAssertTrue(script.contains("grep -qa \"WalkLabBrokerage\""))
+        XCTAssertTrue(script.contains("grep -qa \"/tmp/df-walklab-ack\""))
+        XCTAssertFalse(script.contains("ROBOTIS onboard brokerage, switch fix"),
+                       "Gen2 게이트에 OP2 마커가 남으면 실기 기동이 거부된다")
+        // systemd 자동실행 정지 — killall 재스폰(Restart=on-failure) 방지.
+        XCTAssertTrue(script.contains("sudo -n systemctl stop darwin-demo"))
+        // OP2 스크립트에는 systemctl 미포함 (자동실행 유닛 없음 — 회귀 방지).
+        XCTAssertFalse(RobotSetupCommand.walkLabRobotisStart(profile: .op2)
+            .contains("systemctl stop"))
     }
 
     // MARK: - 자동실행 demo 원상 복구 (FR-4)
@@ -162,10 +176,13 @@ final class RobotProfileTests: XCTestCase {
     func testDemoAutostartRestoreContract() {
         let script = RobotSetupCommand.demoAutostartRestore(profile: .gen2)
         XCTAssertTrue(script.contains("sudo killall demo demo-pilot"))
-        XCTAssertTrue(script.contains("\"$HOME/darwin/Linux/project/demo/demo\""))
-        // walklab 모드 파일 제거 — READY(자동실행) 모드로 복귀.
+        // walklab 모드 파일 제거 — 자동실행(READY) 상태로 복귀.
         XCTAssertTrue(script.contains("rm -f /tmp/df-pilot-mode"))
-        for marker in ["DF_RESTORE=ok", "DF_RESTORE=missing", "DF_RESTORE=start_failed"] {
+        // 원상 복구 = systemd 유닛 재기동 (수동 nohup 아님 — 실기 darwin-demo.service).
+        XCTAssertTrue(script.contains("systemctl start darwin-demo"))
+        XCTAssertTrue(script.contains("systemctl is-active"))
+        for marker in ["DF_RESTORE=ok", "DF_RESTORE=unit_start_failed",
+                       "DF_RESTORE=start_failed"] {
             XCTAssertTrue(script.contains(marker))
         }
     }

@@ -37,6 +37,16 @@ final class RobotConnectionChecklistTests: XCTestCase {
         XCTAssertEqual(op2Paths.first, "$HOME/Framework/Linux/project/demo/demo-pilot")
     }
 
+    func testDemoBinaryCommandUsesProfileMarkers() {
+        let gen2 = RobotConnectionChecklist.command(for: .demoBinary, profile: .gen2)
+        XCTAssertTrue(gen2.contains("WalkLabBrokerage"))
+        XCTAssertTrue(gen2.contains("/tmp/df-walklab-ack"))
+        XCTAssertFalse(gen2.contains("switch fix"),
+                       "Gen2 실기 바이너리엔 OP2 주입 문장이 없다 (2026-07-21 확인)")
+        let op2 = RobotConnectionChecklist.command(for: .demoBinary, profile: .op2)
+        XCTAssertTrue(op2.contains("ROBOTIS onboard brokerage, switch fix"))
+    }
+
     func testNeedsSudoPasswordOnlyForSudoCheckOnPasswordProfile() {
         XCTAssertTrue(RobotConnectionChecklist.needsSudoPassword(.sudo, profile: .gen2))
         XCTAssertFalse(RobotConnectionChecklist.needsSudoPassword(.sudo, profile: .op2))
