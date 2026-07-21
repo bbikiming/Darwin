@@ -16,22 +16,26 @@ public final class BonjourBrowser: ObservableObject {
     }
 
     @Published public private(set) var discovered: [Discovered] = []
+    /// **`_ssh._tcp` 발견 목록 (2026-07-21, Gen2 FR-2)** — avahi 가동 로봇(darwin-m2 등).
+    /// `_forge._tcp`(레거시 브리지 광고)와 분리 — 소비처가 프로파일 매칭으로 필터한다.
+    @Published public private(set) var discoveredSSH: [Discovered] = []
     @Published public private(set) var isBrowsing: Bool = false
 
     private var browser: NWBrowser?
+    private var sshBrowser: NWBrowser?
 
     public init() {}
 
     public func start() {
         guard browser == nil else { return }
-        let descriptor = NWBrowser.Descriptor.bonjour(type: "_forge._tcp", domain: nil)
         let params = NWParameters()
         params.includePeerToPeer = true
 
-        let b = NWBrowser(for: descriptor, using: params)
         // v1.11.2 (2026-05-18): CI Swift 5.9 strict concurrency 호환 — inner Task
         // closure 에서 outer `[weak self]` 재캡쳐 시 error. Task closure 자체에
         // `[weak self]` 명시.
+        let b = NWBrowser(
+            for: .bonjour(type: "_forge._tcp", domain: nil), using: params)
         b.browseResultsChangedHandler = { results, _ in
             Task { @MainActor [weak self] in
                 self?.refresh(from: results)
@@ -52,18 +56,40 @@ public final class BonjourBrowser: ObservableObject {
         }
         b.start(queue: .main)
         browser = b
+
+        // Gen2: avahi 표준 `_ssh._tcp` 광고 — 서비스명이 곧 호스트네임(darwin-m2).
+        let sshParams = NWParameters()
+        sshParams.includePeerToPeer = true
+        let sb = NWBrowser(
+            for: .bonjour(type: "_ssh._tcp", domain: nil), using: sshParams)
+        sb.browseResultsChangedHandler = { results, _ in
+            Task { @MainActor [weak self] in
+                self?.refreshSSH(from: results)
+            }
+        }
+        sb.start(queue: .main)
+        sshBrowser = sb
         isBrowsing = true
     }
 
     public func stop() {
         browser?.cancel()
         browser = nil
+        sshBrowser?.cancel()
+        sshBrowser = nil
         isBrowsing = false
         discovered.removeAll()
+        discoveredSSH.removeAll()
     }
 
     deinit {
         browser?.cancel()
+        sshBrowser?.cancel()
+    }
+
+    /// `_ssh._tcp` 발견 중 특정 프로파일의 로봇만 (mDNS 이름 prefix 매칭, FR-2).
+    public func discoveredRobots(for profile: RobotProfile) -> [Discovered] {
+        discoveredSSH.filter { RobotProfile.matching(bonjourServiceName: $0.serviceName)?.id == profile.id }
     }
 
     public func endpoint(for service: Discovered) -> Endpoint {
@@ -89,5 +115,20 @@ public final class BonjourBrowser: ObservableObject {
         }
         // 안정 정렬 — 같은 검색 결과면 같은 순서.
         discovered = found.sorted(by: { $0.serviceName < $1.serviceName })
+    }
+
+    private func refreshSSH(from results: Set<NWBrowser.Result>) {
+        var found: [Discovered] = []
+        for r in results {
+            guard case .service(let name, _, _, _) = r.endpoint else { continue }
+            // avahi 의 `_ssh._tcp` 서비스명은 호스트네임 — `<name>.local:22` 로 접속.
+            found.append(Discovered(
+                id: "ssh:\(name)",
+                serviceName: name,
+                host: name.lowercased() + ".local",
+                port: DFConnectionConstants.sshPort
+            ))
+        }
+        discoveredSSH = found.sorted(by: { $0.serviceName < $1.serviceName })
     }
 }

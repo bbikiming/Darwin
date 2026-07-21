@@ -1785,6 +1785,28 @@ public final class ConnectionStore: ObservableObject {
     /// 현재 모드 전환 진행 상태. 초기 `.idle`.
     @Published public private(set) var modeSwitchPhase: ModeSwitchPhase = .idle
 
+    /// **온보드 기동 진행 단계 (2026-07-21, Gen2 FR-4)** — walklab 기동 중 로봇의
+    /// `/tmp/df-pilot-progress` 를 1Hz 폴링해 현 단계(한국어)를 노출. 기동 중이 아니면 nil.
+    /// 마법사가 "연결 중" 라벨 아래에 표시한다 (walklab-init → walk-ready → gyro-calibration).
+    @Published public private(set) var onboardStartStage: String?
+
+    /// `demoProgressRead` 출력(`DF_STAGE=<id>`) → 사용자 표시용 한국어 단계. 미지 단계는 nil.
+    /// CRLF 주의: `\r\n` 은 단일 grapheme — `components(separatedBy: .newlines)` 사용.
+    nonisolated static func onboardStageLabel(fromProgressOutput output: String) -> String? {
+        for raw in output.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("DF_STAGE=") else { continue }
+            switch String(line.dropFirst("DF_STAGE=".count)) {
+            case "walklab-init":     return "① 초기화 (walklab-init)"
+            case "walk-ready":       return "② 보행 준비 자세 (walk-ready)"
+            case "gyro-calibration": return "③ 자이로 캘리브레이션"
+            case "walklab-active":   return "✅ WalkLab 활성"
+            default:                 return nil
+            }
+        }
+        return nil
+    }
+
     /// **원클릭 모드 전환** — 보행 ↔ 관절편집. 한 번 호출로 반대 모드 종료 + 목표 모드 기동
     /// 전체 시퀀스를 자동 실행한다. 진행은 `modeSwitchPhase` 로 단계별 노출.
     ///
@@ -1858,6 +1880,11 @@ public final class ConnectionStore: ObservableObject {
         remoteShell: RemoteShell,
         onStep: (ConnectStep) -> Void
     ) async -> ConnectSequenceResult {
+        // **Gen2 가드 (2026-07-21)**: LAN(5530 forge-bridge) 은 OP2 전용 — Gen2 프로파일로
+        // 유선 직결 IP(엉뚱한 로봇/미존재 브리지)에 붙는 사고를 명확한 사유로 차단.
+        guard remoteShell.profile.supportsLanBridge else {
+            return .failed("\(remoteShell.profile.displayName)는 LAN(5530) 모드를 지원하지 않아요 — SSH 온보드로 연결하세요.")
+        }
         // LAN(5530) = 유선 직결 고정(192.168.123.1) — 직전 SSH 세션(무선 등) host 상속 안 함.
         // Mac bus 가 모터 직접 구동 → Mac 키프레임 엔진.
         let wiredHost = DFConnectionConstants.robotEthernetIP
@@ -1933,7 +1960,29 @@ public final class ConnectionStore: ObservableObject {
         if !state.contains("DF_WALKLAB=active") {
             // 미실행/idle → walklab 으로 기동(socat 정지 + demo walklab). 로봇이 init 자세로 움직임.
             onStep(.startingWalklab)
-            let started = await remoteShell.send(RobotSetupCommand.walkLabRobotisStart)
+            // **FR-4 (2026-07-21)**: 기동 명령이 완료(brokerage_ready)까지 블록하는 동안,
+            // 병렬 1Hz 폴링으로 로봇 progress 파일의 단계(walklab-init → walk-ready →
+            // gyro-calibration)를 UI 에 노출. ControlMaster 재사용이라 추가 핸드셰이크 없음.
+            let profile = remoteShell.profile
+            let progressUser = remoteShell.username
+            let progressOptions = profile.sshOptions()
+            let progressTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    let r = try? await SSHShell.run(
+                        command: RobotSetupCommand.demoProgressRead,
+                        host: host, user: progressUser,
+                        timeoutSeconds: 4, options: progressOptions)
+                    if Task.isCancelled { return }
+                    if let label = Self.onboardStageLabel(fromProgressOutput: r?.stdout ?? "") {
+                        await MainActor.run { self?.onboardStartStage = label }
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+            let started = await remoteShell.send(
+                RobotSetupCommand.walkLabRobotisStart(profile: profile), timeoutSeconds: 60)
+            progressTask.cancel()
+            onboardStartStage = nil
             guard attemptGen == connectAttemptGeneration else { return .superseded }
             // 기동 명령 자체가 SSH 에러면 거짓 연결로 넘기지 않음.
             if started == nil || started?.error != nil {
@@ -1943,6 +1992,13 @@ public final class ConnectionStore: ObservableObject {
             // 최신 성공 마커는 프로세스 생존이 아니라 walklab-active + 14-token ACK 검증 완료다.
             let startOutput = started?.result ?? ""
             if !startOutput.contains("DF_READY_START=brokerage_ready") {
+                // **Gen2 FR-4**: 부팅 자동실행 기종은 실패 시 자동실행 demo 를 원상 복구
+                // (fire-and-forget — 복구 실패해도 사용자 에러 표시는 원인 그대로 유지).
+                if profile.bootAutostartsDemo {
+                    Task { _ = await remoteShell.send(
+                        RobotSetupCommand.demoAutostartRestore(profile: profile),
+                        timeoutSeconds: 20) }
+                }
                 if startOutput.contains("DF_READY_START=old_walklab_patch") {
                     return .failed("온보드 demo가 구버전 WalkLab patch입니다 — switch-fix brokerage로 재빌드가 필요합니다.")
                 }
@@ -1998,7 +2054,9 @@ public final class ConnectionStore: ObservableObject {
     /// 진행/결과를 `modeSwitchPhase` 로 매핑한다. host 는 현재 shell host(없으면 유선 직결).
     @MainActor
     private func switchToWalk(remoteShell: RemoteShell) async {
-        let host = remoteShell.host.isEmpty ? DFConnectionConstants.robotEthernetIP : remoteShell.host
+        // 프로파일 기본 호스트 폴백 (2026-07-21) — OP2 는 종전과 동일(192.168.123.1),
+        // Gen2 는 darwin-m2.local. shell 에 이미 host 가 있으면 그대로 사용.
+        let host = remoteShell.host.isEmpty ? remoteShell.profile.defaultHost : remoteShell.host
         let result = await connectOnboard(host: host, remoteShell: remoteShell) { [weak self] step in
             switch step {
             case .verifyingMode:

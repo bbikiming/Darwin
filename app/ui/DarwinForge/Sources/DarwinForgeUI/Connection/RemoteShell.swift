@@ -63,18 +63,40 @@ public final class RemoteShell: ObservableObject {
     @Published public var host: String = DFConnectionConstants.robotEthernetIP
     @Published public var username: String = "robotis"
 
+    /// **로봇 프로파일 (2026-07-21, Gen2)** — SSH 계정/키/sudo 방식의 단일 출처.
+    /// 설정 시 username 을 동기화한다. Gen2 프로파일은 sudo 포함 명령에 Keychain 비밀번호를
+    /// stdin 으로 주입한다(`RobotProfile.preparedCommand`).
+    @Published public var profile: RobotProfile {
+        didSet {
+            guard profile != oldValue else { return }
+            username = profile.sshUser
+        }
+    }
+
+    /// sudo 비밀번호 공급자 — 기본 Keychain(`RobotSudoSecretStore`). 테스트 주입 가능.
+    /// 반환값은 이 클래스가 보관하지 않는다(호출마다 조회 — Keychain 이 진실 출처).
+    public var sudoPasswordProvider: (String) -> String? = {
+        RobotSudoSecretStore.load(profileId: $0)
+    }
+
     // MARK: - Harness DI (Wave 3 Phase 3.3, 사이클 243)
     private let harness: any HarnessFacade
 
     public init(harness: (any HarnessFacade)? = nil) {
         self.harness = harness ?? LiveHarness.shared
+        // 마지막 선택 프로파일 복원 — Gen2 를 골랐던 사용자가 재실행 시 OP2 계정으로
+        // 오연결되지 않도록. 미선택이면 OP2 (기존 동작 보존).
+        let persisted = RobotProfile.persisted()
+        self.profile = persisted
+        self.username = persisted.sshUser
         // 진입 즉시 SSH 가능 여부 probe — 백그라운드.
         Task { await probeChannel() }
     }
 
     /// 채널 자동 선택 — SSH key 인증 가능하면 `.ssh`, 아니면 `.unavailable`.
     public func probeChannel() async {
-        let ok = await SSHShell.isReachable(host: host, user: username, timeout: 2.5)
+        let ok = await SSHShell.isReachable(host: host, user: username, timeout: 2.5,
+                                            options: profile.sshOptions())
         let from = activeChannel
         let to: Channel = ok ? .ssh : .unavailable
         activeChannel = to
@@ -118,12 +140,35 @@ public final class RemoteShell: ObservableObject {
             data: SSHDiagnostics.sentData(command: trimmed, channel: channelAtSend)
         )
 
+        // **Gen2 sudo 래핑 (2026-07-21)** — 비밀번호 sudo 프로파일이면 워밍업 prefix +
+        // stdin 비밀번호 주입. 비밀번호는 명령행/히스토리/로그에 남기지 않는다(stdin 전용).
+        let prepared = profile.preparedCommand(
+            trimmed, sudoPassword: profile.sudoMode == .password
+                ? sudoPasswordProvider(profile.id) : nil)
+        if prepared.missingSudoPassword {
+            exchange.error = "sudo 비밀번호 미저장 — 연결 마법사(\(profile.displayName))에서 " +
+                             "sudo 비밀번호를 입력·저장한 뒤 다시 시도하세요."
+            exchange.receivedAt = Date()
+            if let i = history.firstIndex(where: { $0.id == exchange.id }) { history[i] = exchange }
+            harness.record(
+                .remoteCommandError, level: .warn, actor: .system,
+                data: SSHDiagnostics.errorData(
+                    command: trimmed, channel: "ssh",
+                    error: ShellError.shellNotConfigured,
+                    elapsedMs: 0,
+                    multiplex: profile.sshOptions().multiplex)
+            )
+            return exchange
+        }
+
         // SSH 전용 (2026-06-01) — SMB 폴백 제거됨(파일 헤더 참고).
         // 실패 시 마운트 시도 없이 명확한 에러를 반환한다.
         do {
-            let r = try await SSHShell.run(command: trimmed,
+            let r = try await SSHShell.run(command: prepared.command,
                                             host: host, user: username,
-                                            timeoutSeconds: timeoutSeconds)
+                                            timeoutSeconds: timeoutSeconds,
+                                            options: profile.sshOptions(),
+                                            stdin: prepared.stdin)
             exchange.result = r.combined
             exchange.receivedAt = Date()
             exchange.exitCode = r.exitCode
@@ -146,9 +191,10 @@ public final class RemoteShell: ObservableObject {
                 if case SSHShell.SSHError.keyAuthRequired = error { return true }
                 return false
             }()
+            let keyName = profile.identityFileName ?? "id_rsa_darwin"
             exchange.error = isAuth
-                ? "SSH 키 인증 실패 — Mac 터미널에서 `ssh-copy-id -i ~/.ssh/id_rsa_darwin.pub robotis@\(host)` 1회 실행"
-                : "로봇에 닿지 못했어요 — 로봇 전원과 유선 LAN 을 확인한 뒤 '채널 재탐색'을 눌러 주세요. (\(error.localizedDescription))"
+                ? "SSH 키 인증 실패 — Mac 터미널에서 `ssh-copy-id -i ~/.ssh/\(keyName).pub \(username)@\(host)` 1회 실행"
+                : "로봇에 닿지 못했어요 — 로봇 전원과 네트워크(무선이면 같은 공유기)를 확인한 뒤 '채널 재탐색'을 눌러 주세요. (\(error.localizedDescription))"
             exchange.receivedAt = Date()
             if let i = history.firstIndex(where: { $0.id == exchange.id }) { history[i] = exchange }
             // **2026-06-02 강화**: elapsed_ms(종전 누락 — 실패까지 걸린 시간은 timeout
@@ -160,7 +206,7 @@ public final class RemoteShell: ObservableObject {
                     command: trimmed, channel: "ssh",
                     error: error,
                     elapsedMs: exchange.elapsedMs ?? 0,
-                    multiplex: SSHShell.defaultOptions().multiplex)
+                    multiplex: profile.sshOptions().multiplex)
             )
             return exchange
         }

@@ -194,6 +194,20 @@ public struct ConnectionWizardView: View {
     /// WiFi IP 자동 탐지 진행 상태(스피너).
     @State private var detectingWifi: Bool = false
 
+    /// **로봇 프로파일 (2026-07-21, Gen2)** — OP2(기본) / Gen2(darwin-m2). 영속.
+    /// RemoteShell 초기화(`RobotProfile.persisted`)와 같은 키를 공유한다.
+    @AppStorage(RobotProfile.persistenceKey) private var robotProfileRaw: String =
+        RobotProfile.op2.id
+    /// Gen2 접속 호스트 — 발견/후보 선택 결과. 영속.
+    @AppStorage("df.connection.gen2Host") private var gen2Host: String =
+        RobotProfile.gen2.defaultHost
+
+    private var robotProfile: RobotProfile {
+        RobotProfile.byId(robotProfileRaw) ?? .op2
+    }
+
+    private var isGen2: Bool { robotProfile.id == RobotProfile.gen2.id }
+
     private var connectionLink: ConnectionLink {
         ConnectionLink(rawValue: connectionLinkRaw) ?? .wired
     }
@@ -201,7 +215,12 @@ public struct ConnectionWizardView: View {
     /// SSH 온보드가 실제로 접속할 호스트 — 링크 선택에 따라 유선 IP 또는 WiFi IP.
     /// 무선인데 wifiHost 가 비어도 **유선으로 silent fallback 하지 않는다**(사용자가 무선을
     /// 골랐는데 유선으로 붙는 거짓 동작 방지). connectSSHOnboard 가 사전 검증한다.
+    /// Gen2: 후보 선택 결과(`gen2Host`, 기본 darwin-m2.local).
     private func resolvedSSHHost() -> String {
+        if isGen2 {
+            let h = gen2Host.trimmingCharacters(in: .whitespaces)
+            return h.isEmpty ? RobotProfile.gen2.defaultHost : h
+        }
         switch connectionLink {
         case .wired:
             return DFConnectionConstants.robotEthernetIP
@@ -262,6 +281,9 @@ public struct ConnectionWizardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear {
                 oneClick.bind(store: store, bonjour: bonjour)
+                // 프로파일 복원 동기화 (2026-07-21) — 마법사 선택이 RemoteShell 의 계정/키/
+                // sudo 방식을 결정한다. 자동 연결 전에 반드시 맞춰둔다.
+                remoteShell.profile = robotProfile
                 harness.record(
                     .setupConnWizardStarted, level: .info, actor: .user,
                     data: ["has_last_endpoint": AnyCodable(store.lastSuccessfulEndpoint != nil),
@@ -362,6 +384,7 @@ public struct ConnectionWizardView: View {
                 heroBadge
                 connectionMethodSelector
                 heroPrimaryAction
+                onboardStartStageRow
                 liveDiagnosticsSection
                 manualProbeSection
                 if case .allFailed = oneClick.phase {
@@ -501,6 +524,8 @@ public struct ConnectionWizardView: View {
     // MARK: - Connection method selector
 
     /// 제어 경로 선택 — SSH 온보드(기본) vs LAN(5530). 두 칩 + 선택된 방식의 트레이드 설명.
+    /// **Gen2 (2026-07-21)**: 프로파일 선택 칩이 최상단 — Gen2 는 SSH 온보드 전용이라
+    /// LAN 칩·유무선 하위 선택 대신 Gen2 온보딩 패널(호스트/키/sudo/체크리스트)을 보여준다.
     private var connectionMethodSelector: some View {
         VStack(alignment: .leading, spacing: DFSpace.sm) {
             HStack(spacing: DFSpace.xs2) {
@@ -513,8 +538,10 @@ public struct ConnectionWizardView: View {
                     .foregroundStyle(DFColor.textSecondary)
             }
 
+            robotProfileSelector
+
             HStack(spacing: DFSpace.sm) {
-                ForEach(ConnectionMethod.allCases) { method in
+                ForEach(availableMethods) { method in
                     connectionMethodChip(method)
                 }
             }
@@ -532,9 +559,18 @@ public struct ConnectionWizardView: View {
             }
 
             // **유무선 링크 (2026-06-02)** — SSH 온보드일 때만 노출. 그룹 내 하위 선택.
+            // Gen2 는 전용 온보딩 패널로 대체 (호스트 후보/mDNS 발견/키/sudo/체크리스트).
             if connectionMethod == .sshOnboard {
                 Divider().background(DFColor.textSecondary.opacity(DFOpacity.subtle))
-                linkSelector
+                if isGen2 {
+                    Gen2OnboardingSection(
+                        profile: robotProfile,
+                        selectedHost: $gen2Host,
+                        bonjour: bonjour
+                    )
+                } else {
+                    linkSelector
+                }
             }
         }
         .padding(DFSpace.sm)
@@ -543,6 +579,58 @@ public struct ConnectionWizardView: View {
         .overlay(
             RoundedRectangle(cornerRadius: DFRadius.sm)
                 .stroke(DFColor.textSecondary.opacity(DFOpacity.subtle), lineWidth: DFSize.borderHairline)
+        )
+    }
+
+    /// Gen2 는 LAN(5530 forge-bridge) 미지원 — SSH 온보드만 노출.
+    private var availableMethods: [ConnectionMethod] {
+        ConnectionMethod.allCases.filter {
+            robotProfile.supportsLanBridge || $0 == .sshOnboard
+        }
+    }
+
+    /// 로봇 기종 선택 — OP2(기존) / Gen2(darwin-m2). RemoteShell 프로파일과 동기화.
+    private var robotProfileSelector: some View {
+        HStack(spacing: DFSpace.xs2) {
+            Image(systemName: "figure.walk.circle")
+                .font(.system(size: DFFontSize.s11))
+                .foregroundStyle(DFColor.accent)
+            Text("로봇 기종")
+                .font(DFFont.caption.weight(.semibold))
+            ForEach(RobotProfile.all) { profile in
+                let on = profile.id == robotProfile.id
+                Button {
+                    selectRobotProfile(profile)
+                } label: {
+                    Text(profile.displayName)
+                        .font(DFFont.caption.weight(.semibold))
+                        .padding(.horizontal, DFSpace.sm2)
+                        .padding(.vertical, DFSpace.xs)
+                        .background(on ? DFColor.accent.opacity(DFOpacity.o18) : DFColor.elev2)
+                        .foregroundStyle(on ? DFColor.accent : DFColor.textPrimary)
+                        .overlay(RoundedRectangle(cornerRadius: DFRadius.xs)
+                            .stroke(on ? DFColor.accent : DFColor.textSecondary.opacity(DFOpacity.subtle),
+                                    lineWidth: on ? DFSize.borderStrong : DFSize.borderHairline))
+                        .clipShape(RoundedRectangle(cornerRadius: DFRadius.xs))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("profile.\(profile.id)")
+            }
+            Spacer()
+        }
+    }
+
+    private func selectRobotProfile(_ profile: RobotProfile) {
+        guard profile.id != robotProfile.id else { return }
+        robotProfileRaw = profile.id
+        remoteShell.profile = profile
+        // Gen2 는 LAN 미지원 — 남아있던 LAN 선택을 SSH 온보드로 정정.
+        if !profile.supportsLanBridge && connectionMethod == .lan {
+            connectionMethodRaw = ConnectionMethod.sshOnboard.rawValue
+        }
+        harness.record(
+            .setupConnAdvancedToggle, level: .info, actor: .user,
+            data: ["robot_profile": AnyCodable(profile.id)]
         )
     }
 
@@ -769,6 +857,21 @@ public struct ConnectionWizardView: View {
         .disabled(isConnecting || isScanning)
     }
 
+    /// **온보드 기동 진행 단계 (2026-07-21, FR-4)** — walklab 기동 중 로봇 progress 파일의
+    /// 현 단계(walklab-init → walk-ready → gyro-calibration)를 큰 버튼 아래에 표시.
+    @ViewBuilder
+    private var onboardStartStageRow: some View {
+        if let stage = store.onboardStartStage {
+            HStack(spacing: DFSpace.xs2) {
+                ProgressView().controlSize(.mini)
+                Text("로봇 세팅 진행: \(stage)")
+                    .font(DFFont.caption)
+                    .foregroundStyle(DFColor.textSecondary)
+            }
+            .padding(.horizontal, DFSpace.xs2)
+        }
+    }
+
     private var heroButtonTitle: String {
         // SSH 온보드/LAN 경로는 store.status 로 단계 진행을 표시(oneClick.phase 와 분리).
         // connecting 단계 라벨(①②③ / 5530 포트…)을 그대로 노출해 "무엇을 하는 중"인지 정직하게.
@@ -790,6 +893,11 @@ public struct ConnectionWizardView: View {
     ///   - `.sshOnboard`: 기존 자동 연결(원클릭) — 온보드 제어 경로.
     ///   - `.lan`: 5530 TCP bridge 직결 — `store.connectNetwork()` 사용.
     private func runPreferredConnect() {
+        // Gen2 는 SSH 온보드 전용 — stale AppStorage 로 .lan 이 남아 있어도 안전 경로로.
+        if isGen2 {
+            connectSSHOnboard()
+            return
+        }
         switch connectionMethod {
         case .sshOnboard:
             connectSSHOnboard()
@@ -824,6 +932,12 @@ public struct ConnectionWizardView: View {
     ///   2) Mac telemetry poller 시작(`startOnboardTelemetry`) → telemetryMode `.onboard`
     ///      → HUD + L0/L3 안전게이트 + 콕핏 게이트가 onboard 를 live 로 인식.
     private func connectSSHOnboard() {
+        // 프로파일 동기화 — RemoteShell 이 계정/키/sudo 방식을 이 선택으로 실행한다.
+        remoteShell.profile = robotProfile
+        if isGen2 {
+            connectGen2SSHOnboard()
+            return
+        }
         // === View 전용 검증 (마법사 전용, 보존) — 무선 IP 유효성·유선IP-무선혼동 ===
         // 무선 선택인데 IP 가 비었거나 형식 오류면 — 유선으로 silent fallback 하지 않고 명확히 막는다.
         if connectionLink == .wireless && !ConnectionWizardView.isLikelyValidHost(wifiHost) {
@@ -840,41 +954,71 @@ public struct ConnectionWizardView: View {
         let host = resolvedSSHHost()
         store.status = .connecting("① 데모 모드 확인 중…")
         Task { @MainActor in
-            // 시퀀스(verify → 기동 → ✅ 마커 → 온보드 텔레메트리)는 store.connectOnboard 가 소유
-            // (모드전환 switchToWalk 와 공유 — divergence 제거). 여기선 진행/에러를 status 로 표시.
-            let result = await store.connectOnboard(host: host, remoteShell: remoteShell) { step in
-                switch step {
-                case .verifyingMode:
-                    store.status = .connecting("① 데모 모드 확인 중…")
-                case .startingWalklab:
-                    // **정직성 UX**: 이 단계에서 로봇 demo 가 재기동되며 init 자세로 움직인다.
-                    store.status = .connecting("② walklab 전환 중 — 로봇이 init 자세로 움직입니다(잡아주세요)")
-                case .waitingTelemetry:
-                    store.status = .connecting("③ 텔레메트리 대기 중…")
-                default:
-                    break
+            await runOnboardConnect(host: host)
+        }
+    }
+
+    /// **Gen2 SSH 온보드 연결 (2026-07-21)** — 후보 호스트 확정 → mDNS 를 IPv4 로 해석
+    /// (UDP 업링크/유무선 분류 등 하류가 IP 를 요구) → 공통 온보드 시퀀스.
+    private func connectGen2SSHOnboard() {
+        let host = resolvedSSHHost()
+        guard ConnectionWizardView.isLikelyValidHost(host) else {
+            store.status = .error("Gen2 호스트가 비었거나 형식 오류 — 후보(darwin-m2.local / 192.168.2.2)에서 선택하세요")
+            return
+        }
+        // 세팅 시퀀스는 자동실행 demo kill 에 sudo 가 필요 — 비밀번호 선요구(명확한 안내).
+        guard RobotSudoSecretStore.exists(profileId: RobotProfile.gen2.id) else {
+            store.status = .error("Gen2 sudo 비밀번호 미저장 — 아래 'sudo 비밀번호' 입력란에서 Keychain에 저장 후 연결하세요")
+            return
+        }
+        store.status = .connecting("⓪ 호스트 해석 중… (\(host))")
+        Task { @MainActor in
+            // mDNS(.local) → IPv4. 실패 시 이름 그대로 진행 (SSH 는 자체 해석 가능,
+            // UDP 업링크만 비활성 — SSH 폴러 폴백으로 텔레메트리는 유지).
+            // 사용자 선택(gen2Host)은 이름 그대로 보존 — 표시/재발견 용이.
+            let resolved = await HostResolver.resolveIPv4(host) ?? host
+            await runOnboardConnect(host: resolved)
+        }
+    }
+
+    /// 공통 온보드 연결 실행 — 진행/에러를 `status` 로 표시 (OP2/Gen2 공유).
+    @MainActor
+    private func runOnboardConnect(host: String) async {
+        store.status = .connecting("① 데모 모드 확인 중…")
+        // 시퀀스(verify → 기동 → ✅ 마커 → 온보드 텔레메트리)는 store.connectOnboard 가 소유
+        // (모드전환 switchToWalk 와 공유 — divergence 제거). 여기선 진행/에러를 status 로 표시.
+        let result = await store.connectOnboard(host: host, remoteShell: remoteShell) { step in
+            switch step {
+            case .verifyingMode:
+                store.status = .connecting("① 데모 모드 확인 중…")
+            case .startingWalklab:
+                // **정직성 UX**: 이 단계에서 로봇 demo 가 재기동되며 init 자세로 움직인다.
+                store.status = .connecting("② walklab 전환 중 — 로봇이 init 자세로 움직입니다(잡아주세요)")
+            case .waitingTelemetry:
+                store.status = .connecting("③ 텔레메트리 대기 중…")
+            default:
+                break
+            }
+        }
+        switch result {
+        case .connected:
+            // === 12s 연결 타임아웃 (마법사 전용 UX, 보존) ===
+            // 텔레메트리(연결됨)가 안 흐르면 "연결 중" 고착 대신 명확한 에러.
+            // result 가 .connected 면 시퀀스 도중 세대 전진이 없었으므로 현재 세대가 곧 그 시도.
+            let attemptGen = store.connectAttemptGeneration
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                // 세대가 바뀌었으면(=새 연결 시도/해제) 이 타임아웃은 무효.
+                guard attemptGen == store.connectAttemptGeneration else { return }
+                if case .connecting = store.status {
+                    store.stopOnboardTelemetry()
+                    store.status = .error("온보드 텔레메트리 없음 — demo 가 walklab 으로 기동 안 됨(카메라/포트 충돌 가능). 다시 연결 시도")
                 }
             }
-            switch result {
-            case .connected:
-                // === 12s 연결 타임아웃 (마법사 전용 UX, 보존) ===
-                // 텔레메트리(연결됨)가 안 흐르면 "연결 중" 고착 대신 명확한 에러.
-                // result 가 .connected 면 시퀀스 도중 세대 전진이 없었으므로 현재 세대가 곧 그 시도.
-                let attemptGen = store.connectAttemptGeneration
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 12_000_000_000)
-                    // 세대가 바뀌었으면(=새 연결 시도/해제) 이 타임아웃은 무효.
-                    guard attemptGen == store.connectAttemptGeneration else { return }
-                    if case .connecting = store.status {
-                        store.stopOnboardTelemetry()
-                        store.status = .error("온보드 텔레메트리 없음 — demo 가 walklab 으로 기동 안 됨(카메라/포트 충돌 가능). 다시 연결 시도")
-                    }
-                }
-            case .failed(let reason):
-                store.status = .error(reason)
-            case .superseded:
-                break   // 새 시도가 status 를 소유 — 건드리지 않음.
-            }
+        case .failed(let reason):
+            store.status = .error(reason)
+        case .superseded:
+            break   // 새 시도가 status 를 소유 — 건드리지 않음.
         }
     }
 

@@ -228,11 +228,13 @@ public enum SSHShell {
     /// SSH 가능 여부 — port 22 reachable + BatchMode 로 즉시 응답.
     /// `true` 면 SSHShell.run 사용 가능. `false` 면 SMB fallback 권장.
     public static func isReachable(host: String, user: String = "robotis",
-                                   timeout: TimeInterval = 2.0) async -> Bool {
+                                   timeout: TimeInterval = 2.0,
+                                   options: SSHOptions = SSHShell.defaultOptions()) async -> Bool {
         let result = try? await run(
             command: "echo ok",
             host: host, user: user,
-            timeoutSeconds: timeout
+            timeoutSeconds: timeout,
+            options: options
         )
         return result?.ok == true
     }
@@ -352,6 +354,33 @@ public enum SSHShell {
 
         # 3. 검증 — password 없이 'OK' 가 나오면 성공.
         ssh -i ~/.ssh/id_rsa_darwin -o IdentitiesOnly=yes \(compat) \(user)@\(host) 'echo OK from $(hostname)'
+        """
+    }
+
+    /// **프로파일 인식 SSH key 셋업 (2026-07-21, Gen2)** — 기종별 키 타입/호환 옵션 반영.
+    /// Gen2(Ubuntu 22.04): ed25519 키 + 호환 옵션 불필요. OP2: 기존 RSA 경로와 동일.
+    public static func keyAuthSetupCommand(profile: RobotProfile,
+                                           host: String? = nil) -> String {
+        let keyName = profile.identityFileName ?? "id_rsa_darwin"
+        let keyPath = "~/.ssh/\(keyName)"
+        let target = "\(profile.sshUser)@\(host ?? profile.defaultHost)"
+        let keygen = keyName.contains("ed25519")
+            ? "ssh-keygen -t ed25519 -N \"\" -f \(keyPath) -C darwinforge-\(profile.id)"
+            : "ssh-keygen -t rsa -b 2048 -N \"\" -f \(keyPath) -C darwinforge-\(profile.id)"
+        let compat = profile.legacyServerCompat
+            ? "-o PubkeyAcceptedAlgorithms=+ssh-rsa -o HostKeyAlgorithms=+ssh-rsa " : ""
+        return """
+        # ── DarwinForge SSH 무인증 셋업 — \(profile.displayName) (Mac 터미널에서 한 번만 실행) ──
+        # 이후 DarwinForge 안에서 SSH 명령이 password 없이 즉시 실행됩니다.
+
+        # 1. 전용 키 생성 (없을 때만, passphrase 없이).
+        [ ! -f \(keyPath) ] && \(keygen)
+
+        # 2. 로봇에 public key 등록 (\(profile.sshUser) 비밀번호 한 번 입력).
+        ssh-copy-id \(compat)-i \(keyPath).pub \(target)
+
+        # 3. 검증 — password 없이 'OK' 가 나오면 성공.
+        ssh -i \(keyPath) -o IdentitiesOnly=yes \(compat)\(target) 'echo OK from $(hostname)'
         """
     }
 }

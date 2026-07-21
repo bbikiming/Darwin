@@ -323,7 +323,13 @@ public enum RobotSetupCommand {
     ///   14-token 형식까지 parse 하고, `/tmp/df-walklab-ack` 에 cmd_id 를 echo.
     /// - 미patch/구patch 시: 시작 거부. `df-walklab-cmd` 문자열만 있는 2026-06-01 구버전은
     ///   ACK/head 는 동작해도 다리 보행 초기화가 빠질 수 있어 성공 버전으로 보지 않는다.
-    public static let walkLabRobotisStart: String = #"""
+    public static var walkLabRobotisStart: String { walkLabRobotisStart(profile: .op2) }
+
+    /// **FR-1 (2026-07-21, Gen2)** — 경로/바이너리 후보를 프로파일에서 주입.
+    /// OP2 기본값은 종전 하드코딩 목록과 동일(회귀 없음). Gen2 는 바이너리명 `demo` 우선 +
+    /// `$HOME/darwin`(=/home/yuseok/darwin)·`/robotis`(심볼릭 링크) 우선 순서.
+    public static func walkLabRobotisStart(profile: RobotProfile) -> String {
+        return #"""
     set +e
     camera_port_open() {
       if command -v ss >/dev/null 2>&1; then
@@ -393,32 +399,7 @@ public enum RobotSetupCommand {
     # **C1 (2026-06-12)**: switch-fix marker 만 있고 C1(카메라 스트림 펌프) marker 가 없는
     # 구버전 binary 는 최후 폴백 — 조종은 되지만 영상이 안 나오므로 C1 binary 를 우선한다.
     FALLBACK_BIN=""
-    # 1) 별도 demo-pilot 바이너리 우선, 단 성공 버전 marker 가 있어야 한다.
-    for d in "$HOME/Framework/Linux/project/demo/demo-pilot" \
-             "$HOME/darwin/Linux/project/demo/demo-pilot" \
-             "/darwin/Linux/project/demo/demo-pilot" \
-             "/robotis/Linux/project/demo/demo-pilot"; do
-      if [ -x "$d" ]; then
-        if grep -qa "ROBOTIS onboard brokerage, switch fix" "$d" 2>/dev/null; then
-          if grep -qa "camera stream pump" "$d" 2>/dev/null; then BIN="$d"; PATCHED=1; break; fi
-          [ -z "$FALLBACK_BIN" ] && FALLBACK_BIN="$d"
-        elif grep -qa "df-walklab-cmd" "$d" 2>/dev/null; then OLD_PATCH="$d"; fi
-      fi
-    done
-    # 2) 없으면 demo (이 로봇은 demo 자체에 성공 버전을 in-place patch 했을 수 있음).
-    if [ -z "$BIN" ]; then
-      for d in "$HOME/Framework/Linux/project/demo/demo" \
-               "$HOME/darwin/Linux/project/demo/demo" \
-               "/darwin/Linux/project/demo/demo" \
-               "/robotis/Linux/project/demo/demo"; do
-        if [ -x "$d" ]; then
-          if grep -qa "ROBOTIS onboard brokerage, switch fix" "$d" 2>/dev/null; then
-            if grep -qa "camera stream pump" "$d" 2>/dev/null; then BIN="$d"; PATCHED=1; break; fi
-            [ -z "$FALLBACK_BIN" ] && FALLBACK_BIN="$d"
-          elif [ -z "$OLD_PATCH" ] && grep -qa "df-walklab-cmd" "$d" 2>/dev/null; then OLD_PATCH="$d"; fi
-        fi
-      done
-    fi
+    \#(demoBinarySearchBlock(profile: profile))
     # C1 binary 가 없으면 switch-fix 구버전으로 폴백 (조종 가능, 카메라만 미지원 — 진실 보고).
     if [ -z "$BIN" ] && [ -n "$FALLBACK_BIN" ]; then
       BIN="$FALLBACK_BIN"
@@ -441,6 +422,10 @@ public enum RobotSetupCommand {
     echo "   switch-fix patched binary 사용: $BIN"
     mkdir -p ~/.config/darwinforge 2>/dev/null
     echo walklab > ~/.config/darwinforge/pilot-mode 2>/dev/null
+    # Gen2 (2026-07-21): 부팅 rc.local(root)이 남긴 root 소유 잔존 파일은 sticky /tmp 에서
+    # 사용자 write 를 거부한다 — 워밍업된 sudo 티켓으로 선제 정리. NOPASSWD 미등록 기종은
+    # `-n` 이 조용히 skip (종전 OP2 동작 보존).
+    sudo -n rm -f /tmp/df-pilot-mode /tmp/df-walklab-cmd 2>/dev/null
     echo "walklab" > /tmp/df-pilot-mode
     : > /tmp/df-walklab-cmd
     chmod 0666 /tmp/df-walklab-cmd 2>/dev/null
@@ -531,6 +516,72 @@ public enum RobotSetupCommand {
     echo "▶ 카메라 스트림 확인 (C1 — walklab demo 가 8080 직접 스트리밍)"
     check_camera_stream
     """#
+    }
+
+    /// demo 바이너리 탐색 블록 생성 — 바이너리명 우선순위 × 디렉터리 우선순위 (FR-1).
+    ///
+    /// 첫 바이너리명 루프는 무조건 실행, 이후는 `[ -z "$BIN" ]` 일 때만 — 종전 OP2
+    /// 하드코딩(demo-pilot 우선 → demo 폴백)과 동일 구조. `OLD_PATCH` 는 첫 발견만
+    /// 유지(비-첫 루프 guard — 종전 2)번 루프와 동일).
+    static func demoBinarySearchBlock(profile: RobotProfile) -> String {
+        var blocks: [String] = []
+        for (idx, name) in profile.demoBinaryNames.enumerated() {
+            let pathList = profile.demoSearchDirs
+                .map { "\"\($0)/\(name)\"" }
+                .joined(separator: " \\\n         ")
+            let oldPatchGuard = idx == 0 ? "" : "[ -z \"$OLD_PATCH\" ] && "
+            let loop = """
+            # \(idx + 1)) `\(name)` 후보 — 성공 버전 marker 필요 (프로파일 주입).
+            for d in \(pathList); do
+              if [ -x "$d" ]; then
+                if grep -qa "ROBOTIS onboard brokerage, switch fix" "$d" 2>/dev/null; then
+                  if grep -qa "camera stream pump" "$d" 2>/dev/null; then BIN="$d"; PATCHED=1; break; fi
+                  [ -z "$FALLBACK_BIN" ] && FALLBACK_BIN="$d"
+                elif \(oldPatchGuard)grep -qa "df-walklab-cmd" "$d" 2>/dev/null; then OLD_PATCH="$d"; fi
+              fi
+            done
+            """
+            blocks.append(idx == 0 ? loop : "if [ -z \"$BIN\" ]; then\n\(loop)\nfi")
+        }
+        return blocks.joined(separator: "\n")
+    }
+
+    /// **자동실행 demo 원상 복구 (2026-07-21, Gen2 FR-4)** — 세팅 실패 시 부팅 자동실행
+    /// 상태(READY 모드 demo)로 되돌린다. walklab 모드 파일을 지우고 demo 를 재기동.
+    /// `bootAutostartsDemo == true` 프로파일에서만 호출된다.
+    public static func demoAutostartRestore(profile: RobotProfile) -> String {
+        let candidates = profile.demoBinaryNames
+            .flatMap { name in profile.demoSearchDirs.map { "\"\($0)/\(name)\"" } }
+            .joined(separator: " \\\n         ")
+        return #"""
+    set +e
+    echo "▶ 자동실행 demo 원상 복구 (READY 모드)"
+    sudo killall demo demo-pilot 2>/dev/null
+    for i in $(seq 1 15); do
+      pgrep -x demo >/dev/null 2>&1 || pgrep -x demo-pilot >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+    sudo -n rm -f /tmp/df-pilot-mode /tmp/df-walklab-cmd 2>/dev/null
+    rm -f /tmp/df-pilot-mode /tmp/df-walklab-cmd 2>/dev/null
+    BIN=""
+    for b in \#(candidates); do
+      if [ -x "$b" ]; then BIN="$b"; break; fi
+    done
+    if [ -z "$BIN" ]; then
+      echo "DF_RESTORE=missing"
+      exit 1
+    fi
+    cd "$(dirname "$BIN")" || exit 1
+    nohup sudo -n "$BIN" >/tmp/df-demo.log 2>&1 &
+    sleep 1
+    if pgrep -x "$(basename "$BIN")" >/dev/null 2>&1; then
+      echo "DF_RESTORE=ok"
+    else
+      echo "DF_RESTORE=start_failed"
+      tail -20 /tmp/df-demo.log 2>/dev/null
+    fi
+    """#
+    }
 
     /// **WalkLab Onboard mode 종료 명령** — demo-pilot 정지 + 명령 파일 정리 +
     /// forge-bridge 복구 (Mac 측 모터 송출 경로 복원).
