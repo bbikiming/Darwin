@@ -201,6 +201,9 @@ public struct ConnectionWizardView: View {
     /// Gen2 접속 호스트 — 발견/후보 선택 결과. 영속.
     @AppStorage("df.connection.gen2Host") private var gen2Host: String =
         RobotProfile.gen2.defaultHost
+    /// Gen2 연결 성공 이력 — true 면 마법사 진입 시 자동 연결(OP2 의 lastSuccessfulEndpoint
+    /// 자동 연결과 동형). 첫 연결은 명시적(버튼 또는 비번 저장 → 체크리스트 통과 직후).
+    @AppStorage("df.connection.gen2ConnectedOnce") private var gen2HasConnectedOnce = false
 
     private var robotProfile: RobotProfile {
         RobotProfile.byId(robotProfileRaw) ?? .op2
@@ -290,10 +293,30 @@ public struct ConnectionWizardView: View {
                            "is_advanced": AnyCodable(isAdvanced)]
                 )
                 if !isAdvanced && selectedPath == nil {
-                    // SSH 온보드(기본)일 때만 진입 즉시 자동 연결 시도. LAN 은 사용자가
-                    // 명시적으로 [LAN(5530)으로 연결] 을 누르도록 진단만 표시 (오작동 방지).
-                    if connectionMethod == .sshOnboard,
-                       store.lastSuccessfulEndpoint != nil, store.bus == nil {
+                    if isGen2 {
+                        // **Gen2 (2026-07-21)**: OP2용 5530 진단(runDiagnosticsOnly)은 돌리지
+                        // 않는다 — 전 후보 실패가 "응답한 후보 없음 + 통합 셋업" 오탐 배너를
+                        // 띄웠다(실기 스크린샷). Gen2 패널이 포트 22 프로브를 자체 수행한다.
+                        // 자동 연결: 비번 저장 + 성공 이력 있을 때만 (첫 연결은 명시적 —
+                        // walklab 기동은 로봇이 움직이므로).
+                        let idle: Bool = {
+                            if case .connected = store.status { return false }
+                            if case .connecting = store.status { return false }
+                            return true
+                        }()
+                        if gen2HasConnectedOnce, store.bus == nil, idle,
+                           RobotSudoSecretStore.exists(profileId: RobotProfile.gen2.id) {
+                            harness.record(
+                                .setupConnOneClickFired, level: .info, actor: .system,
+                                data: ["trigger": AnyCodable("auto"),
+                                       "connection_method": AnyCodable("gen2SSHOnboard")]
+                            )
+                            connectSSHOnboard()
+                        }
+                    } else if connectionMethod == .sshOnboard,
+                              store.lastSuccessfulEndpoint != nil, store.bus == nil {
+                        // SSH 온보드(기본)일 때만 진입 즉시 자동 연결 시도. LAN 은 사용자가
+                        // 명시적으로 [LAN(5530)으로 연결] 을 누르도록 진단만 표시 (오작동 방지).
                         harness.record(
                             .setupConnOneClickFired, level: .info, actor: .system,
                             data: ["trigger": AnyCodable("auto"),
@@ -308,6 +331,8 @@ public struct ConnectionWizardView: View {
             }
             .onChange(of: store.status) { _, new in
                 if case .connected = new {
+                    // Gen2 성공 이력 — 이후 마법사 진입 시 자동 연결 게이트.
+                    if isGen2 { gen2HasConnectedOnce = true }
                     markCurrentStep(.success)
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -385,10 +410,15 @@ public struct ConnectionWizardView: View {
                 connectionMethodSelector
                 heroPrimaryAction
                 onboardStartStageRow
-                liveDiagnosticsSection
-                manualProbeSection
-                if case .allFailed = oneClick.phase {
-                    unifiedSetupSection
+                // **Gen2 (2026-07-21)**: 아래 진단·통합셋업은 OP2 5530 브리지 전용 —
+                // Gen2 에선 오탐("응답한 후보 없음")만 유발해 숨긴다. Gen2 패널이
+                // 포트 22 프로브·체크리스트로 대체한다.
+                if !isGen2 {
+                    liveDiagnosticsSection
+                    manualProbeSection
+                    if case .allFailed = oneClick.phase {
+                        unifiedSetupSection
+                    }
                 }
                 advancedToggleRow
             }
@@ -566,7 +596,8 @@ public struct ConnectionWizardView: View {
                     Gen2OnboardingSection(
                         profile: robotProfile,
                         selectedHost: $gen2Host,
-                        bonjour: bonjour
+                        bonjour: bonjour,
+                        onReadyToConnect: { connectSSHOnboard() }
                     )
                 } else {
                     linkSelector
@@ -2005,8 +2036,46 @@ public struct ConnectionWizardView: View {
                     .font(DFFont.caption)
                     .foregroundStyle(DFColor.warning)
             }
+        } else if isGen2 {
+            // Gen2: oneClick(5530) phase 는 안 돌므로 store.status 기반 정직한 안내.
+            gen2FooterPhase
         } else {
             oneClickFooterPhase
+        }
+    }
+
+    @ViewBuilder
+    private var gen2FooterPhase: some View {
+        switch store.status {
+        case .connected:
+            Label("연결 성공! 잠시 후 닫힙니다", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(DFColor.success)
+                .font(DFFont.bodyEmph)
+        case .connecting(let label):
+            HStack(spacing: DFSpace.xs2) {
+                ProgressView().controlSize(.small)
+                Text("연결 중 — \(label)")
+                    .font(DFFont.caption)
+                    .foregroundStyle(DFColor.textSecondary)
+            }
+        case .error(let msg):
+            Label(msg, systemImage: "xmark.octagon.fill")
+                .foregroundStyle(DFColor.danger)
+                .font(DFFont.caption)
+                .lineLimit(2)
+        default:
+            if RobotSudoSecretStore.exists(profileId: RobotProfile.gen2.id) {
+                Text(gen2HasConnectedOnce
+                     ? "준비됨 — 다음 진입부터는 자동으로 연결합니다"
+                     : "준비됨 — [자동 연결 시작] 클릭 (성공 후엔 자동 연결)")
+                    .font(DFFont.caption)
+                    .foregroundStyle(DFColor.textSecondary)
+            } else {
+                Label("sudo 비밀번호를 저장하면 연결 테스트 후 자동으로 연결합니다",
+                      systemImage: "lock.open")
+                    .foregroundStyle(DFColor.warning)
+                    .font(DFFont.caption)
+            }
         }
     }
 

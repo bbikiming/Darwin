@@ -10,6 +10,9 @@ struct Gen2OnboardingSection: View {
     let profile: RobotProfile
     @Binding var selectedHost: String
     @ObservedObject var bonjour: BonjourBrowser
+    /// 자동 연결 트리거 — 비번 저장 → 체크리스트 자동 실행 → **전체 통과** 시 호출.
+    /// 마법사가 connectSSHOnboard 를 넘긴다 (walklab 기동 = 로봇 움직임 — 통과 게이트 필수).
+    var onReadyToConnect: () -> Void = {}
 
     @StateObject private var checklist = RobotChecklistRunner()
     @State private var sudoPassword: String = ""
@@ -228,6 +231,13 @@ struct Gen2OnboardingSection: View {
                     if RobotSudoSecretStore.save(password: sudoPassword, profileId: profile.id) {
                         passwordSaved = true
                         sudoPassword = ""
+                        // **자동 연결 흐름 (2026-07-21)**: 저장 즉시 체크리스트를 자동 실행
+                        // (무동작 진단) → 전체 통과 시 자동으로 연결 시작. 실패 항목이 있으면
+                        // 멈추고 결과를 보여준다 (로봇이 움직이는 기동은 통과 후에만).
+                        Task {
+                            await checklist.run(profile: profile, host: selectedHost)
+                            if checklist.allPassed { onReadyToConnect() }
+                        }
                     }
                 }
                 .buttonStyle(.bordered)
