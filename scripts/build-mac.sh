@@ -24,6 +24,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CARGO_DIR="$ROOT/app/core"
 SWIFT_PKG="$ROOT/app/ui/DarwinForge"
 SWIFT_VENDOR="$SWIFT_PKG/Vendor/CForgeCore"
+# 로봇 STL 메시: SSOT = vendor/(git 추적), 앱 번들 = Resources/Meshes/(gitignore 산출물).
+# fresh checkout/worktree 에선 Resources/Meshes 가 비어 로봇이 안 보인다(바닥만) —
+# 빌드 때마다 vendor 에서 동기화해 재발 방지(2026-07-21).
+MESH_SRC="$ROOT/vendor/robotis-op2-common/meshes"
+MESH_DST="$SWIFT_PKG/Sources/DarwinForgeUI/Resources/Meshes"
 
 PROFILE="release"
 PROFILE_FLAG="--release"
@@ -116,6 +121,23 @@ module CForgeCore {
     export *
 }
 EOF
+
+# ── 로봇 STL 메시 동기화 (vendor SSOT → 앱 번들, 2026-07-21) ─────────────────
+# Resources/Meshes/*.stl 은 gitignore 산출물이라 fresh 워크트리/체크아웃엔 없다.
+# 없으면 3D 뷰포트에 로봇이 렌더되지 않고 바닥만 보인다(반복 재발한 함정).
+# vendor(git 추적)에서 항상 동기화해 이 클래스의 이슈를 원천 차단한다.
+if [[ -d "$MESH_SRC" ]]; then
+  mesh_count=$(find "$MESH_SRC" -maxdepth 1 -name '*.stl' | wc -l | tr -d ' ')
+  if [[ "$mesh_count" -gt 0 ]]; then
+    mkdir -p "$MESH_DST"
+    cp -f "$MESH_SRC"/*.stl "$MESH_DST"/
+    echo "▶ 로봇 메시 동기화: $mesh_count 개 STL ($MESH_SRC → Resources/Meshes)"
+  else
+    echo "  ⚠ 경고: $MESH_SRC 에 STL 이 없음 — 로봇이 렌더되지 않을 수 있음(vendor 확인)." >&2
+  fi
+else
+  echo "  ⚠ 경고: vendor 메시 디렉터리 없음($MESH_SRC) — 로봇 미렌더 가능." >&2
+fi
 
 echo
 echo "✓ Vendor/CForgeCore 준비 완료:"
