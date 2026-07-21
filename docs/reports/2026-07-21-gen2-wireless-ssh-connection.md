@@ -68,9 +68,43 @@ DarwinForge 가 자체 제작 Gen2 로봇(`darwin-m2.local`, 계정 `yuseok`, OD
 
 ## 테스트 증거
 
-- 신규: `RobotProfileTests`(19) + `RobotConnectionChecklistTests`(11) = **30 passed**.
-- 전체 스위트: `swift test` (serial) — 결과는 PR/커밋 메시지 참조.
-- 실기 검증(로봇 전원 필요)은 아래 절차로 별도 수행.
+- 신규: `RobotProfileTests`(19) + `RobotConnectionChecklistTests`(12) = **31 passed**.
+- 전체 스위트: `swift test` (serial) — **3612 passed, 0 failure**.
+
+## 실기 검증 완료 (2026-07-21, darwin-m2 실기 입회)
+
+전 구간 실기 동작 확인:
+
+| AC | 항목 | 결과 |
+|---|---|---|
+| 1 | 무선 mDNS 발견(`darwin-m2.local`, SSH ~10-24ms) + 키 인증 + sudo(Keychain) | ✅ |
+| 1 | 연결 테스트 체크리스트 7항목 전부 통과 | ✅ |
+| 2 | 자동 연결(저장→테스트→systemd 기동) → walklab-init→walk-ready→gyro-calibration→walklab-active | ✅ |
+| 2 | 실보행 조종 — 다수 명령 왕복(전진 x=38mm, 측면 y=13mm, 회전, 볼트래킹), 14토큰 ACK 에코, MJPEG 스트림(`serving client 192.168.0.17`) | ✅ |
+| 3 | E-STOP — 플래그 래치 + demo `Deactivated successfully`(정상 종료), 토크 해제 | ✅ |
+| 4 | OP2 회귀 — 호스트 테스트 green, systemctl/nohup 경로 분리 | ✅ |
+| 5 | 명확한 한국어 오류 + 유선 백업 안내(전원 off/mDNS 미해석) | ✅ |
+
+### 실기 브링업에서 발견·수정한 결함
+
+**앱 측(4건, `feature/gen2-wireless-ssh` 커밋)**
+1. 성공 버전 마커: Gen2 ARM64 바이너리엔 OP2 주입문("switch fix")이 없음 →
+   `WalkLabBrokerage`+`/tmp/df-walklab-ack` AND 체인으로 프로파일화(strings 실측).
+2. 자동실행 실체 = systemd `darwin-demo.service`(User=root, Restart=on-failure).
+   데몬 기동을 `systemctl restart`로(nohup 백그라운드 sudo 는 워밍업 티켓 미상속).
+3. 자동 연결 흐름: OP2 5530 진단 오탐 배너 숨김 + 비번 저장→체크리스트→통과 시 자동 기동.
+4. **SecureField 문자 입력 불가**: 마법사가 메인창 오버레이(ZStack)라 first responder
+   미확보 → `@FocusState` + 자동 포커스로 수정.
+
+**로봇 측(1건, 범위 확대 — 사용자 승인 후 수정)**
+- **근본 블로커**: `op1-demo-main.cpp` walklab 분기가 `Run()` 직전 준비 시퀀스
+  (`m_is_started=1` + `SetEnable` + walk-ready page 9 + 자이로 캘리브레이션)를 통째
+  생략 → 브로커리지 첫 루프가 `m_is_started==0`을 보고 "STOP signal from MODE button"
+  으로 즉시 종료(systemd 저널 확인). OP2 injection 시퀀스를 이식해 로봇에 온보드 재빌드
+  (aarch64 g++ 11.4)·배포(디스크 영구). 소스: `Darwin_op_gen2/patches/walklab-arm64/
+  op1-demo-main.cpp`(해당 repo 는 git 미초기화 — 파일+배포로만 보존).
+
+## 실기 검증 절차 (AC 체크) — 참고용
 
 ## 실기 검증 절차 (AC 체크)
 
