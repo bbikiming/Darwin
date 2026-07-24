@@ -115,9 +115,12 @@ static void test_decoder_syn_commit() {
     CHECK_NEAR(s.lx, 1.0, 1e-4, "lx=+1 (32767)");
     CHECK_NEAR(s.ly, -0.5, 1e-3, "ly≈-0.5 (-16384)");
     CHECK(s.btn_lb, "LB held in snapshot");
-    // 미지 코드(Back=314)는 무시 — 예약.
-    CHECK(d.FeedEvent(Ev(GP_EV_KEY, GP_BTN_BACK, 1), &s) == 0, "reserved key ignored");
-    CHECK(!d.ButtonState(GP_BTN_BACK), "reserved key not tracked");
+    // 2026-07-24 — BACK(314)은 M1~M4 표정 모션 후보라 이제 추적된다(종전 예약).
+    CHECK(d.FeedEvent(Ev(GP_EV_KEY, GP_BTN_BACK, 1), &s) == 0, "M 버튼도 SYN 전 미커밋");
+    CHECK(d.ButtonState(GP_BTN_BACK), "M 버튼(BACK) 추적됨");
+    // 여전히 미배선인 코드(예: BTN_C=306)는 무시.
+    CHECK(d.FeedEvent(Ev(GP_EV_KEY, 306, 1), &s) == 0, "미배선 키 무시");
+    CHECK(!d.ButtonState(306), "미배선 키 미추적");
 }
 
 static void test_decoder_normalization() {
@@ -196,10 +199,11 @@ static void test_mapping_signs() {
     CHECK_NEAR(f.y, -GP_MAX_SIDE_MM, 1e-6, "스틱 우 → 우횡 −GP_MAX_SIDE_MM (2026-06-14: 32mm)");
     CHECK_NEAR(f.a, -GP_MAX_TURN_DEG, 1e-6, "RT 풀 → 우회전 −GP_MAX_TURN_DEG (2026-06-14: 28°)");
     // 헤드 레이트: dt 캡 200ms — 풀스틱 1콜 적분 = RATE × 0.2s.
-    CHECK_NEAR(f.tilt, GP_HEAD_TILT_RATE_DPS * 0.2, 1e-6,
-               "RS 위 → 틸트 +10 (50°/s × 0.2s 캡)");
-    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * 0.2, 1e-6,
-               "RS 우 → 팬 −18 (90°/s × 0.2s 캡, pan+=좌)");
+    // 2026-07-24 — 풀스틱이라 톱엔드 게인(×1.5) 적용.
+    CHECK_NEAR(f.tilt, GP_HEAD_TILT_RATE_DPS * GP_HEAD_TOP_GAIN * 0.2, 1e-6,
+               "RS 위 → 틸트 상승(127.5°/s × 0.2s 캡)");
+    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * 0.2, 1e-6,
+               "RS 우 → 팬 감소(225°/s × 0.2s 캡, pan+=좌)");
     CHECK_DEQ(f.hip, GP_HIP_DEG, "hip 고정 13");
 }
 
@@ -262,18 +266,20 @@ static void test_mapping_head_rate() {
     GamepadWalkFields f;
     // RS 우 풀스틱 100ms — 팬 −9°(90°/s × 0.1s).
     s.rx = 1.0;
+    // 2026-07-24 — 풀스틱은 톱엔드 게인(×1.5)이 걸린다: 150 → 225°/s.
     MapGamepad(s, true, 100.0, &hold, &f);
-    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * 0.1, 1e-6, "RS 우 100ms → 팬 −9°");
-    // 추가 100ms — 적분 누적 −18°.
+    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * 0.1, 1e-6,
+               "RS 우 100ms → 팬 −22.5°(풀스틱 ×1.5)");
+    // 추가 100ms — 적분 누적.
     MapGamepad(s, true, 100.0, &hold, &f);
-    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * 0.2, 1e-6, "적분 누적 −18°");
+    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * 0.2, 1e-6, "적분 누적");
     // 절반 스틱 — 곡선 성형으로 절반보다 느리게(미세 조작 정밀). dt=100ms.
     GamepadSnapshot half;
     half.rx = 0.5;
     GamepadHeadHold hold_half;
     MapGamepad(half, true, 100.0, &hold_half, &f);
     double half_shaped = GpShapeHeadAxis(0.5);
-    CHECK_NEAR(f.pan, -half_shaped * GP_HEAD_PAN_RATE_DPS * 0.1, 1e-6,
+    CHECK_NEAR(f.pan, -half_shaped * GpHeadTopBoost(0.5) * GP_HEAD_PAN_RATE_DPS * 0.1, 1e-6,
                "절반 스틱 — 곡선 성형 레이트 (선형 절반보다 저속)");
     CHECK(fabs(f.pan) < GP_HEAD_PAN_RATE_DPS * 0.5 * 0.1, "곡선 1.7 — 미세 정밀 확인");
     // F10b — 저속 보존: 소폭(0.2) deflection 의 °/s 가 종전(곡선 1.35 × 90°/s)
@@ -282,7 +288,7 @@ static void test_mapping_head_rate() {
     double new_low = GpShapeHeadAxis(0.2) * GP_HEAD_PAN_RATE_DPS;
     CHECK(fabs(new_low - old_low) / old_low < 0.25, "저속(0.2 스틱) 종전 ±25% 유지");
     CHECK_NEAR(GpShapeHeadAxis(1.0) * GP_HEAD_PAN_RATE_DPS, 150.0, 1e-6,
-               "풀스틱 최고속 150°/s 상향");
+               "풀스틱 기준 레이트 150°/s (게인 전)");
     // 스틱 해제 — 직전 각 유지(hold).
     GamepadSnapshot rest;
     double held = hold.pan;
@@ -294,14 +300,104 @@ static void test_mapping_head_rate() {
     // dt 상한 — 1000ms 공백도 200ms 로 캡(점프 방지).
     GamepadHeadHold hold_cap;
     MapGamepad(s, true, 5000.0, &hold_cap, &f);
-    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * (GP_MAP_DT_MAX_MS / 1000.0), 1e-6,
-               "dt 상한 200ms 캡");
+    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * (GP_MAP_DT_MAX_MS / 1000.0),
+               1e-6, "dt 상한 200ms 캡");
     // 틸트 클램프 — 위로 계속 밀어도 +35 초과 금지.
     GamepadSnapshot up;
     up.ry = -1.0;
     GamepadHeadHold hold_t;
     for (int i = 0; i < 20; ++i) MapGamepad(up, true, 100.0, &hold_t, &f);
-    CHECK_NEAR(f.tilt, GP_MAX_HEAD_TILT_DEG, 1e-6, "틸트 클램프 +35");
+    CHECK_NEAR(f.tilt, GP_MAX_HEAD_TILT_UP_DEG, 1e-6, "틸트 위 클램프 +50");
+}
+
+// ---- 2026-07-24: 헤드 톱엔드 게인(최고속 150% / 최저속 유지) ------------------
+
+static void test_head_top_boost() {
+    printf("test_head_top_boost (2026-07-24 — 최고속 ×1.5, 최저속 유지)\n");
+    CHECK_NEAR(GpHeadTopBoost(0.0), 1.0, 1e-9, "중립 → 게인 1.0");
+    CHECK_NEAR(GpHeadTopBoost(1.0), GP_HEAD_TOP_GAIN, 1e-9, "풀스틱 → 게인 1.5");
+    CHECK_NEAR(GpHeadTopBoost(-1.0), GP_HEAD_TOP_GAIN, 1e-9, "부호 무관(크기만)");
+    // 최저속 유지: 저·중 deflection 에서 종전(게인 없음) 대비 5% 이내.
+    double lo = GpHeadTopBoost(0.3);
+    CHECK(lo < 1.05, "0.3 스틱 — 종전 대비 +5% 미만(저속 유지)");
+    double mid = GpHeadTopBoost(0.5);
+    CHECK(mid < 1.05, "0.5 스틱 — 종전 대비 +5% 미만(저속 유지)");
+    CHECK(GpHeadTopBoost(0.9) < GP_HEAD_TOP_GAIN, "0.9 < 풀스틱 게인(단조 증가)");
+    CHECK(GpHeadTopBoost(0.9) > mid, "단조 증가");
+    // 최고속 실측: 팬 225°/s · 틸트 127.5°/s.
+    CHECK_NEAR(GpShapeHeadAxis(1.0) * GpHeadTopBoost(1.0) * GP_HEAD_PAN_RATE_DPS,
+               225.0, 1e-6, "팬 최고속 225°/s (150×1.5)");
+    CHECK_NEAR(GpShapeHeadAxis(1.0) * GpHeadTopBoost(1.0) * GP_HEAD_TILT_RATE_DPS,
+               127.5, 1e-6, "틸트 최고속 127.5°/s (85×1.5)");
+}
+
+// ---- 2026-07-24: 헤드 틸트 비대칭 클램프(위 +50 / 아래 −25) -------------------
+
+static void test_head_tilt_asymmetric_clamp() {
+    printf("test_head_tilt_asymmetric_clamp (2026-07-24)\n");
+    GamepadWalkFields f;
+    GamepadSnapshot up;    up.ry = -1.0;   // ABS_RY 아래=+ → −1 = 위
+    GamepadSnapshot down;  down.ry = 1.0;
+    GamepadHeadHold hu, hd;
+    for (int i = 0; i < 40; ++i) MapGamepad(up, true, 100.0, &hu, &f);
+    CHECK_NEAR(f.tilt, GP_MAX_HEAD_TILT_UP_DEG, 1e-6, "위 상한 +50 (종전 35 → 상향)");
+    for (int i = 0; i < 40; ++i) MapGamepad(down, true, 100.0, &hd, &f);
+    CHECK_NEAR(f.tilt, -GP_MAX_HEAD_TILT_DOWN_DEG, 1e-6,
+               "아래 하한 −25 (프레임워크 bottom=EYE_TILT−65 와 정렬 — 죽은 구간 제거)");
+    CHECK(GP_MAX_HEAD_TILT_UP_DEG > 35.0, "위 범위가 종전(35°)보다 넓다");
+    CHECK(GP_MAX_HEAD_TILT_UP_DEG < 55.0, "프레임워크 top_limit(55°) 미만 — 마진 확보");
+}
+
+// ---- 2026-07-24: 측보 크로스축 게이트 ----------------------------------------
+
+static void test_cross_axis_gate() {
+    printf("test_cross_axis_gate (2026-07-24 — 좌우 이동 중 미세 전후 무시)\n");
+    // 측보 의도 미약(<0.20) — 개입 없음(전진 중 미세 좌우는 대상 아님).
+    CHECK_NEAR(GpCrossAxisGateFwd(0.02, 0.10), 0.02, 1e-9, "약한 측보 — 무개입");
+    // 순수 측보 + 미세 전진(비율 0.10 ≤ 0.30) → 0.
+    CHECK_NEAR(GpCrossAxisGateFwd(0.08, 0.80), 0.0, 1e-9, "측보 지배 + 미세 전진 → 0");
+    CHECK_NEAR(GpCrossAxisGateFwd(-0.08, -0.80), 0.0, 1e-9, "부호 무관(우측보·후진)");
+    // 명백한 대각(비율 1.0 ≥ 0.60) → 보존.
+    CHECK_NEAR(GpCrossAxisGateFwd(0.70, 0.70), 0.70, 1e-9, "45° 대각 — 전량 보존");
+    // 경계 페이드 — 비율 0.45 = 구간 중앙 → 절반.
+    double faded = GpCrossAxisGateFwd(0.45, 1.0);
+    CHECK_NEAR(faded, 0.45 * 0.5, 1e-9, "비율 0.45 → 선형 페이드 50%");
+    CHECK(faded > 0.0 && faded < 0.45, "연속 — 계단 아님(플리커 방지)");
+    // 단조성: 비율이 커질수록 살아남는 양이 커진다.
+    CHECK(GpCrossAxisGateFwd(0.50, 1.0) > GpCrossAxisGateFwd(0.40, 1.0), "단조 증가");
+    // 실제 매핑 경로 — 왼스틱 좌 풀 + 전진 0.25(사람 손 오차) → x 억제, y 유지.
+    GamepadSnapshot s;
+    s.lx = -1.0;    // 좌
+    s.ly = -0.25;   // 살짝 위(전진)
+    GamepadHeadHold hold;
+    GamepadWalkFields f;
+    MapGamepad(s, true, 0.0, &hold, &f);
+    CHECK_DEQ(f.x, 0.0, "실매핑: 좌 풀스틱 + 전진 0.25 → x=0");
+    CHECK(fabs(f.y) > 1.0, "실매핑: 측보 y 는 그대로 살아 있다");
+    CHECK(f.enabled == 1, "실매핑: 게이트가 이동 자체를 막지 않는다");
+}
+
+// ---- 2026-07-24: M1~M4 표정 모션 버튼 매핑 -----------------------------------
+
+static void test_expressive_buttons() {
+    printf("test_expressive_buttons (2026-07-24 — 후면 M1~M4)\n");
+    CHECK(GpButtonToAction(GP_BTN_BACK)   == GP_ACTION_GREET, "BACK → 인사");
+    CHECK(GpButtonToAction(GP_BTN_HOME)   == GP_ACTION_CLAP,  "HOME → 박수");
+    CHECK(GpButtonToAction(GP_BTN_THUMBL) == GP_ACTION_OOPS,  "THUMBL → 웁스");
+    CHECK(GpButtonToAction(GP_BTN_THUMBR) == GP_ACTION_WAVE,  "THUMBR → 손흔들기");
+    // 이미 배선된 버튼은 표정 모션으로 새지 않는다(중복 발화 차단).
+    CHECK(GpButtonToAction(GP_BTN_A) < 0, "A(ARM) — 표정 미배정");
+    CHECK(GpButtonToAction(GP_BTN_B) < 0, "B(E-STOP) — 표정 미배정");
+    CHECK(GpButtonToAction(GP_BTN_START) < 0, "START(볼추종) — 표정 미배정");
+    CHECK(GpButtonToAction(GP_BTN_LB) < 0, "LB(킥) — 표정 미배정");
+    CHECK(GpButtonToAction(GP_BTN_RB) < 0, "RB(킥) — 표정 미배정");
+    // 액션 코드는 기존 D-패드/킥 코드와 충돌하면 안 된다(페이지 오발화 방지).
+    CHECK(GP_ACTION_GREET != GP_ACTION_STAND && GP_ACTION_GREET != GP_ACTION_SIT &&
+          GP_ACTION_GREET != GP_ACTION_PASS_LEFT && GP_ACTION_GREET != GP_ACTION_PASS_RIGHT &&
+          GP_ACTION_GREET != GP_KICK_LEFT && GP_ACTION_GREET != GP_KICK_RIGHT,
+          "GREET 코드 고유");
+    CHECK(GP_ACTION_CLAP != GP_ACTION_GREET && GP_ACTION_OOPS != GP_ACTION_CLAP &&
+          GP_ACTION_WAVE != GP_ACTION_OOPS, "표정 코드 상호 고유");
 }
 
 // ---- 성형 스케줄 (intensity^0.7 → period/foot) -------------------------------
@@ -1365,6 +1461,10 @@ int main() {
     test_mapping_gates();
     test_mapping_turbo_removed();
     test_mapping_head_rate();
+    test_head_top_boost();
+    test_head_tilt_asymmetric_clamp();
+    test_cross_axis_gate();
+    test_expressive_buttons();
     test_gait_schedule();
     test_line_builder_roundtrip();
     test_settle();

@@ -49,6 +49,8 @@ public enum CommandType: String, Codable, Sendable, CaseIterable {
     case pilotRecover = "pilot.recover"
     /// 볼 트래킹 (2026-06-02): 로봇 온보드 자동 헤드 추적 on/off.
     case pilotBallTrack = "pilot.ballTrack"
+    /// SPEC-P3 §2: FPV 모드 전환 요청 (직결 전용).
+    case pilotMode = "pilot.mode"
 }
 
 public enum DisarmReason: String, Codable, Sendable {
@@ -395,6 +397,12 @@ public enum RejectionReason: String, Codable, Sendable {
     case invalidSlot
     case armFailed
     case estopVerificationFailed
+    // SPEC-P3 §2 추가 — 직결 모드 거절 reason.
+    case useUdpHotpath
+    case sessionBusy
+    case visionUnavailable
+    case estopLatched
+    case badRequest
     // Forward-compat fallback — 모르는 reason 은 여기로.
     case unknown
 
@@ -934,6 +942,11 @@ public enum InboundMessage: Sendable {
     case commandRejected(RelayEnvelope<RejectedPayload>)
     case commandAck(RelayEnvelope<AckPayload>)
     case commandFailed(RelayEnvelope<FailedPayload>)
+    // SPEC-P3 §2 — relay v1.1 직결 모드 메시지.
+    case walklabChannel(RelayEnvelope<WalklabChannelPayload>)
+    case modeChanged(RelayEnvelope<ModeChangedPayload>)
+    case visionStatus(RelayEnvelope<VisionStatusPayload>)
+    case telemetryTel2(RelayEnvelope<TelemetryTel2Payload>)
     case unknown(RelayEnvelopeHead, Data)
 }
 
@@ -971,6 +984,15 @@ public enum InboundDecoder {
             return .commandAck(try RelayCodec.decode(data, as: AckPayload.self))
         case ResponseType.commandFailed.rawValue:
             return .commandFailed(try RelayCodec.decode(data, as: FailedPayload.self))
+        // SPEC-P3 §2 — relay v1.1 직결 모드 메시지.
+        case DirectEventType.walklabChannel.rawValue:
+            return .walklabChannel(try RelayCodec.decode(data, as: WalklabChannelPayload.self))
+        case DirectEventType.modeChanged.rawValue:
+            return .modeChanged(try RelayCodec.decode(data, as: ModeChangedPayload.self))
+        case DirectEventType.visionStatus.rawValue:
+            return .visionStatus(try RelayCodec.decode(data, as: VisionStatusPayload.self))
+        case DirectEventType.telemetryTel2.rawValue:
+            return .telemetryTel2(try RelayCodec.decode(data, as: TelemetryTel2Payload.self))
         default:
             return .unknown(head, data)
         }

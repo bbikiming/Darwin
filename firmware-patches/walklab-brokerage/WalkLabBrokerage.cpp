@@ -1222,6 +1222,18 @@ namespace Robotis {
             if (m_stream_send_every < 1) m_stream_send_every = 1;
             // 햅틱(진동) on/off (2026-06-15) — [Haptics] enabled, 기본 1(ON). 재빌드 없이 토글.
             m_gamepad.SetHapticsEnabled(sini.geti("Haptics", "enabled", 1) != 0);
+            // **헤드 상하 범위 (2026-07-24)** — [Head Pan/Tilt] top_limit(55°) 를 Run() 진입
+            // 시 **항상** 적용한다. 종전엔 볼트래킹 lazy-init(ProcessBallTracking) 안에서만
+            // 로드돼, 볼트랙을 한 번도 안 켜면 프레임워크 기본 40° 에 걸려 게임패드 틸트
+            // 상한(50°)이 실효를 못 봤다. 값 자체는 파일에서만 오므로 재빌드 없이 튜닝 가능.
+            // 각도 세팅만 — 서보 명령 아님(모션 유발 없음).
+            Robot::Head* init_head = Robot::Head::GetInstance();
+            if (init_head) {
+                init_head->LoadINISettings(&sini);
+                printf("[WalkLabBrokerage] head tilt limits: top=%.1f bottom=%.1f (%s)\n",
+                       init_head->GetTopLimitAngle(), init_head->GetBottomLimitAngle(),
+                       BALLCOLOR_INI);
+            }
         }
         InstallSignalHandlers();
 

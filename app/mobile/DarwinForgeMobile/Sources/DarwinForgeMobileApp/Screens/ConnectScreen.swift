@@ -51,6 +51,11 @@ public struct ConnectScreen: View {
     // MARK: Dev menu tap counter (hidden 10-tap unlock)
     @State private var devTapCount: Int = 0
 
+    // MARK: SPEC-P3: 직결 화면 진입
+    @State private var showDirectPilot: Bool = false
+    /// @AppStorage 로 영속 저장 — Mac 리허설(로봇 없이 Mac IP)과 네트워크 폴백 지원.
+    @AppStorage("directPilot.robotHost") private var directRobotHost: String = RelayEndpoint.robotDirectDefaultHost
+
     public init() {}
 
     public var body: some View {
@@ -233,8 +238,18 @@ public struct ConnectScreen: View {
                 discoveryStatusSection
             }
 
+            // SPEC-P3 §1: 로봇 직결 진입 (기존 Mac 릴레이 플로우 회귀 0)
+            robotDirectButton
+
             otherMethodsButton
             devUnlockLabel
+        }
+        .navigationDestination(isPresented: $showDirectPilot) {
+            // SPEC-P3 §1: 직결 전용 WS 클라이언트 — 기존 Mac 릴레이 클라이언트와 독립.
+            DirectPilotScreen(
+                robotHost: directRobotHost,
+                port: RelayEndpoint.robotDirectDefaultPort
+            )
         }
     }
 
@@ -535,6 +550,73 @@ public struct ConnectScreen: View {
                 state.startDiscovery()
                 showTroubleshoot = false
             })
+        }
+    }
+
+    // MARK: - SPEC-P3 §1: 로봇 직결 진입 버튼
+
+    private var robotDirectButton: some View {
+        VStack(spacing: DS.Space.xs) {
+            Divider()
+            VStack(spacing: DS.Space.s) {
+                HStack(spacing: DS.Space.s) {
+                    Image(systemName: "bolt.horizontal.fill")
+                        .foregroundStyle(DS.Color.warning)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("로봇 직결 FPV")
+                            .font(DS.Font.body.bold())
+                        Text("Mac 없이 로봇과 직접 연결")
+                            .font(DS.Font.caption)
+                            .foregroundStyle(DS.Color.secondaryText)
+                    }
+                    Spacer()
+                    Button {
+                        showDirectPilot = true
+                    } label: {
+                        Text("진입")
+                            .font(DS.Font.body.bold())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(DS.Color.warning)
+                            .clipShape(Capsule())
+                    }
+                    .accessibilityIdentifier("connect.directPilot.button")
+                }
+
+                // 호스트 오버라이드 입력 — @AppStorage 영속 저장.
+                // Mac 리허설(로봇 없이 Mac IP)과 네트워크 폴백에 사용.
+                HStack(spacing: DS.Space.xs) {
+                    Image(systemName: "network")
+                        .font(.caption)
+                        .foregroundStyle(DS.Color.secondaryText)
+                    TextField("호스트 (예: darwin-m2.local)", text: $directRobotHost)
+                        .font(DS.Font.caption)
+                        #if canImport(UIKit)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .autocorrectionDisabled(true)
+                        .accessibilityIdentifier("connect.directPilot.hostField")
+                    if directRobotHost != RelayEndpoint.robotDirectDefaultHost {
+                        Button {
+                            directRobotHost = RelayEndpoint.robotDirectDefaultHost
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(DS.Color.secondaryText)
+                        }
+                        .accessibilityLabel("기본값으로 초기화")
+                    }
+                }
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 6)
+                .background(DS.Color.canvas)
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.s))
+            }
+            .padding(DS.Space.m)
+            .background(DS.Color.surface)
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.m))
         }
     }
 

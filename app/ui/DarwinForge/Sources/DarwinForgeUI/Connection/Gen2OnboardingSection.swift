@@ -21,6 +21,10 @@ struct Gen2OnboardingSection: View {
     @State private var hostProbes: [String: PortState] = [:]
     @State private var isProbing = false
     @State private var copied = false
+    /// 마법사가 메인 창 오버레이(ZStack)로 떠서 SecureField 가 first responder 를
+    /// 안정적으로 못 잡으면 문자 키가 메인 창으로 새고 숫자만 입력된다
+    /// ([[cockpit-responsive-modal-gotcha]]). @FocusState 로 필드가 키를 붙잡게 한다.
+    @FocusState private var sudoFieldFocused: Bool
 
     enum PortState: Equatable {
         case probing, open(Int), closed
@@ -227,23 +231,35 @@ struct Gen2OnboardingSection: View {
                     .textFieldStyle(.roundedBorder)
                     .font(DFFont.caption)
                     .frame(maxWidth: 220)
-                Button("Keychain에 저장") {
-                    if RobotSudoSecretStore.save(password: sudoPassword, profileId: profile.id) {
-                        passwordSaved = true
-                        sudoPassword = ""
-                        // **자동 연결 흐름 (2026-07-21)**: 저장 즉시 체크리스트를 자동 실행
-                        // (무동작 진단) → 전체 통과 시 자동으로 연결 시작. 실패 항목이 있으면
-                        // 멈추고 결과를 보여준다 (로봇이 움직이는 기동은 통과 후에만).
-                        Task {
-                            await checklist.run(profile: profile, host: selectedHost)
-                            if checklist.allPassed { onReadyToConnect() }
+                    .focused($sudoFieldFocused)
+                    .onSubmit(saveSudoPassword)
+                    // 오버레이 표시 직후 필드를 first responder 로 — 문자 키 유실 방지.
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            sudoFieldFocused = true
                         }
                     }
-                }
-                .buttonStyle(.bordered)
-                .font(DFFont.caption)
-                .disabled(sudoPassword.isEmpty)
+                Button("Keychain에 저장", action: saveSudoPassword)
+                    .buttonStyle(.bordered)
+                    .font(DFFont.caption)
+                    .disabled(sudoPassword.isEmpty)
                 Spacer()
+            }
+        }
+    }
+
+    /// 비밀번호 저장 + 저장 즉시 체크리스트 자동 실행(무동작 진단) → 전체 통과 시 자동
+    /// 연결 시작. 실패 항목이 있으면 멈추고 결과 표시(로봇이 움직이는 기동은 통과 후에만).
+    private func saveSudoPassword() {
+        let pw = sudoPassword
+        guard !pw.isEmpty else { return }
+        if RobotSudoSecretStore.save(password: pw, profileId: profile.id) {
+            passwordSaved = true
+            sudoPassword = ""
+            sudoFieldFocused = false
+            Task {
+                await checklist.run(profile: profile, host: selectedHost)
+                if checklist.allPassed { onReadyToConnect() }
             }
         }
     }

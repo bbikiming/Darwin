@@ -1233,6 +1233,9 @@ public final class AppState: ObservableObject {
         case .unknown(let head, _):
             appendLog(level: .debug, category: .system,
                       message: "알 수 없는 메시지 \(head.type)")
+        // SPEC-P3 §2 — relay v1.1 직결 모드 메시지: AppState 는 forward-only 전달.
+        case .walklabChannel, .modeChanged, .visionStatus, .telemetryTel2:
+            break
         }
     }
 

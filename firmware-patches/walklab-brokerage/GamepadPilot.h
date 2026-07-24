@@ -68,11 +68,17 @@ static const unsigned short GP_BTN_X      = 307;  // 볼트랙 토글
 static const unsigned short GP_BTN_Y      = 308;  // 복구 (estop flag 해제 + ARM)
 static const unsigned short GP_BTN_LB     = 310;  // 왼발 킥 (F12 — rising, ARM 게이트)
 static const unsigned short GP_BTN_RB     = 311;  // 오른발 킥 (F12 — 터보 제거 후 재할당)
-static const unsigned short GP_BTN_BACK   = 314;  // 예약
-static const unsigned short GP_BTN_START  = 315;  // 예약
-static const unsigned short GP_BTN_HOME   = 316;  // 예약
-static const unsigned short GP_BTN_THUMBL = 317;  // 예약
-static const unsigned short GP_BTN_THUMBR = 318;  // 예약
+// **M1~M4 (2026-07-24)** — RG G01 후면 버튼. 동글은 XInput(Xbox 360) 이라 패드가 낼 수
+// 있는 코드는 위 11개가 전부다(/proc/bus/input/devices KEY 비트맵 실측: 304·305·307·
+// 308·310·311·314·315·316·317·318). A/B/X/Y/LB/RB/START 는 이미 배선돼 있으므로 후면
+// M1~M4 가 실제로 낼 수 있는(그리고 남아 있는) 코드는 BACK·HOME·THUMBL·THUMBR 4개 —
+// 정확히 4개가 남아 개수는 들어맞는다. 어느 M 이 어느 코드를 내는지는 **실기 프로브로만**
+// 확정되므로, 매핑은 GpButtonToAction() 한 곳에서만 바꾸면 되게 분리했다.
+static const unsigned short GP_BTN_BACK   = 314;  // M 버튼 후보 1 (표정모션)
+static const unsigned short GP_BTN_START  = 315;  // 볼-추종 토글 (2026-06-14)
+static const unsigned short GP_BTN_HOME   = 316;  // M 버튼 후보 2 (표정모션)
+static const unsigned short GP_BTN_THUMBL = 317;  // M 버튼 후보 3 (표정모션)
+static const unsigned short GP_BTN_THUMBR = 318;  // M 버튼 후보 4 (표정모션)
 
 // ===== 킥 — F12 (2026-06-13): LB=왼발·RB=오른발 ==============================
 // rising edge + ARM 게이트(SYN 커밋) → kick_cb(ctx, side). 페이지 매핑(LEFT→13,
@@ -95,6 +101,25 @@ static const int GP_DPAD_DOWN  =  1;
 static const int GP_DPAD_LEFT  = -1;
 static const int GP_DPAD_RIGHT =  1;
 
+// ===== 표정 모션 — 후면 M1~M4 (2026-07-24) ===================================
+// D-패드와 동일 경로(kick_cb + 액션 코드): rising edge + ARM 게이트 + estop 동률 패,
+// 실행은 supervisor 의 모듈 스왑. 페이지 매핑은 BrokerageActions.h 단일 소유.
+// 전부 **팔·머리 중심의 제자리 동작**이라 보행 동작(킥/패스)보다 낙상 위험이 낮다.
+//   GREET = page 4  "hi"   — 상체 숙여 인사(허리 −3°→−18°→복귀, ~3.6s)
+//   CLAP  = page 54 "int"  — 박수(54→55→56→58 체인, 양팔 앞·어깨롤 왕복, ~8.3s)
+//   OOPS  = page 27 "d3"   — 당황(오른손 머리 위, 고개 좌우 흔들기, ~3.2s)
+//   WAVE  = page 38 "d2"   — 손 흔들기(38→39 체인, 오른팔 들고 흔들며 좌→우, ~7.7s)
+// ⚠️ 제자리 점프는 미제공 — 상세 사유는 GpButtonToAction 주석/보고서 참조.
+static const int GP_ACTION_GREET = 6;   // 인사
+static const int GP_ACTION_CLAP  = 7;   // 박수
+static const int GP_ACTION_OOPS  = 8;   // 웁스(당황)
+static const int GP_ACTION_WAVE  = 9;   // 손 흔들기 (점프 대체 슬롯)
+
+/// 버튼 코드 → 표정 액션 코드. 미배선 버튼 = −1.
+/// **실기 프로브(M1~M4 → 어느 evdev 코드) 확정 후 이 표만 고치면 된다** — 디코더/
+/// 엣지/게이트/페이지 매핑은 코드에 무관하게 동작한다.
+int GpButtonToAction(unsigned short code);
+
 // ===== 매핑·성형 상수 (콕핏 RG G01 프리셋 1:1 + §5 통일안) ===================
 static const double GP_DEADZONE    = 0.10;  // 통일안 (콕핏 0.10)
 static const double GP_DRIVE_CURVE = 1.35;  // 통일안 (Switch drive_curve)
@@ -115,7 +140,21 @@ static const double GP_MAX_STRIDE_MM = 38.0;  // UI 클램프 — 최종은 거�
 static const double GP_MAX_SIDE_MM   = ENVELOPE_Y_MAX;  // ==32 (실기튜닝 2026-06-14, per-leg half-amp 16mm, IK-freeze 관찰)
 static const double GP_MAX_TURN_DEG  = ENVELOPE_A_MAX;  // ==28 (실기튜닝 2026-06-14, 발 yaw ~14° 무스컬프 천장, 충돌 ~40° 마진)
 static const double GP_MAX_HEAD_PAN_DEG  = 70.0;  // Switch max_head_pan 패리티
-static const double GP_MAX_HEAD_TILT_DEG = 35.0;  // Switch max_head_tilt 패리티
+// **헤드 상하 범위 비대칭 확장 (2026-07-24)** — 종전 ±35° 대칭은 프레임워크 실제
+// 가동범위와 어긋나 위/아래 양쪽에서 손해였다. Robot::Head::CheckLimit 은
+//   top    = EYE_TILT_OFFSET_ANGLE            = +40° (기본)
+//   bottom = EYE_TILT_OFFSET_ANGLE − 65       = −25°
+// 로 **비대칭**이다(Kinematics.cpp:15 실측 확인). 그래서
+//   ① 위: 앱 상한 35° 가 먼저 걸려 프레임워크 여유를 못 썼다.
+//   ② 아래: 앱이 −35° 까지 적분해도 서보는 −25° 에서 멈춰, 되돌릴 때 스틱을 밀어도
+//      10° 만큼 머리가 안 움직이는 죽은 구간이 생겼다(hold 적분기 와인드업).
+// 상/하 상한을 분리해 ①은 50° 로 올리고 ②는 실제 물리 하한 25° 에 맞춘다.
+// 위 50° 는 프레임워크 top_limit 을 함께 올려야 실효 — balltrack.ini
+// [Head Pan/Tilt] top_limit=55 를 Run() 진입 시 **항상** 로드한다(종전엔 볼트래킹
+// lazy-init 때만 로드돼, 볼트랙을 한 번도 안 켜면 40° 로 잘렸다).
+// 불변식: GP_MAX_HEAD_TILT_UP_DEG < balltrack.ini top_limit(55) — 5° 마진.
+static const double GP_MAX_HEAD_TILT_UP_DEG   = 50.0;
+static const double GP_MAX_HEAD_TILT_DOWN_DEG = 25.0;
 // 실기 F10b (2026-06-13): 데드존 0.05→0.02 — 트리거 살짝 눌러도 회전 시작.
 static const double GP_TRIGGER_DEADZONE  = 0.02;  // RT−LT 차분 휴지 노이즈 제거
 // 턴 응답 곡선 — 지수 <1 = 저압 부스트(살짝 눌러도 체감 회전, 풀프레스 1 불변).
@@ -129,10 +168,36 @@ static const double GP_TURN_CURVE        = 0.65;
 static const bool   GP_DEADMAN_REQUIRED    = false;  // true 로 되돌리면 LB 데드맨 복원
 // 실기 F10b — 최고속 상향(90→150 / 50→85), 곡선 1.35→1.7(가파르게)로 저속 구간은
 // 종전과 거의 동일 유지: 소폭 deflection 의 °/s 는 같고 풀스틱만 빨라진다.
-static const double GP_HEAD_PAN_RATE_DPS   = 150.0;  // 풀스틱 — 풀스윕(±70°) ~0.9s
-static const double GP_HEAD_TILT_RATE_DPS  = 85.0;   // 풀스틱 — 풀스윕(±35°) ~0.8s
+static const double GP_HEAD_PAN_RATE_DPS   = 150.0;  // 기준 레이트(중·저 deflection)
+static const double GP_HEAD_TILT_RATE_DPS  = 85.0;   // 기준 레이트(중·저 deflection)
 static const double GP_HEAD_CURVE          = 1.7;    // 헤드 전용 응답 곡선
 static const double GP_MAP_DT_MAX_MS       = 200.0;  // 적분 dt 상한(이벤트 공백 점프 방지)
+
+// **헤드 최고속 150% (2026-07-24)** — "최고속도만 1.5배, 최저속도는 유지" 요구.
+// RATE_DPS 를 그냥 1.5배 하면 미세 조작 구간(저 deflection)까지 전부 빨라져 정밀도가
+// 무너진다. 대신 **풀스틱 근처에서만** 살아나는 톱엔드 게인을 곱한다:
+//     boost(v) = 1 + (TOP_GAIN − 1) · |v_dz|^TOP_BOOST_POW
+// 지수 4 라 v=0.5 에서 boost=1.031(+3%, 사실상 종전 그대로), v=0.8 에서 1.20,
+// v=1.0 에서 정확히 1.50. 결과 최고속: 팬 150→225°/s, 틸트 85→127.5°/s.
+// (v_dz = 데드존 재스케일 후 크기 — GpApplyDeadzone 출력.)
+static const double GP_HEAD_TOP_GAIN       = 1.5;
+static const double GP_HEAD_TOP_BOOST_POW  = 4.0;
+
+// ===== 측보 크로스축 게이트 (2026-07-24) =====================================
+// 사람이 왼스틱을 정확히 수평으로만 밀 수 없어, 좌/우 이동 중 미세한 전/후 성분이
+// 항상 섞여 들어온다(로봇이 옆으로 가면서 앞으로 밀림). 측보가 지배적일 때 미세
+// 전후 성분을 죽인다. 계단식 on/off 는 경계에서 x 가 0↔13mm 로 튀므로(플리커),
+// 비율 구간에서 선형으로 페이드하는 연속 게이트를 쓴다:
+//   r = |fwd| / |side|   (둘 다 데드존·곡선 성형 후 값)
+//   r ≤ RATIO_LOW           → fwd = 0            (측보 순수화)
+//   RATIO_LOW < r < HIGH    → fwd × (r−LOW)/(HIGH−LOW)   (연속 페이드)
+//   r ≥ RATIO_HIGH          → fwd 그대로         (의도된 대각 보존)
+// MIN_SIDE 미만의 약한 측보에선 개입하지 않는다(전진 중 미세 좌우는 대상 아님 —
+// 요구는 "좌/우 이동 시"라 편측만 적용. 대칭 게이트가 필요하면 전진 측에도 같은
+// 함수를 축을 바꿔 적용하면 된다).
+static const double GP_CROSS_GATE_MIN_SIDE  = 0.20;
+static const double GP_CROSS_GATE_RATIO_LOW = 0.30;
+static const double GP_CROSS_GATE_RATIO_HI  = 0.60;
 
 // 부호 (실측 — 보고서 §3 + 브링업 라운드4 GP_SIGN_SIDE 확정 2026-06-12).
 // 로봇 좌표: X_MOVE+=전진, Y_MOVE+=좌횡, A_MOVE+=좌회전, head pan+=좌, tilt+=상.
@@ -192,6 +257,8 @@ struct GamepadSnapshot {
     int hat_x, hat_y;        // D-pad −1/0/+1 (1차 미배선 — 디코드만)
     bool btn_a, btn_b, btn_x, btn_y, btn_lb, btn_rb;
     bool btn_start;   // 볼-추종 토글 (2026-06-14) — rising edge 판정용 추적
+    // M1~M4 후보 (2026-07-24) — 표정 모션. rising edge 판정 + idle 활동 카운트용.
+    bool btn_back, btn_home, btn_thumbl, btn_thumbr;
     GamepadSnapshot();
 };
 
@@ -242,6 +309,12 @@ double GpTriggerDiff(double rt, double lt);
 // F10b — 턴 저압 부스트: |d|^GP_TURN_CURVE(0.65), 부호 보존. 살짝 눌러도 체감
 // 회전이 시작되고 풀프레스(±1)는 불변.
 double GpShapeTurn(double d);
+// 2026-07-24 — 헤드 톱엔드 게인: 1 + (TOP_GAIN−1)·|v_dz|^TOP_BOOST_POW ∈ [1, TOP_GAIN].
+// 풀스틱에서만 1.5 배가 되고 저·중 deflection 은 사실상 종전 그대로(최저속 유지).
+double GpHeadTopBoost(double v);
+// 2026-07-24 — 측보 크로스축 게이트: 측보(side)가 지배적일 때 미세 전후(fwd)를 죽인다.
+// 반환 = 억제 후 fwd. 입력은 둘 다 성형(데드존·곡선) 후 값. side 부호는 무관(크기만).
+double GpCrossAxisGateFwd(double fwd, double side);
 // intensity^0.7 → period/foot (switch _gait_params 식). enabled=0 이면 default.
 void GpGaitSchedule(double x_mm, double y_mm, double a_deg, int enabled,
                     double* period_ms, double* foot_mm);
@@ -384,6 +457,9 @@ private:
     bool m_pending_recover_edge;
     bool m_pending_left_kick_edge;  // F12 — LB rising(왼발 킥). SYN 커밋서 ARM/estop 게이트.
     bool m_pending_right_kick_edge; // F12 — RB rising(오른발 킥).
+    // 2026-07-24 — M1~M4 표정 모션 rising edge(액션 코드, 없으면 −1). 킥과 동일하게
+    // SYN_DROPPED 시 폐기(입력 무결성 손실 = 고토크 액션 발화 금지, 안전 편향).
+    int  m_pending_expr_action;
 
     void (*m_estop_cb)(void*);
     void (*m_recover_cb)(void*);

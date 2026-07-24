@@ -44,7 +44,24 @@ namespace Robotis {
         : lx(0.0), ly(0.0), rx(0.0), ry(0.0), lt(0.0), rt(0.0),
           hat_x(0), hat_y(0),
           btn_a(false), btn_b(false), btn_x(false), btn_y(false),
-          btn_lb(false), btn_rb(false), btn_start(false) {}
+          btn_lb(false), btn_rb(false), btn_start(false),
+          btn_back(false), btn_home(false), btn_thumbl(false), btn_thumbr(false) {}
+
+    // ===== M1~M4 → 표정 액션 (2026-07-24) ====================================
+    // **실기 프로브 확정 후 이 표만 수정**한다(다른 경로는 코드 무관).
+    // 잠정 배치: M1=BACK → 인사, M2=HOME → 박수, M3=THUMBL → 웁스, M4=THUMBR → 손흔들기.
+    // 제자리 점프는 의도적으로 미제공 — DARwIn-OP(MX-28, ~2.9kg)는 무릎 신전 속도·토크가
+    // 이륙에 못 미쳐 실제로 뜨지 않고, 흉내 동작조차 무릎/발목 기어에 충격 하중만 남긴다.
+    // 공식 motion_4096.bin 에도 점프 페이지가 없다(전 256 페이지 실측). 대체로 손흔들기.
+    int GpButtonToAction(unsigned short code) {
+        switch (code) {
+        case GP_BTN_BACK:   return GP_ACTION_GREET;
+        case GP_BTN_HOME:   return GP_ACTION_CLAP;
+        case GP_BTN_THUMBL: return GP_ACTION_OOPS;
+        case GP_BTN_THUMBR: return GP_ACTION_WAVE;
+        default:            return -1;
+        }
+    }
 
     GamepadDecoder::GamepadDecoder() : m_pending(), m_dirty(false) {}
 
@@ -99,7 +116,12 @@ namespace Robotis {
             case GP_BTN_LB: m_pending.btn_lb = down; break;
             case GP_BTN_RB: m_pending.btn_rb = down; break;
             case GP_BTN_START: m_pending.btn_start = down; break;  // 볼-추종 토글
-            default: return 0;   // Back/Home/스틱클릭 — 예약(미배선)
+            // M1~M4 후보 (2026-07-24) — 표정 모션.
+            case GP_BTN_BACK:   m_pending.btn_back   = down; break;
+            case GP_BTN_HOME:   m_pending.btn_home   = down; break;
+            case GP_BTN_THUMBL: m_pending.btn_thumbl = down; break;
+            case GP_BTN_THUMBR: m_pending.btn_thumbr = down; break;
+            default: return 0;   // 그 외 — 미배선
             }
             m_dirty = true;
             return 0;
@@ -135,6 +157,10 @@ namespace Robotis {
         case GP_BTN_LB: return m_pending.btn_lb;
         case GP_BTN_RB: return m_pending.btn_rb;
         case GP_BTN_START: return m_pending.btn_start;  // 볼-추종 토글
+        case GP_BTN_BACK:   return m_pending.btn_back;    // M1~M4 (2026-07-24)
+        case GP_BTN_HOME:   return m_pending.btn_home;
+        case GP_BTN_THUMBL: return m_pending.btn_thumbl;
+        case GP_BTN_THUMBR: return m_pending.btn_thumbr;
         default: return false;
         }
     }
@@ -177,6 +203,29 @@ namespace Robotis {
         if (d == 0.0) return 0.0;
         double shaped = pow(fabs(d), GP_TURN_CURVE);
         return (d >= 0.0) ? shaped : -shaped;
+    }
+
+    double GpHeadTopBoost(double v) {
+        // 2026-07-24 — 톱엔드 전용 게인. 데드존 재스케일 후 크기의 고차 거듭제곱이라
+        // 저·중 deflection 에선 ~1.0(최저속 유지), 풀스틱에서만 TOP_GAIN(1.5).
+        double n = fabs(GpApplyDeadzone(v));
+        if (n <= 0.0) return 1.0;
+        if (n > 1.0) n = 1.0;
+        return 1.0 + (GP_HEAD_TOP_GAIN - 1.0) * pow(n, GP_HEAD_TOP_BOOST_POW);
+    }
+
+    double GpCrossAxisGateFwd(double fwd, double side) {
+        // 2026-07-24 — 좌/우 이동 중 섞여 들어오는 미세 전후 성분 제거(연속 페이드).
+        double as = fabs(side);
+        if (as < GP_CROSS_GATE_MIN_SIDE) return fwd;   // 측보 의도 미약 — 무개입
+        double af = fabs(fwd);
+        if (af == 0.0) return 0.0;
+        double r = af / as;
+        if (r <= GP_CROSS_GATE_RATIO_LOW) return 0.0;              // 순수 측보로 정화
+        if (r >= GP_CROSS_GATE_RATIO_HI)  return fwd;              // 의도된 대각 보존
+        double k = (r - GP_CROSS_GATE_RATIO_LOW) /
+                   (GP_CROSS_GATE_RATIO_HI - GP_CROSS_GATE_RATIO_LOW);
+        return fwd * k;   // 경계 플리커 방지 — 0↔전량 계단 대신 선형 페이드
     }
 
     double GpTriggerDiff(double rt, double lt) {
@@ -233,6 +282,13 @@ namespace Robotis {
         return v;
     }
 
+    // 2026-07-24 — 비대칭 클램프(헤드 틸트: 위 UP_DEG / 아래 DOWN_DEG).
+    static double ClampRange(double v, double lo, double hi) {
+        if (v > hi) return hi;
+        if (v < lo) return lo;
+        return v;
+    }
+
     void MapGamepad(const GamepadSnapshot& s, bool armed, double dt_ms,
                     GamepadHeadHold* hold, GamepadWalkFields* out) {
         // 이동 — 데드존 0.10 → 곡선 1.35 → MAX 스케일. (F12: 터보 제거.)
@@ -240,6 +296,10 @@ namespace Robotis {
         double fwd  = GP_SIGN_STRIDE * GpShapeDriveAxis(s.ly);
         double side = GP_SIGN_SIDE   * GpShapeDriveAxis(s.lx);
         double turn = GP_SIGN_TURN   * GpShapeTurn(GpTriggerDiff(s.rt, s.lt));
+        // 2026-07-24 — 측보 크로스축 게이트: 좌/우 이동 중 스틱을 완전히 수평으로 밀 수
+        // 없어 섞여 드는 미세 전후를 죽인다(순수 측보). 의도된 대각(비율 ≥0.6)은 보존.
+        // 회전(LT/RT)은 별 축이라 무영향 — 옆으로 가며 도는 조작은 그대로 된다.
+        fwd = GpCrossAxisGateFwd(fwd, side);
         // F12 (2026-06-13) — 터보(RB ×1.3) 제거: LB/RB 는 킥 전용(ProcessEvent). LT/RT
         // 아날로그 턴 + 풀스틱 스트라이드로 ×1.3 부스트는 중복이라 단순화. (s.btn_rb 미관여)
         bool moving = (fwd != 0.0) || (side != 0.0) || (turn != 0.0);
@@ -259,12 +319,14 @@ namespace Robotis {
         // 각 유지(hold). dt 는 호출자(이벤트/50ms 재공급)가 공급, 상한으로 점프 방지.
         if (dt_ms > 0.0) {
             double dt_s = (dt_ms > GP_MAP_DT_MAX_MS ? GP_MAP_DT_MAX_MS : dt_ms) / 1000.0;
-            double pan_rate  = GP_SIGN_PAN  * GpShapeHeadAxis(s.rx);
-            double tilt_rate = GP_SIGN_TILT * GpShapeHeadAxis(s.ry);
+            // 2026-07-24 — 톱엔드 게인(풀스틱 ×1.5, 저·중 deflection ~×1.0).
+            double pan_rate  = GP_SIGN_PAN  * GpShapeHeadAxis(s.rx) * GpHeadTopBoost(s.rx);
+            double tilt_rate = GP_SIGN_TILT * GpShapeHeadAxis(s.ry) * GpHeadTopBoost(s.ry);
             hold->pan  = ClampAbs(hold->pan  + pan_rate  * GP_HEAD_PAN_RATE_DPS  * dt_s,
                                   GP_MAX_HEAD_PAN_DEG);
-            hold->tilt = ClampAbs(hold->tilt + tilt_rate * GP_HEAD_TILT_RATE_DPS * dt_s,
-                                  GP_MAX_HEAD_TILT_DEG);
+            // 틸트는 비대칭(위 +50 / 아래 −25) — 프레임워크 Head::CheckLimit 실제 범위와 정렬.
+            hold->tilt = ClampRange(hold->tilt + tilt_rate * GP_HEAD_TILT_RATE_DPS * dt_s,
+                                    -GP_MAX_HEAD_TILT_DOWN_DEG, GP_MAX_HEAD_TILT_UP_DEG);
         }
         out->pan = hold->pan;
         out->tilt = hold->tilt;
@@ -312,6 +374,7 @@ namespace Robotis {
           m_pending_arm_edge(false), m_pending_estop_edge(false),
           m_pending_recover_edge(false),
           m_pending_left_kick_edge(false), m_pending_right_kick_edge(false),
+          m_pending_expr_action(-1),
           m_estop_cb(0), m_recover_cb(0), m_kick_cb(0), m_cb_ctx(0) {
         pthread_mutex_init(&m_mtx, 0);
         m_ff_id = -1;               // 햅틱: 업로드된 effect 없음
@@ -470,6 +533,7 @@ namespace Robotis {
         m_pending_recover_edge = false;
         m_pending_left_kick_edge = false;    // F12
         m_pending_right_kick_edge = false;
+        m_pending_expr_action = -1;          // 2026-07-24 — 표정 모션 보류 폐기
         m_adopt_ms = now_ms;        // ③티어 기준점(이벤트 전 즉발 방지)
         m_last_map_ms = 0;          // F10 — 재획득 후 첫 매핑 dt=0(머리 점프 방지)
         pthread_mutex_unlock(&m_mtx);
@@ -513,6 +577,11 @@ namespace Robotis {
                 m_pending_left_kick_edge = true;   // F12 — 왼발 킥(ARM/estop 게이트는 SYN 커밋)
             } else if (ev.code == GP_BTN_RB) {
                 m_pending_right_kick_edge = true;  // F12 — 오른발 킥
+            } else {
+                // M1~M4 표정 모션 (2026-07-24) — 매핑은 GpButtonToAction 단일 지점.
+                // last-wins(동시 누름은 극히 드묾). 게이트/실행은 킥·D-패드와 동일 경로.
+                int expr = GpButtonToAction(ev.code);
+                if (expr >= 0) m_pending_expr_action = expr;
             }
         }
         // F12 — 링 오버플로(SYN_DROPPED): 보류 킥 edge 폐기. 고토크 HighRisk 액션은
@@ -522,6 +591,7 @@ namespace Robotis {
         if (ev.type == GP_EV_SYN && ev.code == GP_SYN_DROPPED) {
             m_pending_left_kick_edge = false;
             m_pending_right_kick_edge = false;
+            m_pending_expr_action = -1;   // 2026-07-24 — 표정 모션도 킥과 동일하게 폐기
         }
         GamepadSnapshot snap;
         int fr = m_decoder.FeedEvent(ev, &snap);
@@ -545,6 +615,9 @@ namespace Robotis {
                 else if (snap.hat_y == GP_DPAD_DOWN  && prev_hat_y == 0) fire_action = GP_ACTION_SIT;
                 else if (snap.hat_x == GP_DPAD_LEFT  && prev_hat_x == 0) fire_action = GP_ACTION_PASS_LEFT;
                 else if (snap.hat_x == GP_DPAD_RIGHT && prev_hat_x == 0) fire_action = GP_ACTION_PASS_RIGHT;
+                // M1~M4 표정 모션(2026-07-24) — D-패드가 같은 틱에 있으면 D-패드 우선
+                // (자세 전환이 표정보다 안전상 우선). 동시 입력 자체가 극히 드묾.
+                else if (m_pending_expr_action >= 0) fire_action = m_pending_expr_action;
             }
             // **하드닝 B3** — ARM idle timeout 활동 카운트: 의도적 입력(이동/턴/머리/버튼
             // 보유)이면 타이머 리셋. 스틱 데드존 노이즈는 데드존이 걸러 활동으로 안 친다
@@ -554,7 +627,10 @@ namespace Robotis {
             // btn_b(E-STOP)는 활동에서 제외 — 눌리면 m_armed=false 라 idle-timeout 자체가
             // 무의미하고, "조종 의도"가 아닌 비상정지다(리뷰 MEDIUM-4).
             bool btn_active = m_snap.btn_a || m_snap.btn_x || m_snap.btn_y ||
-                              m_snap.btn_lb || m_snap.btn_rb;
+                              m_snap.btn_lb || m_snap.btn_rb ||
+                              // M1~M4 (2026-07-24) — 표정 모션 버튼 보유도 조종 의도.
+                              m_snap.btn_back || m_snap.btn_home ||
+                              m_snap.btn_thumbl || m_snap.btn_thumbr;
             bool dpad_active = (m_snap.hat_x != 0) || (m_snap.hat_y != 0);  // D-패드 보유=활동
             if (GpMovingIntent(m_snap) || head_active || btn_active || dpad_active) {
                 m_last_activity_ms = now_ms;
@@ -564,6 +640,7 @@ namespace Robotis {
             m_pending_recover_edge = false;
             m_pending_left_kick_edge = false;
             m_pending_right_kick_edge = false;
+            m_pending_expr_action = -1;   // 2026-07-24 — 표정 모션 edge 소비
             OfferCurrentLocked(now_ms);
         }
         pthread_mutex_unlock(&m_mtx);
@@ -636,6 +713,7 @@ namespace Robotis {
         m_pending_recover_edge = false;
         m_pending_left_kick_edge = false;    // F12 — 단절 시 보류 킥 폐기
         m_pending_right_kick_edge = false;
+        m_pending_expr_action = -1;          // 2026-07-24 — 표정 모션도 동일
         m_armed = false;                // H2-2 — 재획득 후 재 ARM 필수
         // **하드닝 A2/P0-3 (2026-06-14)**: 노드 소멸 시 최종 enabled=0 라인을 발행하지
         // 않는다(버튼 상태와 무관 — 단일 안전상태). 종전엔 release 합성(!btn_lb)일 때만

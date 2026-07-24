@@ -23,6 +23,9 @@ public final class MockRelayClient: MobileRelayClient, @unchecked Sendable {
     private var sessionId: String = "ses_MOCK01"
     private var eventIdCounter: UInt64 = 0
     private let clock: PilotClock
+    // 테스트 knob: connect 호출 캡처 및 강제 실패.
+    private var connectWillThrowTimes: Int = 0
+    private var _capturedConnectRequests: [RelayConnectRequest] = []
 
     public init(ackLatencyMs: Int = 40, clock: PilotClock = LiveClock()) {
         self.ackLatencyMs = ackLatencyMs
@@ -66,6 +69,30 @@ public final class MockRelayClient: MobileRelayClient, @unchecked Sendable {
         eventContinuation.yield(.watchdogStop(env))
     }
 
+    /// 다음 `times` 번 connect 호출이 `transportFailure` 에러를 던지게 설정.
+    /// 에러 투척 시 `.disconnected` 가 transportStream 에 방출되어 재연결 루프를 트리거한다.
+    public func setConnectWillThrow(times: Int) {
+        lock.lock(); connectWillThrowTimes = times; lock.unlock()
+    }
+
+    /// connect() 가 수신한 요청 목록 (최신 순 아님, 호출 순).
+    public var capturedConnectRequests: [RelayConnectRequest] {
+        lock.lock(); defer { lock.unlock() }
+        return _capturedConnectRequests
+    }
+
+    /// connect() 가 호출된 총 횟수.
+    public var connectCallCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return _capturedConnectRequests.count
+    }
+
+    /// 가장 최근에 수신된 connect 요청. nil 이면 connect 미호출.
+    public var lastConnectRequest: RelayConnectRequest? {
+        lock.lock(); defer { lock.unlock() }
+        return _capturedConnectRequests.last
+    }
+
     public func injectTransportClose(reason: String = "mock") {
         transportContinuation.yield(.disconnected(reason: reason))
         lock.lock(); connected = false; lock.unlock()
@@ -88,6 +115,14 @@ public final class MockRelayClient: MobileRelayClient, @unchecked Sendable {
 
     public func connect(_ request: RelayConnectRequest) async throws {
         lock.lock()
+        _capturedConnectRequests.append(request)
+        if connectWillThrowTimes > 0 {
+            connectWillThrowTimes -= 1
+            lock.unlock()
+            // WebSocketRelayClient 와 동일하게 실패 시 .disconnected 방출 → 재연결 루프 트리거.
+            transportContinuation.yield(.disconnected(reason: "mock: connect forced error"))
+            throw RelayClientError.transportFailure("mock: connect forced error")
+        }
         if connected { lock.unlock(); throw RelayClientError.alreadyConnected }
         connected = true
         lock.unlock()

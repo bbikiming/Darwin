@@ -174,6 +174,11 @@ public struct CommandBuilder: Sendable {
         envelope(type: CommandType.pilotBallTrack, payload: BallTrackPayload(enabled: enabled))
     }
 
+    /// SPEC-P3 §2: FPV 모드 전환 요청 (직결 전용).
+    public func pilotMode(_ mode: PilotMode) -> RelayEnvelope<PilotModePayload> {
+        envelope(type: CommandType.pilotMode, payload: PilotModePayload(mode: mode))
+    }
+
     private func envelope<P: Codable & Sendable>(type: CommandType, payload: P) -> RelayEnvelope<P> {
         RelayEnvelope(id: ids.next(), type: type.rawValue, sentAt: clock.now(), payload: payload)
     }

@@ -291,7 +291,10 @@ public final class WebSocketRelayClient: MobileRelayClient, @unchecked Sendable 
             eventContinuation.yield(.commandFailed(env))
         case .telemetryState, .cockpitTelemetry, .cockpitLink, .armingProgress,
              .transportWarning, .watchdogStop, .logEvent, .sessionWelcome,
-             .sessionRejected, .unknown:
+             .sessionRejected,
+             // SPEC-P3 §2 — relay v1.1 직결 모드 메시지.
+             .walklabChannel, .modeChanged, .visionStatus, .telemetryTel2,
+             .unknown:
             eventContinuation.yield(inbound)
         }
     }

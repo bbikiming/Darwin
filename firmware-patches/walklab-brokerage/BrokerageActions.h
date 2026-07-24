@@ -26,6 +26,15 @@ static const int BROK_STAND_PAGE      = 16;
 static const int BROK_SIT_PAGE        = 15;
 static const int BROK_PASS_LEFT_PAGE  = 71;
 static const int BROK_PASS_RIGHT_PAGE = 70;
+// **표정 모션 — 후면 M1~M4 (2026-07-24)**. 페이지 내용은 로봇의 /robotis/Data/motion_4096.bin
+// 을 직접 디코드해 확인했다(256 페이지 헤더 + 스텝 관절값 실측 — 페이지 이름은 "d2"/"int"
+// 처럼 무의미해 신뢰 불가라 관절 궤적으로 판별). 전부 제자리 상체 동작이라 킥/패스보다
+// 낙상 위험이 낮고, 체인 마지막 스텝이 walkready 포즈(어깨 −50/+49)로 수렴해 Walking
+// 반납 시 자세 점프가 없다.
+static const int BROK_GREET_PAGE = 4;    // "hi"  — 허리 숙여 인사, 4스텝 ~3.6s
+static const int BROK_CLAP_PAGE  = 54;   // "int" — 박수 체인 54→55→56→58, ~8.3s
+static const int BROK_OOPS_PAGE  = 27;   // "d3"  — 당황(손 머리로+고개 저음), 5스텝 ~3.2s
+static const int BROK_WAVE_PAGE  = 38;   // "d2"  — 손 흔들기 체인 38→39, ~7.7s
 
 /// side(GP_KICK_* / GP_ACTION_*) → Action 페이지 번호. 미지 side = -1.
 /// CheckAndExecuteKick 의 switch 를 대체하는 단일 매핑 지점(host 테스트 가능).
@@ -37,6 +46,10 @@ inline int ActionSideToPage(int side) {
         case GP_ACTION_SIT:        return BROK_SIT_PAGE;
         case GP_ACTION_PASS_LEFT:  return BROK_PASS_LEFT_PAGE;
         case GP_ACTION_PASS_RIGHT: return BROK_PASS_RIGHT_PAGE;
+        case GP_ACTION_GREET:      return BROK_GREET_PAGE;   // 2026-07-24 M1~M4
+        case GP_ACTION_CLAP:       return BROK_CLAP_PAGE;
+        case GP_ACTION_OOPS:       return BROK_OOPS_PAGE;
+        case GP_ACTION_WAVE:       return BROK_WAVE_PAGE;
         default:                   return -1;
     }
 }
@@ -50,6 +63,10 @@ inline const char* ActionSideName(int side) {
         case GP_ACTION_SIT:        return "SIT";
         case GP_ACTION_PASS_LEFT:  return "PASS LEFT";
         case GP_ACTION_PASS_RIGHT: return "PASS RIGHT";
+        case GP_ACTION_GREET:      return "GREET";       // 2026-07-24 M1~M4
+        case GP_ACTION_CLAP:       return "CLAP";
+        case GP_ACTION_OOPS:       return "OOPS";
+        case GP_ACTION_WAVE:       return "WAVE";
         default:                   return "?";
     }
 }

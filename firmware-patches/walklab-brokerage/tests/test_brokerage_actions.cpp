@@ -40,13 +40,30 @@ static void test_action_side_to_page() {
     CHECK(ActionSideToPage(GP_ACTION_SIT) == 15,   "SIT → page 15");
     CHECK(ActionSideToPage(GP_ACTION_PASS_LEFT) == 71,  "PASS_LEFT → page 71");
     CHECK(ActionSideToPage(GP_ACTION_PASS_RIGHT) == 70, "PASS_RIGHT → page 70");
+    // 표정 모션 (2026-07-24, 후면 M1~M4) — motion_4096.bin 실측 페이지.
+    CHECK(ActionSideToPage(GP_ACTION_GREET) == 4,  "GREET → page 4 (인사)");
+    CHECK(ActionSideToPage(GP_ACTION_CLAP)  == 54, "CLAP → page 54 (박수 체인)");
+    CHECK(ActionSideToPage(GP_ACTION_OOPS)  == 27, "OOPS → page 27 (당황)");
+    CHECK(ActionSideToPage(GP_ACTION_WAVE)  == 38, "WAVE → page 38 (손 흔들기 체인)");
+    // 표정 페이지는 킥/자세 페이지와 겹치면 안 된다(오발화 = 전신 모션).
+    CHECK(ActionSideToPage(GP_ACTION_GREET) != ActionSideToPage(GP_KICK_LEFT) &&
+          ActionSideToPage(GP_ACTION_GREET) != ActionSideToPage(GP_KICK_RIGHT) &&
+          ActionSideToPage(GP_ACTION_CLAP)  != ActionSideToPage(GP_ACTION_SIT) &&
+          ActionSideToPage(GP_ACTION_OOPS)  != ActionSideToPage(GP_ACTION_STAND),
+          "표정 페이지 ↔ 킥/자세 페이지 비충돌");
     // 미지 side — 안전하게 -1(호출측이 거부).
     CHECK(ActionSideToPage(99) == -1, "unknown side(99) → -1");
     CHECK(ActionSideToPage(-1) == -1, "unknown side(-1) → -1");
-    CHECK(ActionSideToPage(6)  == -1, "unknown side(6) → -1");
+    CHECK(ActionSideToPage(10) == -1, "unknown side(10) → -1");
     // 이름 매핑 일부.
     CHECK(std::string(ActionSideName(GP_ACTION_SIT)) == "SIT", "name(SIT)");
+    CHECK(std::string(ActionSideName(GP_ACTION_CLAP)) == "CLAP", "name(CLAP)");
     CHECK(std::string(ActionSideName(99)) == "?", "name(unknown) → ?");
+    // 표정 모션은 앉음 포즈 홀드/STANDUP 우회 대상이 아니다(SIT/STAND 전용 규칙 불변).
+    CHECK(!ShouldHoldSitPose(GP_ACTION_CLAP), "CLAP 은 앉음 홀드 아님");
+    CHECK(!ShouldBypassStandupGate(true, GP_ACTION_GREET),
+          "앉은 상태 GREET 은 STANDUP 게이트 우회 금지(먼저 일어서기)");
+    CHECK(!ShouldSkipRedundantStand(GP_ACTION_WAVE, false), "WAVE 는 STAND no-op 규칙 무관");
 }
 
 // ---- BallFollowEnabledFor: 앉은 중 추종 비활성 (D1) -------------------------
