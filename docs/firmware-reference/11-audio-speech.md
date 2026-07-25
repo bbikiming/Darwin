@@ -1,5 +1,15 @@
 # 11 — Audio & Speech (ROBOTIS-OP2 Factory Firmware)
 
+> ⚠️ **부분 SUPERSEDED (2026-07-25 실기)** — 아래 공장 펌웨어(2015) 사실 자체는 유효하나,
+> **`madplay` 재생 경로는 이 rootfs 에서 동작하지 않는다.** glibc 힙 손상으로 ~1초 후
+> 크래시하며(재현 3/3, `corrupted size vs. prev_size`), `waitpid` 부재로 좀비를 남긴다.
+> 디코더는 정상이고 **ALSA 출력단만 결함**이다(`madplay -o wave:` 는 올바른 WAV 생성).
+> **현행 재생 경로는 `aplay` + WAV** (22.05kHz mono 16-bit, 오버헤드 ~70ms).
+> 설계·구현: `Darwin/docs/design/op2-motion-state-audio.md`,
+> 실기 보고: `docs/reports/2026-07-25-op2-audio-cue-deployment.md`.
+> 따라서 이 문서의 "Darwin 이 온보드 오디오를 쓴다면 madplay 를 쓰면 된다" 류의 권고는
+> **따르지 마라**.
+
 ## TL;DR
 The factory firmware has **no TTS engine** — all spoken output is pre-recorded MP3 clips played by `madplay` (libmad fixed-point MPEG player) via `fork()` + `execl()`. There are **25 MP3 assets** under `robotis/Data/mp3/` covering motion announcements, soccer/vision-demo modes, calibration results, and short verbal reactions ("Wow", "Oops", "Bye bye"). ALSA is installed (`alsa-base`, `alsa-utils`, `libasound2`) but **no `/etc/asound.conf` is present** — the system relies on ALSA defaults plus the standard `modprobe.d/alsa-base.conf` blacklist tuning.
 

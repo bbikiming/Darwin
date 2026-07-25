@@ -20,7 +20,9 @@ fi
 echo "▶ demo: $DEMO"
 
 # 0) 브로커리지 소스 + 볼 트래킹 config 존재 확인
-for f in WalkLabBrokerage.cpp WalkLabBrokerage.h WalkLabTransport.cpp WalkLabTransport.h GamepadPilot.cpp GamepadPilot.h balltrack.ini; do
+# 2026-07-25 — 음성 큐(AudioCue) + MODE 버튼(ModeButton) + 단일동작 결정 로직(BrokerageActions).
+# 이 4개가 빠지면 WalkLabBrokerage.cpp 가 include 를 못 찾아 컴파일 실패한다.
+for f in WalkLabBrokerage.cpp WalkLabBrokerage.h WalkLabTransport.cpp WalkLabTransport.h GamepadPilot.cpp GamepadPilot.h BrokerageActions.h AudioCue.cpp AudioCue.h ModeButton.h balltrack.ini; do
   if [ ! -f "$DEMO/$f" ]; then
     echo "✗ $f 없음 — Mac 에서 SMB 로 이 폴더에 복사하세요."
     exit 1
@@ -88,7 +90,8 @@ if ! grep -q 'DarwinForge WalkLab onboard' main.cpp; then
                 fprintf(stderr, "[df-pilot] auto-mode: walklab (ROBOTIS onboard brokerage, switch fix)\n");
                 DF_PROGRESS("walklab-init");
                 cm730.WriteByte(CM730::P_LED_PANNEL, 0x05, NULL);
-                LinuxActionScript::PlayMP3((char*)"../../../Data/mp3/Autonomous soccer mode.mp3");
+                // 2026-07-25 — 공장 madplay 제거(이 rootfs 에서 glibc 크래시).
+                // Run() 진입 시 AudioCue 가 pilot_ready 를 재생한다.
                 usleep(500*1000);
 
                 MotionManager::GetInstance()->Reinitialize();
@@ -120,7 +123,8 @@ if ! grep -q 'DarwinForge WalkLab onboard' main.cpp; then
                 { int dfW = 0;
                   while (dfW < 30) {
                       int s = MotionManager::GetInstance()->GetCalibrationStatus();
-                      if (s == 1) { LinuxActionScript::PlayMP3((char*)"../../../Data/mp3/Sensor calibration complete.mp3"); break; }
+                      if (s == 1) { static Robotis::AudioCue dfCal; dfCal.Init();
+                                    dfCal.Play("calib_ok", Robotis::AUDIO_LOW); dfCal.Wait(); break; }
                       if (s == -1) MotionManager::GetInstance()->ResetGyroCalibration();
                       usleep(100*1000); dfW++;
                   } }
@@ -207,9 +211,8 @@ if [ -f StatusCheck.cpp ] && ! grep -q 'WalkLab mode (button)' StatusCheck.cpp; 
             // WalkLab mode (button) — DarwinForge WalkLab onboard brokerage.
             // LED 0x07(R+G+B all on) 으로 다른 모드와 명확히 구분.
             cm730.WriteByte(CM730::P_LED_PANNEL, 0x07, NULL);
-            // 오디오는 사용자가 별도 mp3 추가 시 활성화 (없으면 stderr 만 로그).
-            FILE* dfMp3 = fopen("../../../Data/mp3/WalkLab pilot ready.mp3", "r");
-            if (dfMp3) { fclose(dfMp3); LinuxActionScript::PlayMP3("../../../Data/mp3/WalkLab pilot ready.mp3"); }
+            // 2026-07-25 — 공장 mp3 조건부 재생 제거. WalkLabBrokerage::Run() 진입 시
+            // AudioCue 가 pilot_ready 큐를 재생한다(에셋 = /robotis/Data/df-audio/cues).
             else { fprintf(stderr, "WalkLab pilot mode selected (no mp3 cue installed)\n"); }
         }
 EOF_LED
@@ -297,7 +300,8 @@ if ! grep -q 'WalkLab button mode' main.cpp; then
                     { int dfW = 0;
                       while (dfW < 30) {
                           int s = MotionManager::GetInstance()->GetCalibrationStatus();
-                          if (s == 1) { LinuxActionScript::PlayMP3((char*)"../../../Data/mp3/Sensor calibration complete.mp3"); break; }
+                          if (s == 1) { static Robotis::AudioCue dfCal; dfCal.Init();
+                                    dfCal.Play("calib_ok", Robotis::AUDIO_LOW); dfCal.Wait(); break; }
                           if (s == -1) MotionManager::GetInstance()->ResetGyroCalibration();
                           usleep(100*1000); dfW++;
                       } }
@@ -340,6 +344,16 @@ fi
 
 fi  # === end DF_BUTTON_MODE (후면 버튼 모드 — ROBOPLUS 데모에서만) ===
 
+# 3.9) 공장 부팅 안내를 aplay 큐로 치환 (멱등)
+#      원본 main.cpp 의 `PlayMP3("Demonstration ready mode.mp3")` 는 이 rootfs 에서
+#      madplay glibc 크래시 + 좀비를 만든다(2026-07-25 실기, 재현 3/3).
+if grep -q 'Demonstration ready mode.mp3' main.cpp; then
+  sed -i 's|LinuxActionScript::PlayMP3("\.\./\.\./\.\./Data/mp3/Demonstration ready mode\.mp3");|{ static Robotis::AudioCue dfBoot; dfBoot.Init(); dfBoot.Play("demo_ready", Robotis::AUDIO_LOW); dfBoot.Wait(); }|' main.cpp
+  echo "  · 부팅 안내 → AudioCue(demo_ready) 치환"
+else
+  echo "  · 부팅 안내 이미 치환됨 (skip)"
+fi
+
 # 4) Makefile OBJECTS 에 WalkLabBrokerage.o + WalkLabTransport.o + GamepadPilot.o 추가 (멱등)
 if ! grep -q 'WalkLabBrokerage.o' Makefile; then
   sed -i 's/^OBJECTS = \(.*\)$/OBJECTS = \1 WalkLabBrokerage.o/' Makefile
@@ -351,6 +365,10 @@ fi
 # H1 (2026-06-12) — RG G01 동글 직결 파일럿(GamepadPilot). 멱등.
 if ! grep -q 'GamepadPilot.o' Makefile; then
   sed -i 's/^OBJECTS = \(.*\)$/OBJECTS = \1 GamepadPilot.o/' Makefile
+fi
+# 2026-07-25 — AudioCue.o (aplay 기반 음성 큐). ModeButton.h 는 헤더온리라 .o 불요.
+if ! grep -q 'AudioCue\.o' Makefile; then
+  sed -i 's/^OBJECTS = \(.*\)$/OBJECTS = \1 AudioCue.o/' Makefile
 fi
 
 # 5) 빌드 (GNU make 암묵 규칙이 *.cpp 컴파일 — Transport/GamepadPilot .o 도 자동)

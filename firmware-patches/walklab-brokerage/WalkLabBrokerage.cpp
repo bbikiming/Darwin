@@ -178,6 +178,23 @@ namespace Robotis {
         }
     }
 
+    // **블로킹 구간 MODE 샘플링 (2026-07-25 리뷰 MEDIUM 확정)**
+    // 표정 모션(~10s)·getup(3~5s)·킥(~2s)의 8ms 대기 루프에서 호출된다.
+    // 여기서 상태기를 직접 돌리지 않는 이유: 그러면 대기 중에 SHORT/LONG 이 발화해
+    // 모션 한복판에서 세션이 종료될 수 있다. 대신 **눌림을 처음 본 시각만 래치**해
+    // 두고, 루프 재개 시 supervisor 가 그 시각을 press 시작으로 소급 적용한다.
+    void WalkLabBrokerage::SampleModeButtonDuringBlock()
+    {
+        const bool raw = (Robot::MotionStatus::BUTTON & Robotis::MODE_BTN_BIT) != 0;
+        if (!raw) { m_modebtn_block_press_ms = -1; return; }   // 떼면 래치 해제
+        if (m_modebtn_block_press_ms < 0) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);   // supervisor now_ms 와 같은 시계여야 한다
+            m_modebtn_block_press_ms =
+                (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+        }
+    }
+
     bool WalkLabBrokerage::EstopRequested() {
         return access(ESTOP_PATH, F_OK) == 0;
     }
@@ -246,6 +263,7 @@ namespace Robotis {
         }
         printf("[WalkLabBrokerage] FALL detected (%s, %d polls) — getup page %d\n",
                dir, m_fall_count, page);
+        m_audio.Play("fall", Robotis::AUDIO_HIGH);
         // **햅틱(2026-06-15)** — 낙상 확정: 최강·길게 진동(양모터 100%, 2000ms). 낙상 1회당
         //   1번(getup 완료 후 m_fall_count=0 리셋 → 다음 낙상 때 재발화). non-blocking.
         m_gamepad.Rumble(100, 100, 2000);
@@ -257,6 +275,7 @@ namespace Robotis {
             // 리뷰(codex C1) fix: getup 대기 중에도 e-stop 즉시 반응 — 정지 유지하고 복귀.
             if (EstopRequested()) { m_fall_count = 0; return true; }
             WriteTelemetry(cm730, walking, walking_active, true);  // getup 중 파일+UDP 계속 보고.
+            SampleModeButtonDuringBlock();
             usleep(8000);   // 공식 demo 와 동일 8ms.
         }
 
@@ -268,7 +287,9 @@ namespace Robotis {
             m_fall_count = 0;
             return true;   // 보행은 멈춘 상태 — 이번 poll 명령은 skip.
         }
-        action->m_Joint.SetEnableBody(true, true);
+        // **2026-07-25** — 인계 전 포즈 동기화(스테일 포즈 도약 "팟" 제거). 종전
+        //   `SetEnableBody(true,true)` 단독 호출을 헬퍼로 대체(계약은 헤더 주석).
+        EnableActionBodySynced(action);
 
         // 3) getup 모션 재생. Start() 가 false 면 모듈이 아직 busy — 재시도
         //    (공식 SOCCER_REST 경로의 `while(Start(..)==false)` 패턴과 동일 안전장치).
@@ -276,6 +297,7 @@ namespace Robotis {
             // 리뷰(codex C1) fix: e-stop 시 getup 시작 중단 + body torque off.
             if (EstopRequested()) { action->m_Joint.SetEnableBody(false, true); m_fall_count = 0; return true; }
             WriteTelemetry(cm730, walking, walking_active, true);  // getup 중 파일+UDP 계속 보고.
+            SampleModeButtonDuringBlock();
             usleep(8000);
         }
 
@@ -284,6 +306,7 @@ namespace Robotis {
             // 리뷰(codex C1) fix: getup 모션 중 e-stop → 모션 중단(Stop) + body torque off.
             if (EstopRequested()) { action->Stop(); action->m_Joint.SetEnableBody(false, true); m_fall_count = 0; return true; }
             WriteTelemetry(cm730, walking, walking_active, true);  // getup 중 파일+UDP 계속 보고.
+            SampleModeButtonDuringBlock();
             usleep(8000);
         }
 
@@ -297,6 +320,7 @@ namespace Robotis {
         m_ballfollow_enabled = false;  // **C2(2026-06-15)** — 자동 기립 후 명령 없이 추종
                             // 보행이 재개되지 않게 해제(단일동작 경로와 대칭). START 재토글 필요.
         printf("[WalkLabBrokerage] getup complete — joints returned to Walking, idle\n");
+        m_audio.Play("getup_done", Robotis::AUDIO_MED);
         return true;   // 보행은 정지 유지 — 다음 Mac 명령까지 대기.
     }
 
@@ -309,6 +333,50 @@ namespace Robotis {
     // 임계로 올려 auto-getup 에 즉시 인계. 절차·8ms 대기·estop 즉시 반응·joint 반납(F9
     // 명시 재enable)은 getup 과 동일(프로덕션 검증 패턴). 블로킹(~2s) — 그 사이 estop·
     // 낙상 감지는 루프 상단에서 이미 처리됨, 새 walk 명령은 킥 후로 미뤄진다.
+    // ===== 모션 시작 도약("팟") 제거 (2026-07-25 실기 피드백) ====================
+    // 계약·근거는 WalkLabBrokerage.h 의 선언부 주석 참조(MotionManager 발행 창 ↔ Action
+    // m_Playing==false 의 조합이 스테일 포즈를 서보로 내보내던 문제).
+    void WalkLabBrokerage::EnableActionBodySynced(Robot::Action* action) {
+        if (!action) return;
+        for (int id = Robot::JointData::ID_R_SHOULDER_PITCH;
+             id < Robot::JointData::NUMBER_OF_JOINTS; id++) {
+            action->m_Joint.SetValue(id, Robot::MotionStatus::m_CurrentJoints.GetValue(id));
+        }
+        action->m_Joint.SetEnableBody(true, true);
+    }
+
+    // ===== 표정 모션 완만 복귀 (2026-07-25 실기 피드백) ==========================
+    // walkready(page 9) 를 감속 재생. 대기 루프 계약은 킥/getup 과 동일 — estop 즉시
+    // 반응 + telemetry 계속 write(8ms). Action 이 body 를 소유한 상태에서 호출.
+    bool WalkLabBrokerage::PlayGentleStandReturn(Robot::CM730* cm730,
+                                                 Robot::Walking* walking,
+                                                 bool walking_active) {
+        Robot::Action* action = Robot::Action::GetInstance();
+        if (!action) return false;
+        Robot::Action::PAGE page;
+        if (action->LoadPage(GENTLE_RETURN_PAGE, &page) == false) {
+            // 페이지 로드 실패 — 완만 복귀는 포기하고 종전 경로(즉시 반납)로 진행.
+            fprintf(stderr, "[WalkLabBrokerage] walkready page %d 로드 실패 — 완만 복귀 skip\n",
+                    GENTLE_RETURN_PAGE);
+            return false;
+        }
+        // TIME_BASE: speed↑ = 느림. Start(int,PAGE*) 는 체크섬을 검증하지 않으므로
+        // 수정 페이지를 그대로 재생할 수 있다(부팅 기립과 동일 기법, main.cpp).
+        int slowed = (int)page.header.speed * EXPR_RETURN_SLOWDOWN;
+        page.header.speed = (unsigned char)(slowed > 255 ? 255 : slowed);
+        while (action->Start(GENTLE_RETURN_PAGE, &page) == false) {
+            if (EstopRequested()) return true;
+            WriteTelemetry(cm730, walking, walking_active, true);
+            usleep(8000);
+        }
+        while (action->IsRunning()) {
+            if (EstopRequested()) { action->Stop(); return true; }
+            WriteTelemetry(cm730, walking, walking_active, true);
+            usleep(8000);
+        }
+        return false;
+    }
+
     bool WalkLabBrokerage::CheckAndExecuteKick(Robot::Walking* walking,
                                                Robot::CM730* cm730,
                                                bool& walking_active) {
@@ -324,6 +392,7 @@ namespace Robotis {
         //    "LB 누름 → 곧바로 단절" 시 stale 킥 발화를 차단한다(리뷰 concurrency-2).
         if (!m_gamepad.DevicePresent()) {
             printf("[WalkLabBrokerage] kick 무시 — gamepad 미연결(stale)\n");
+            m_audio.Play("gamepad_lost", Robotis::AUDIO_HIGH);
             return false;
         }
 
@@ -342,6 +411,14 @@ namespace Robotis {
         //   용도로만 유효(SSOT=BrokerageActions.h::ShouldSkipRedundantStand).
         if (Robotis::ShouldSkipRedundantStand(side, m_sitting)) {
             printf("[WalkLabBrokerage] STAND 무시 — 이미 서 있음(앉음 아님, no-op)\n");
+            return false;
+        }
+
+        // 3.7) **표정 정지 게이트 (2026-07-25)** — 표정 모션(D-패드 롱프레스, 3~8초 개루프)
+        //    은 능동 보행 중엔 차단(먼저 정지). 보행에서 곧바로 장시간 블랙아웃(조향 불가·
+        //    낙상 판정 지연) 진입 방지. 자세 동작/킥은 대상 아님. SSOT=BrokerageActions.h.
+        if (Robotis::ShouldBlockExpressiveWhileWalking(side, walking_active)) {
+            printf("[WalkLabBrokerage] 표정 무시(side=%d) — 보행 중. 먼저 정지 후 재시도.\n", side);
             return false;
         }
 
@@ -367,6 +444,10 @@ namespace Robotis {
             return false;
         }
         printf("[WalkLabBrokerage] ACTION %s — page %d\n", name, page);
+        // 음성 큐 (2026-07-25). 짧고 결정적인 동작(킥·자세)은 **모션 직전**에 예고하고,
+        // 길고 표현적인 동작(인사·박수·손흔들기·당황)은 msync 클립이 선두 무음으로
+        // 자체 정렬하므로 여기서 함께 시작한다 — 모션 비트에 맞춰 렌더돼 있다.
+        m_audio.Play(Robotis::ActionSideToCue(side), Robotis::AUDIO_MED);
 
         // **C2 (2026-06-15, 리뷰 critical)** — 단일동작 실행 = 볼-추종 자동보행 해제.
         // 끄지 않으면 동작 완료(continue) 후 다음 poll 의 ProcessBallFollow 가 명령 없이
@@ -382,6 +463,7 @@ namespace Robotis {
         while (walking->IsRunning()) {
             if (EstopRequested()) { m_fall_count = 0; return true; }
             WriteTelemetry(cm730, walking, walking_active, true);
+            SampleModeButtonDuringBlock();
             usleep(8000);   // 공식 demo 와 동일 8ms.
         }
         // 보행 완전 정지 후 STANDUP 재확인 — 안정 시점 1회(감속 중 자이로 transient 로
@@ -412,7 +494,9 @@ namespace Robotis {
         // 페이지가 전신 포즈를 소유). 사용자 불변식("동작 중 헤드무빙은 허용")보다 더 보수적
         // 이라 안전상 무해. 헤드 허용은 ROBOTIS 프레임워크가 부분 인계를 직접 지원 안 해
         // 비용이 크므로 현행 유지. 동작 완료 후(아래 SetEnableHeadOnly 반납) 추적 재개.
-        action->m_Joint.SetEnableBody(true, true);
+        // **2026-07-25** — 인계 전 포즈 동기화(스테일 포즈 도약 "팟" 제거). 킥·패스·자세·
+        //   표정 전 동작 공통(계약은 헤더 주석). 종전 SetEnableBody 단독 호출을 대체.
+        EnableActionBodySynced(action);
         // **햅틱(2026-06-15)** — 킥 순간: 최강·길게 진동 1회(양모터 100%, 1000ms). 킥(LEFT/RIGHT)
         //   에만 — SIT/STAND/PASS 제외(사용자 요청 3트리거: 낙상·최대속도·킥). Start 직전 발화.
         if (side == Robotis::GP_KICK_LEFT || side == Robotis::GP_KICK_RIGHT) {
@@ -458,6 +542,23 @@ namespace Robotis {
             m_fall_count = 0;
             printf("[WalkLabBrokerage] SIT complete — Action 이 앉음 포즈 홀드(Walking 미반납; STAND 로 해제)\n");
             return true;
+        }
+
+        // 6-6) **표정 완만 복귀 (2026-07-25 실기 피드백)** — 표정 4종 종료자세는 Walking
+        //   정지자세와 20.6° 차이(팔꿈치 ±20.6°·어깨롤 ±8.6°, 모션bin·Walking.cpp 실측)라
+        //   그냥 반납하면 MotionManager 가 1틱(8ms)에 그 간극을 서보로 내보내 "확" 돌아갔다.
+        //   walkready(page 9, 종료자세가 Walking 정지자세와 0.1° 일치)를 감속(EXPR_RETURN_
+        //   SLOWDOWN=×2, ≈1.95s — 실기 피드백으로 ×3 에서 하향)으로
+        //   재생해 간극을 메운 뒤 반납한다 → 반납 시 도약 0. 킥(0.1°)·패스(3.4°)는 편차가
+        //   작아 대상 아님(기존 킥 튜닝 무변경). estop 중단 시 토크 OFF 후 즉시 복귀.
+        if (Robotis::IsExpressiveAction(side)) {
+            printf("[WalkLabBrokerage] %s 완료 — walkready(page %d) ×%d 감속 복귀\n",
+                   name, GENTLE_RETURN_PAGE, EXPR_RETURN_SLOWDOWN);
+            if (PlayGentleStandReturn(cm730, walking, walking_active)) {
+                action->m_Joint.SetEnableBody(false, true);
+                m_fall_count = 0;
+                return true;   // estop 중단 — 반납 안 함(다른 estop bail 경로와 동일 계약).
+            }
         }
 
         // 7) joint 을 Walking/Head 로 반납 — ★F9: Walking::Start()는 enable 복구 안 함★
@@ -1188,6 +1289,16 @@ namespace Robotis {
         m_ballfollow_enabled = false;   // 볼-추종 보행(2026-06-14) — START 토글
         m_follower = 0;                 // lazy-init (첫 추종 시)
         m_sitting = false;              // D-패드 앉음 상태(2026-06-14)
+        // === 음성 큐 초기화 (2026-07-25) ===
+        // Init 실패(에셋 없음/aplay 없음)는 치명적이지 않다 — 전 큐가 no-op 이 된다.
+        m_audio.Init();
+        m_audio.SetMuted(false);        // 기본 = 음성 조종 모드
+        Robotis::ModeBtnInit(m_modebtn);
+        m_audio_prev_balltrack = false;
+        m_audio_prev_ballfollow = false;
+        m_audio_prev_armed = false;
+        m_mode_exit_requested = false;
+        m_modebtn_block_press_ms = -1;
         m_vision_ready = false;
         m_ball_finder = 0;
         m_tracker = 0;
@@ -1248,6 +1359,7 @@ namespace Robotis {
 
         printf("[WalkLabBrokerage] start polling %s every %dms\n",
                CMD_PATH, POLL_INTERVAL_MS);
+        m_audio.Play("pilot_ready", Robotis::AUDIO_LOW);
 
         // **O2 [MEDIUM fix]** — Y_SWAP base 캡처: config.ini(LoadINISettings, main.cpp 가
         //    Run 전 호출)로 튜닝된 값을 1회 캡처해 게이트 부스트의 base 로 쓴다. 상수 20.0
@@ -1294,8 +1406,11 @@ namespace Robotis {
             // m_cur_mode=READY 로 설정한다(공식 데모와 동일 패턴). 이 폴링이 그 신호를
             // 받아 보행을 정중히 멈추고 Run() 을 빠져나가 main.cpp 의 switch case 가
             // 자연 종료되도록 한다. e-stop flag 와 별개의 정상 종료 경로.
-            if (Robot::StatusCheck::m_is_started == 0) {
-                printf("[WalkLabBrokerage] STOP signal from MODE button — exit Run()\n");
+            if (Robot::StatusCheck::m_is_started == 0 || m_mode_exit_requested) {
+                const bool mode_exit_path = m_mode_exit_requested;
+                printf("[WalkLabBrokerage] STOP signal (%s) — exit Run()\n",
+                       mode_exit_path ? "MODE 롱프레스" : "m_is_started=0");
+                m_mode_exit_requested = false;
                 walking->Stop();
                 while (walking->IsRunning()) usleep(8000);
                 walking->m_Joint.SetEnableBody(false);
@@ -1304,6 +1419,14 @@ namespace Robotis {
                 if (kick_a && kick_a->IsRunning()) kick_a->Stop();
                 // 헤드도 정지 + 토크 풀어 사용자가 들고 내릴 수 있게.
                 Robot::Head::GetInstance()->m_Joint.SetEnableHeadOnly(false);
+                // **종료 안내를 끝까지 들려준다 (2026-07-25 리뷰 MEDIUM 확정)**
+                // MODE 롱프레스 종료는 위에서 `mode_exit`("조종을 종료합니다")를 재생하는데,
+                // 여기서 StopAll 로 끊으면 정지 시퀀스를 지나 곧 SIGKILL 되어 **사실상
+                // 절대 들리지 않았다**. 사용자가 요청한 종료이므로 재생 완료를 기다린다
+                // (main.cpp 부팅 시퀀스가 같은 이유로 이미 Play→Wait 패턴을 쓴다).
+                // m_is_started=0 경로(앱/외부 정지)는 기다릴 이유가 없으므로 StopAll.
+                if (mode_exit_path) m_audio.Wait();
+                else                m_audio.StopAll();
                 StopTransportThreads();   // O1 — UDP 리스너 정리 후 정상 종료.
                 StopCameraPump();         // C1 — 카메라 펌프 정리 (정상 종료 경로).
                 m_gamepad.Stop();         // H1 — 읽기 스레드 정리 (미기동이면 no-op).
@@ -1321,6 +1444,53 @@ namespace Robotis {
             prev_loop_ms = now_ms;
             // UDP 업링크 타깃(/tmp/df-walklab-uplink) 주기 갱신(내부 1Hz throttle). Mac 연결 시
             // 자기 IP:port 를 기록 → 로봇이 그쪽으로 telemetry push. e-stop 전에 둬 정지 중에도 갱신.
+            // === 음성: 자식 reap(좀비 방지) + MODE 버튼 에지 (2026-07-25) ===
+            m_audio.Poll();
+            {
+                const bool mode_raw =
+                    (Robot::MotionStatus::BUTTON & Robotis::MODE_BTN_BIT) != 0;
+                // 블로킹 모션 중 눌림을 관측했다면 그 시각을 먼저 상태기에 흘려
+                // press 시작을 소급시킨다 — 그래야 롱프레스가 SHORT 로 강등되지 않는다.
+                if (m_modebtn_block_press_ms >= 0) {
+                    if (mode_raw)
+                        Robotis::ModeBtnUpdate(m_modebtn, true, m_modebtn_block_press_ms);
+                    m_modebtn_block_press_ms = -1;
+                }
+                const int ev = Robotis::ModeBtnUpdate(m_modebtn, mode_raw, now_ms);
+                if (ev == Robotis::MODE_BTN_SHORT) {
+                    const bool to_muted = !m_audio.IsMuted();
+                    if (to_muted) {
+                        // 무음으로 가기 **전에** 안내한다 — 뒤에 하면 억제돼 들리지 않는다.
+                        m_audio.Play("mode_voice_off", Robotis::AUDIO_CRITICAL, true);
+                        m_audio.SetMuted(true);
+                    } else {
+                        m_audio.SetMuted(false);
+                        m_audio.Play("mode_voice_on", Robotis::AUDIO_CRITICAL, true);
+                    }
+                    printf("[WalkLabBrokerage] MODE short — 음성 %s\n",
+                           to_muted ? "OFF(무음 조종 모드)" : "ON(음성 조종 모드)");
+                } else if (ev == Robotis::MODE_BTN_LONG) {
+                    printf("[WalkLabBrokerage] MODE long — walklab 종료 요청\n");
+                    m_audio.Play("mode_exit", Robotis::AUDIO_CRITICAL, true);
+                    m_mode_exit_requested = true;
+                }
+                // 트래킹/시동 토글은 **값이 실제로 바뀔 때만** 말한다.
+                const bool bt = m_balltrack_enabled;
+                if (bt != m_audio_prev_balltrack) {
+                    m_audio.Play(bt ? "headtrack_on" : "headtrack_off", Robotis::AUDIO_MED);
+                    m_audio_prev_balltrack = bt;
+                }
+                const bool bf = m_ballfollow_enabled;
+                if (bf != m_audio_prev_ballfollow) {
+                    m_audio.Play(bf ? "balltrack_on" : "balltrack_off", Robotis::AUDIO_MED);
+                    m_audio_prev_ballfollow = bf;
+                }
+                const bool ar = m_gamepad.Armed();
+                if (ar != m_audio_prev_armed) {
+                    m_audio.Play(ar ? "armed" : "disarmed", Robotis::AUDIO_MED);
+                    m_audio_prev_armed = ar;
+                }
+            }
             RefreshUplinkTarget(now_ms);
             // O1 — 핸드셰이크 재시도·토큰 회전 점검(1s throttle). e-stop 전에 둬 정지 중에도 갱신.
             RefreshHandshake(now_ms);
@@ -1331,6 +1501,7 @@ namespace Robotis {
             if (EstopRequested()) {
                 if (!estop_latched) {
                     printf("[WalkLabBrokerage] E-STOP flag detected — stop + torque off\n");
+                    m_audio.Play("estop", Robotis::AUDIO_CRITICAL);
                     walking->Stop();
                     walking->m_Joint.SetEnableBody(false);
                     // 앉음(SIT) 중이면 body 를 Action 이 홀드 → Walking 만 끄면 토크가 안 풀린다.
@@ -1362,6 +1533,7 @@ namespace Robotis {
                 // 서보 기록이 0건(완전 무반응)이 됐다(실기 라운드6). getup 반납과 동일
                 // 패턴으로 여기서 직접 재-enable 한다.
                 printf("[WalkLabBrokerage] E-STOP cleared — re-armed (joints re-enabled)\n");
+                m_audio.Play("estop_clear", Robotis::AUDIO_HIGH);
                 estop_latched = false;
                 Robot::Head* rearm_head = Robot::Head::GetInstance();
                 if (rearm_head) rearm_head->m_Joint.SetEnableHeadOnly(true, true);
@@ -1547,6 +1719,7 @@ namespace Robotis {
                 } else if (wd == Robotis::WD_STOP) {
                     if (walking_active) {
                         printf("[WalkLabBrokerage] watchdog stale — auto stop (torque held)\n");
+                        m_audio.Play("watchdog", Robotis::AUDIO_HIGH);
                         walking->Stop();
                         walking_active = false;
                     }

@@ -13,12 +13,16 @@
 #include <pthread.h>          // O1 transport 스레드
 #include "WalkLabTransport.h" // O1 — latest-wins 슬롯·워치독·파서(Robot:: 의존 0)
 #include "GamepadPilot.h"     // H1 — RG G01 동글 직결 파일럿(자체 슬롯·읽기 스레드)
+#include "AudioCue.h"         // 음성 큐 — aplay+WAV 재생기 (2026-07-25)
+#include "ModeButton.h"       // 후면 MODE 버튼 에지 검출 (2026-07-25)
 #include "BrokerageActions.h" // 단일동작 결정 로직(side→page·앉음/볼추종 게이트, Robot:: 의존 0)
 
 // 공식 ROBOTIS 프레임워크의 Walking/CM730 클래스는 namespace Robot 에 있음 (Robotis 아님).
 namespace Robot { class Walking; }
 namespace Robot { class CM730; }
 namespace Robot { class Head; }
+// **2026-07-25** — 모션 시작 도약 제거 / 표정 완만 복귀 헬퍼 시그니처용(impl 에서만 사용).
+namespace Robot { class Action; }
 // 볼 트래킹 (2026-06-02) — 헤더 include 없이 forward 선언 (impl 에서만 사용).
 namespace Robot { class ColorFinder; }
 namespace Robot { class BallTracker; }
@@ -106,6 +110,21 @@ public:
     /// 최종 스탠스를 이만큼 유지(서보 홀드)해 스윙 잔여 진동을 감쇠한 뒤 Walking 으로
     /// 반납한다 — 핸드오프 bump 로 인한 낙상 마진 회복. 37×8ms ≈ 296ms.
     static const int KICK_SETTLE_TICKS = 37;
+
+    /// **표정 모션 완만 복귀 (2026-07-25 실기 피드백)** — 표정 4종(page 4/27/38·39/54·58)은
+    /// 모두 "어깨롤 ±26°·팔꿈치 ±9°" 자세로 끝나는데, Walking 정지자세(initAngle: 팔꿈치
+    /// ±29.3°·어깨롤 ±17.9°)와 **최대 20.6° 차이**가 난다(모션bin·Walking.cpp 실측). 종전엔
+    /// 반납 순간 MotionManager 가 이 간극을 1틱(8ms)에 서보로 내보내 "확 돌아가는" 복귀가 됐다.
+    /// → 반납 전에 walkready(page 9)를 header.speed×N 으로 재생해 간극을 완만히 메운다.
+    /// page 9 종료자세는 Walking 정지자세와 **0.1° 일치**(실측)라 반납 시 도약이 0 이 된다.
+    /// 킥(0.1°)·패스(3.4°)·STAND(0.1°)·SIT(3.1°)는 편차가 작아 **대상 아님**(기존 튜닝 보존).
+    static const int GENTLE_RETURN_PAGE = 9;
+    /// TIME_BASE 스케줄에선 wUnitTimeTotalNum = (step.time × header.speed)>>5 이라
+    /// **speed 를 키울수록 느려진다**(Action.cpp:630, 부팅 기립도 동일 기법 ×3).
+    /// page 9 마지막스텝 = 125틱(≈0.97s) 기준: ×N → 125×N 틱.
+    /// **×2 = 50% 속도 ≈ 1.95s** — 2026-07-25 실기 피드백으로 ×3(2.9s)에서 하향(너무 느림).
+    /// 조정 노브: 더 느긋하게 = 3, 더 빠르게 = 1(감속 없음, 종전 스냅과 동일하니 비권장).
+    static const int EXPR_RETURN_SLOWDOWN = 2;
 
     /// HIP_PITCH_OFFSET 안전 clamp 범위 (°). (C++03: .cpp 에서 정의)
     static const double HIP_PITCH_MIN;
@@ -268,6 +287,25 @@ private:
     bool CheckAndExecuteKick(Robot::Walking* walking, Robot::CM730* cm730,
                              bool& walking_active);
 
+    /// **모션 시작 도약("팟") 제거 (2026-07-25 실기 피드백)** — Action 에 body 를 인계하기
+    /// 직전, Action 의 m_Joint 를 **현재 명령 포즈**(MotionStatus::m_CurrentJoints)로 동기화한
+    /// 뒤 enable 한다.
+    /// 왜 필요한가: MotionManager::Process() 는 *enable 된 모든 모듈*의 m_Joint 를 매 8ms
+    /// 서보로 내보낸다(모듈이 재생 중인지 무관, MotionManager.cpp:273-280). 그런데 Action 은
+    /// m_Playing==false 면 Process() 가 즉시 return 하므로(Action.cpp:322), enable 시점과
+    /// Start() 사이에 m_Joint 를 갱신하지 않는다 → **직전 모션의 마지막 포즈(스테일)** 가
+    /// 그대로 서보에 실려 전 관절이 한 번 "팟" 하고 튀었다. Action::Start() 내부의
+    /// m_FirstDrivingStart 동기화는 enable *이후* 라 이 창을 막지 못한다.
+    /// 이 헬퍼로 enable 이전에 포즈를 맞춰 도약분을 0 으로 만든다. getup·단일동작 공용.
+    void EnableActionBodySynced(Robot::Action* action);
+
+    /// **표정 모션 완만 복귀 (2026-07-25)** — walkready(page 9)를 header.speed×
+    /// EXPR_RETURN_SLOWDOWN 으로 재생해 Walking 정지자세까지 부드럽게 이동한다.
+    /// Action 이 body 를 계속 소유한 상태에서 호출할 것(반납 전).
+    /// @return true = e-stop 으로 중단됨 (호출부는 즉시 복귀해야 함).
+    bool PlayGentleStandReturn(Robot::CM730* cm730, Robot::Walking* walking,
+                               bool walking_active);
+
     /// **v1.12** — head 가 한 번이라도 non-zero 명령을 받았는지 (default pose 보존용).
     bool m_head_commanded;
 
@@ -287,6 +325,31 @@ private:
     /// HasControl(최근 입력 ≤1s)로 우선권을 판정해 소비한다. -DDF_NO_GAMEPAD_PILOT
     /// 빌드 시 Start 를 생략(멤버는 무해한 유휴 객체).
     Robotis::GamepadPilot m_gamepad;
+
+    // === 음성 큐 (2026-07-25) ==============================================
+    /// 큐 재생기. 에셋이 없거나 aplay 가 없으면 조용히 no-op 로 동작한다.
+    Robotis::AudioCue    m_audio;
+    /// 후면 MODE 버튼 상태기 — 짧게=음성 토글 / 길게=walklab 종료.
+    /// 기존 `StatusCheck::m_is_started` 폴링은 walklab 중 갱신되지 않아 무동작이었다
+    /// (ModeButton.h 주석 참조). 이 상태기가 그 결함의 수정점이다.
+    Robotis::ModeBtnState m_modebtn;
+    /// 토글 큐 발화용 직전 상태 — 값이 실제로 바뀔 때만 말한다.
+    bool m_audio_prev_balltrack;
+    bool m_audio_prev_ballfollow;
+    bool m_audio_prev_armed;
+    /// 롱프레스로 종료를 요청했는가 (메인 루프가 소비).
+    bool m_mode_exit_requested;
+
+    /// **블로킹 모션 중 MODE 샘플링 (2026-07-25 리뷰 MEDIUM 확정)**
+    /// ModeBtnUpdate 는 supervisor 루프 상단에서만 돈다. 그런데 표정 모션(~10s)·
+    /// getup(3~5s)·킥(~2s)은 그 아래에서 8ms 루프로 블로킹한다. 그 구간에 들어간
+    /// 누름은 통째로 소실되거나, 루프 재개 시점을 누름 시작으로 잡아 **롱프레스가
+    /// SHORT 로 강등**된다(종료하려 했는데 음소거되는 정반대 동작).
+    /// 대기 루프의 8ms 틱에서 이 함수를 불러 눌림 관측 시각을 래치해 둔다.
+    void SampleModeButtonDuringBlock();
+    /// 블로킹 구간에서 눌림을 처음 관측한 시각(ms). 미관측 = -1.
+    long long m_modebtn_block_press_ms;
+
     /// H2-4 — TEL2 active_source: 마지막으로 명령을 적용한 소스.
     enum ActiveSource { SRC_FILE = 0, SRC_UDP = 1, SRC_LOCAL = 2 };
     int m_active_source;

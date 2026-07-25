@@ -125,3 +125,14 @@ app/스토어 스크린샷/
 firmware-patches/walklab-brokerage/tests/test_transport
 firmware-patches/walklab-brokerage/tests/test_gamepad
 firmware-patches/walklab-brokerage/tests/*.dSYM/
+
+# 호스트 유닛테스트 산출물 (firmware-patches/walklab-brokerage/tests)
+# 컴파일된 바이너리·디버그심볼은 소스에서 `make -C tests` 로 언제든 재생성된다.
+firmware-patches/walklab-brokerage/tests/test_transport
+firmware-patches/walklab-brokerage/tests/test_gamepad
+firmware-patches/walklab-brokerage/tests/test_brokerage_actions
+firmware-patches/walklab-brokerage/tests/test_audio_mode
+*.dSYM/
+
+# 온보드 빌드 산출물
+firmware-patches/walklab-brokerage/*.o

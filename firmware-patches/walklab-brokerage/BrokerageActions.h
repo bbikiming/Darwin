@@ -71,6 +71,32 @@ inline const char* ActionSideName(int side) {
     }
 }
 
+/// side → 음성 큐 id (2026-07-25). 미지 side = "" → AudioCue 가 무음 no-op.
+/// 에셋은 `tools/audio-cues/cues.tsv` 가 정본이며 이름이 1:1 대응해야 한다.
+///
+/// **`oops_motion` 주의** — 공장 25종 번역의 `oops`("어이쿠", Oops.mp3 대응)와
+/// D-패드 좌 롱프레스 표정모션(page 27)은 다른 큐다. id 가 충돌해 서로 덮어쓰던 것을
+/// 후자를 `oops_motion` 으로 분리해 해소했다.
+///
+/// GREET/CLAP/OOPS/WAVE 는 **msync** 클립이다 — `motion_4096.bin` 실측 비트에 맞춰
+/// 선두·중간 무음이 렌더돼 있으므로 모션 시작과 **동시에** 재생하면 정렬된다.
+/// (greet 3.60s · clap 5.90s · oops 3.20s · wave 7.70s — 파싱 실측값)
+inline const char* ActionSideToCue(int side) {
+    switch (side) {
+        case GP_KICK_LEFT:         return "kick_left";
+        case GP_KICK_RIGHT:        return "kick_right";
+        case GP_ACTION_STAND:      return "stand";
+        case GP_ACTION_SIT:        return "sit";
+        case GP_ACTION_PASS_LEFT:  return "pass_left";
+        case GP_ACTION_PASS_RIGHT: return "pass_right";
+        case GP_ACTION_GREET:      return "greet";
+        case GP_ACTION_CLAP:       return "clap";
+        case GP_ACTION_OOPS:       return "oops_motion";
+        case GP_ACTION_WAVE:       return "wave";
+        default:                   return "";
+    }
+}
+
 // ===== 볼-추종(자동 사커 보행) 게이트 =================================================
 // 불변식: 단일 동작(킥/앉기/일어서기/패스) 수행 중·직후엔 헤드무빙 외 동작이 겹치면
 // 안 된다. 볼-추종은 supervisor 직렬화 *바깥*에서 Walking 을 직접 소유하므로(BallFollower::
@@ -112,6 +138,21 @@ inline bool ShouldBypassStandupGate(bool sitting, int side) {
 /// 기립으로 불안정해진다. STAND 는 앉음 해제 용도로만 유효 → 비-앉음이면 건너뛴다.
 inline bool ShouldSkipRedundantStand(int side, bool sitting) {
     return (side == GP_ACTION_STAND) && !sitting;
+}
+
+/// **표정 모션 판정 (2026-07-25)** — D-패드 롱프레스로 발동하는 4종(인사/박수/웁스/
+/// 손흔들기). 자세 동작(STAND/SIT/PASS)·킥과 구분해 별도 게이트를 걸기 위한 술어.
+inline bool IsExpressiveAction(int side) {
+    return side == GP_ACTION_GREET || side == GP_ACTION_CLAP ||
+           side == GP_ACTION_OOPS  || side == GP_ACTION_WAVE;
+}
+
+/// **표정 정지 게이트 (2026-07-25)** — 표정 모션은 3~8초 개루프 블랙아웃(그동안 조향
+/// 불가·낙상 판정 지연)이라 **능동 보행 중엔 차단**하고 먼저 정지시킨다(보행→즉시
+/// 장시간 블랙아웃 진입 방지). 자세 동작/킥은 대상 아님. 롱프레스(≥0.7s 홀드) 자체가
+/// 의도성을 보장하므로 정지 상태에서의 표정은 정상 허용.
+inline bool ShouldBlockExpressiveWhileWalking(int side, bool walking_active) {
+    return IsExpressiveAction(side) && walking_active;
 }
 
 // ===== 햅틱(진동) 트리거 결정 (2026-06-15) =========================================
