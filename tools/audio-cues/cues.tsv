@@ -1,0 +1,75 @@
+# DarwinForge 음성 큐 카탈로그
+# 형식: cue_id <TAB> 그룹 <TAB> 한국어 대사 <TAB> 비고
+# 보이스: macOS say -v Yuna / 체인 A(필터 없음 + 무음트림 + 피크 -3dBFS) / 22.05k mono 16-bit
+#
+# === 그룹 1: 공장 25종 한국어 번역 (factory) =================================
+intro	factory	안녕하세요. 저는 다윈 오피 투입니다. 로보티스가 만든 소형 인간형 로봇이에요. 스무 개의 관절로 걷고, 달리고, 공을 찰 수 있습니다. 만나서 반갑습니다.	Introduction.mp3
+demo_ready	factory	데모 준비 모드입니다	Demonstration ready mode.mp3
+soccer_mode	factory	자율 축구 모드입니다	Autonomous soccer mode.mp3
+motion_mode	factory	인터랙티브 모션 모드입니다	Interactive motion mode.mp3
+vision_mode	factory	비전 처리 모드입니다	Vision processing mode.mp3
+soccer_start	factory	축구 데모를 시작합니다	Start soccer demonstration.mp3
+motion_start	factory	모션 데모를 시작합니다	Start motion demonstration.mp3
+vision_start	factory	비전 데모를 시작합니다	Start vision processing demonstration.mp3
+calib_ok	factory	센서 보정 완료	Sensor calibration complete.mp3
+calib_fail	factory	센서 보정 실패	Sensor calibration fail.mp3
+shutdown	factory	시스템을 종료합니다	System shutdown.mp3
+kick_left	factory	왼발	Left kick.mp3 — 킥 스냅보다 짧아야 함
+kick_right	factory	오른발	Right kick.mp3
+shoot	factory	슛	Shoot.mp3
+stand	factory	일어섭니다	Stand up.mp3
+sit	factory	앉습니다	Sit down.mp3
+headstand	factory	물구나무서기	Headstand.mp3
+clap_please	factory	박수 쳐 주세요	Clap please.mp3
+bye	factory	안녕히 가세요	Bye bye.mp3
+thanks	factory	고맙습니다	Thank you.mp3
+wow	factory	와	Wow.mp3
+oops	factory	어이쿠	Oops.mp3
+yes	factory	네	Yes.mp3
+yes_go	factory	네, 가자	Yes go.mp3
+no	factory	아니요	No.mp3
+#
+# === 그룹 2: 조종 모드 안내 (mode) — MODE 버튼 =============================
+mode_voice_on	mode	음성 조종 모드입니다	MODE 짧게 누름 → 음성 ON
+mode_voice_off	mode	무음 조종 모드로 전환합니다	전환 안내는 나가고 이후 무음
+mode_exit	mode	조종을 종료합니다	MODE 길게 누름
+#
+# === 그룹 3: 트래킹 (track) — 사용자 지정 최우선 ============================
+headtrack_on	track	헤드 트래킹 켜짐	X 버튼 — 머리가 공을 따라감
+headtrack_off	track	헤드 트래킹 꺼짐	X 버튼
+balltrack_on	track	볼 트래킹 켜짐	START 버튼 — 공을 향해 보행
+balltrack_off	track	볼 트래킹 꺼짐	START 버튼
+#
+# === 그룹 4: 모션 (motion) — 게임패드 =====================================
+pass_left	motion	왼쪽 패스	D-패드 좌
+pass_right	motion	오른쪽 패스	D-패드 우
+#
+# --- D-패드 롱프레스 4종: 모션 비트에 맞춘 동기 큐 (그룹 msync) -------------
+# 그룹이 msync 면 렌더러가 **선두 무음을 트림하지 않는다** — [[slnc]] 가 곧 타이밍이다.
+# 비트맵은 motion_4096.bin 실측 파싱(2026-07-25). speed=32 기준
+#   step_ms = ((time × speed) >> 5) × 8,  pause_ms = ((pause << 5) / speed) × 8
+#
+# GREET p4 'hi' 총 3.60s — s1 0.40(준비) s2 0.40~1.60(허리 숙임+0.2정지) s3 1.60~2.60(복귀시작) s4 ~3.60(복귀)
+#   "안녕하세요"를 절 바닥(≈1.4~1.6s 정지)에 맞추고, 복귀 구간에 이름을 얹는다.
+greet	msync	[[slnc 500]]안녕하세요.[[slnc 300]]다윈입니다.	p4 3.60s / 발화 0.40~1.23s, 1.79~2.55s (실측)
+# CLAP p54→55→56→58 총 5.90s — 0~2.0 팔올림 / 2.0~4.4 빠른박수 12회 / 4.4~5.9 복귀
+#   **박수 구간(2.0~4.4s)은 비운다** — 실제 박수 동작과 말이 겹치면 둘 다 죽는다.
+clap	msync	[[slnc 400]]우와![[slnc 3500]]정말 멋져요!	p54체인 5.90s / 발화 0.30~0.64s, 4.41~5.43s (실측)
+# OOPS p27 'd3' 총 3.20s — 0~1.0 손을 머리로 / 1.0~2.2 고개젓기 3회 / 2.2~3.2 복귀
+oops_motion	msync	[[slnc 200]]아이고...[[slnc 150]]죄송해요.	p27 3.20s / 발화 0.10~0.59s, 1.00~1.77s (실측)
+# WAVE p38→39 총 7.70s — 0~2.0 팔들기 / 2.0~3.6 흔들기4 / 3.6~4.6 전환 / 4.6~6.2 흔들기4 / 6.2~7.7 복귀
+#   흔들기 두 묶음 사이(전환 구간)와 시작부에 각각 한 마디씩. 복귀 구간은 여백으로 남긴다.
+wave	msync	[[slnc 1200]]안녕히 가세요![[slnc 2250]]또 만나요!	p38체인 7.70s / 발화 1.10~2.15s, 4.65~5.40s (실측)
+#
+# === 그룹 5: 안전·상태 (state) ============================================
+pilot_ready	state	조종 준비 완료	walklab Run() 진입
+armed	state	시동	A 버튼
+disarmed	state	시동 꺼짐	ForceDisarm
+estop	state	비상 정지	B 버튼 — CRITICAL
+estop_clear	state	비상 정지 해제	Y 버튼
+fall	state	넘어졌습니다	낙상 확정
+getup	state	일어나겠습니다	getup 시작
+getup_done	state	복구 완료	getup 완료
+gamepad_lost	state	조종기 신호 끊김	stale
+watchdog	state	신호가 끊겨 정지합니다	워치독 자동정지
+battery_low	state	배터리가 부족합니다	P_VOLTAGE 임계

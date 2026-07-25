@@ -2,6 +2,24 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## 에이전트 진입점 (먼저 읽어라)
+
+새 세션이라면 **`bash scripts/agent/doctor.sh`** 를 먼저 돌리고
+**[docs/agents/README.md](docs/agents/README.md)** 로 가라. 이 프로젝트는 워크트리가
+여러 개고 정본이 리포별로 갈려 있어서, 가장 비싼 실수는 전부 "정본 착각"이었다.
+
+- 온보드 C++ 정본 = **`Darwin-gen2-wireless/firmware-patches/walklab-brokerage/`**.
+  이 리포의 `firmware-patches/` 는 **stale 사본**이니 편집·배포 금지.
+- 로봇 접속은 **`/usr/bin/ssh darwin`** (alias·절대경로). 로봇은 단일 공유 자원이며
+  재기동은 물리적 움직임을 유발한다 — 사용자 확인 필수.
+- 온보드 코드는 **C++03** (g++ 4.6.3). `make -C <fw>/tests` 가 이를 강제한다.
+- 음성/사운드: 공장 `madplay` 는 이 rootfs 에서 **크래시한다**. 재생은 `aplay`+WAV 뿐.
+  큐 카탈로그·렌더러 = `tools/audio-cues/`, 설계 = `docs/design/op2-motion-state-audio.md`.
+
+세부: [ground-truth.md](docs/agents/ground-truth.md) ·
+[pitfalls.md](docs/agents/pitfalls.md) · [robot-ops.md](docs/agents/robot-ops.md) ·
+[doc-map.md](docs/agents/doc-map.md)
+
 ## What this is
 
 DarwinForge — a macOS-only app to control, author motion for, and program two ROBOTIS
@@ -74,6 +92,8 @@ MainActor concurrency patterns), builds the Rust vendor lib, then `swift build` 
 - `app/motion-engine/`, `app/walk-engine/` — engine specs/work.
 - `docs/decisions/` ADRs · `docs/reports/` sprint reports · `docs/protocols/`
   Dynamixel 1.0/2.0 + CM-730/740 · `motions/` motion library · `harness/` BOM/wiring.
+- `docs/agents/` 에이전트 진입 문서 · `scripts/agent/` 진단 하네스
+- `tools/audio-cues/` OP2 음성 큐 카탈로그·렌더러 (cues.tsv → dist/*.wav)
 - `PROGRESS.md` (living status), `ROADMAP.md`, `BLOCKERS.md`.
 
 ## Hardware safety (real robot)
