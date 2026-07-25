@@ -5,6 +5,10 @@
 > 이 문서에 들어올 수 없다.
 >
 > 오래된 행은 **틀린 게 아니라 미확인**이다. 의심스러우면 검증 명령을 다시 돌려라.
+>
+> ⚠️ **이 문서는 스냅샷이라 썩는다.** 실제로 작성 당일 한 턴 만에 E1·E2·E4 가 stale 이 됐다.
+> 그래서 **§E(미해결)는 신뢰하지 말고 검증 명령을 먼저 돌려라.** 하네스(실행물)가
+> 이 표(서술물)보다 항상 옳다 — 충돌하면 하네스를 믿어라.
 
 ## A. 리포 지형
 
@@ -54,14 +58,30 @@
 | D5 | walklab 진입은 `main.cpp` 의 `/tmp/df-pilot-mode` 분기이며 `Run()` 은 **블로킹 후 `return 0`** (프로세스 종료) | `main.cpp` 해당 블록 | 2026-07-25 |
 | D6 | 호스트 테스트 4스위트가 `-std=c++03` 로 로봇 툴체인 제약을 강제 | `make -C <fw>/tests` | 2026-07-25 |
 
+## F. 확장 여력 (2026-07-25 실측)
+
+| # | 사실 | 검증 | 확인일 |
+|---|---|---|---|
+| F1 | `motion_4096.bin` 슬롯 256개 중 45 사용 → **빈 슬롯 211**. 체크섬 불량 0 | 512B/페이지 파싱, `header.stepnum>0`, 합≡0xFF | 2026-07-25 |
+| F2 | 독립 실행 진입점 **29개** 중 배선 13 → **16개가 미배선으로 유휴** | `docs/design/op2-demo-expansion-capacity.md` §4 표 | 2026-07-25 |
+| F3 | **게임패드 입력 19개 전부 소비, 여유 0** — 모션 확장의 실제 천장 | `grep -oE "GP_BTN_[A-Z]+\|GP_ABS_[A-Z0-9]+" GamepadPilot.cpp \| sort -u \| wc -l` | 2026-07-25 |
+| F4 | 로봇 후면 **START 버튼은 미소비** — 유일하게 남은 입력 | `grep -c START_BTN_BIT WalkLabBrokerage.cpp` → 0 | 2026-07-25 |
+| F5 | 모션 1회가 **보행을 완전 정지**시킨다. WAVE = 7.70s + settle 0.30 + 복귀 1.95 ≈ **10초 점유** | `WalkLabBrokerage.cpp` walking->Stop() → SetEnableBody 시퀀스 | 2026-07-25 |
+| F6 | 음성은 어떤 축으로도 병목이 아니다 — 큐 1000종 ≈ 70MB / 22GB | `df -h /` + 큐 49종 3.4MB 실측 | 2026-07-25 |
+| U2 | ⚠️ **미검증**: Walking 이 팔 관절을 밸런스에 쓰는가. 쓴다면 상체 분리 시 보행 불안정 | `Walking::Process()` 의 팔 관절 write 확인 필요 | 미확인 |
+
 ## E. 알려진 미해결 (사실로서의 결함)
 
 | # | 사실 | 검증 | 확인일 |
 |---|---|---|---|
-| E1 | `install-onboard.sh` 가 `AudioCue.{h,cpp}`·`ModeButton.h`·`BrokerageActions.h` 를 모른다 → 재설치 시 링크 실패 | `bash scripts/agent/fw-sync-check.sh` → `fw.install_audio WARN` | 2026-07-25 |
-| E2 | `install-onboard.sh` 에 `PlayMP3` 참조 4건 잔존 → 재설치하면 크래시 경로 부활 | 위와 동일 (`fw.install_mp3`) | 2026-07-25 |
+| ~~E1~~ | **해소됨** — `install-onboard.sh` 가 오디오 소스 4개 복사 + `AudioCue.o` OBJECTS 주입 | `bash scripts/agent/fw-sync-check.sh` → `fw.install_audio OK` | 2026-07-25 |
+| ~~E2~~ | **해소됨** — 주입되는 `PlayMP3` 호출 0건(공장 부팅 안내도 sed 로 AudioCue 치환) | 위와 동일 (`fw.install_mp3 OK`) | 2026-07-25 |
 | E3 | `battery_low`·`getup` 큐는 에셋만 있고 코드 훅 미배선 | `bash scripts/agent/audio-cues-check.sh` → `audio.unused_cue` | 2026-07-25 |
-| E4 | AudioCue fd 누수 수정 + MODE 블로킹 샘플링 등 5건은 **호스트 검증 완료·로봇 미배포** | `git -C <gen2> status` 미커밋 | 2026-07-25 |
+| ~~E4~~ | **해소됨** — 4건 실기 배포·커밋 완료 (gen2 `5950ed4`) | `git -C <gen2> log --oneline -2` | 2026-07-25 |
+| E5 | **큐 49종 중 21종(43%)이 코드 미배선** — 에셋만 있고 트리거가 없다 | `bash scripts/agent/audio-cues-check.sh` → `audio.unused_cue` | 2026-07-25 |
+| E6 | **Mac 앱(DarwinForge) 영역은 이 문서·하네스가 거의 다루지 않는다** — 이 표에 Mac 앱 사실 0건, `doctor.sh` 는 도구 존재만 확인 | `grep -c swift docs/agents/ground-truth.md` → 0 | 2026-07-25 |
+| E7 | 루트 `Makefile` 의 기존 `make doctor` 와 `scripts/agent/doctor.sh` 가 **서로를 모른다** | `grep -n '^doctor:' Makefile` | 2026-07-25 |
+| E8 | 부록 B 확장성 갭 **10건 전부 미구현** (G2 `motion-beats.py` 가 선행) | `docs/design/op2-motion-state-audio.md` 부록 B | 2026-07-25 |
 
 ## 사실을 추가할 때
 

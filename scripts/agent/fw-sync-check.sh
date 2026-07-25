@@ -150,7 +150,14 @@ if [ -f "$INST" ]; then
   done
   HAS_AUDIO_O=0
   grep -q 'AudioCue\.o' "$INST" 2>/dev/null && HAS_AUDIO_O=1
-  MP3_N=$(grep -c 'PlayMP3' "$INST" 2>/dev/null || true)
+  # 주의(2026-07-25): 단순 grep 은 **오탐**을 낸다. install-onboard.sh 는 공장 부팅
+  # 안내를 AudioCue 로 치환하는 `sed` 를 담고 있고, 그 치환 **패턴**에 PlayMP3 문자열이
+  # 들어 있다. 그건 제거 코드지 호출이 아니다. 실제 주입되는 C++ 호출만 세려면
+  # sed 라인과 주석을 빼야 한다.
+  MP3_N=$(grep 'PlayMP3' "$INST" 2>/dev/null \
+          | grep -v '^[[:space:]]*#' \
+          | grep -v 'sed -i' \
+          | grep -c 'LinuxActionScript::PlayMP3' || true)
   MP3_N="${MP3_N:-0}"
 
   if [ -n "$MISSING_SRC" ] || [ "$HAS_AUDIO_O" -eq 0 ]; then
