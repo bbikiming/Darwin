@@ -115,6 +115,25 @@ static void test_sit_hold_and_stand_bypass() {
     CHECK(ShouldBypassStandupGate(false, GP_KICK_RIGHT) == false,   "비앉음+킥 → 우회 아님");
 }
 
+// ---- 표정 모션 판정 + 정지 게이트 (2026-07-25, D-패드 롱프레스) ----------------
+static void test_expressive_action_and_walk_gate() {
+    // IsExpressiveAction: 4종 표정만 true.
+    CHECK(IsExpressiveAction(GP_ACTION_GREET) == true,  "GREET 은 표정");
+    CHECK(IsExpressiveAction(GP_ACTION_CLAP)  == true,  "CLAP 은 표정");
+    CHECK(IsExpressiveAction(GP_ACTION_OOPS)  == true,  "OOPS 은 표정");
+    CHECK(IsExpressiveAction(GP_ACTION_WAVE)  == true,  "WAVE 는 표정");
+    CHECK(IsExpressiveAction(GP_ACTION_STAND) == false, "STAND 은 표정 아님(자세)");
+    CHECK(IsExpressiveAction(GP_ACTION_SIT)   == false, "SIT 은 표정 아님");
+    CHECK(IsExpressiveAction(GP_ACTION_PASS_LEFT) == false, "PASS 는 표정 아님");
+    CHECK(IsExpressiveAction(GP_KICK_LEFT)    == false, "킥은 표정 아님");
+    // 정지 게이트: 표정 && 보행중 → 차단. 정지 상태거나 비-표정이면 통과.
+    CHECK(ShouldBlockExpressiveWhileWalking(GP_ACTION_CLAP, true)  == true,  "표정 + 보행중 → 차단");
+    CHECK(ShouldBlockExpressiveWhileWalking(GP_ACTION_CLAP, false) == false, "표정 + 정지 → 허용");
+    CHECK(ShouldBlockExpressiveWhileWalking(GP_ACTION_STAND, true) == false, "자세(STAND) + 보행중 → 게이트 무관");
+    CHECK(ShouldBlockExpressiveWhileWalking(GP_KICK_LEFT, true)    == false, "킥 + 보행중 → 게이트 무관");
+    CHECK(ShouldBlockExpressiveWhileWalking(GP_ACTION_PASS_LEFT, true) == false, "패스 + 보행중 → 게이트 무관");
+}
+
 // ---- 햅틱 트리거: 최대속도 캡 도달 엣지 ----------------------------------------
 static void test_haptic_speed_cap_edge() {
     CHECK(AtForwardSpeedCap(38.0, 38.0) == true,  "x==x_max → 캡 도달");
@@ -134,6 +153,7 @@ int main() {
     test_should_block_manual_walk_for_sit();
     test_should_skip_redundant_stand();
     test_sit_hold_and_stand_bypass();
+    test_expressive_action_and_walk_gate();
     test_haptic_speed_cap_edge();
     printf("== test_brokerage_actions: %d checks, %d failures ==\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

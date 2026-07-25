@@ -17,10 +17,33 @@
 #include "../WalkLabTransport.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
 using namespace Robotis;
+
+// balltrack.ini [Head Pan/Tilt] top_limit 를 파싱(초경량 — 섹션/키만). 실패 시 fallback.
+// 로봇의 minIni 를 링크하지 않으므로 host 테스트 전용 미니 파서.
+static double ParseIniTopLimit(const char* path, double fallback) {
+    FILE* fp = fopen(path, "r");
+    if (!fp) return fallback;
+    char line[256];
+    bool in_section = false;
+    double val = fallback;
+    while (fgets(line, sizeof(line), fp)) {
+        char* p = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == ';' || *p == '#' || *p == '\n' || *p == '\0') continue;
+        if (*p == '[') { in_section = (strncmp(p, "[Head Pan/Tilt]", 15) == 0); continue; }
+        if (in_section && strncmp(p, "top_limit", 9) == 0) {
+            const char* eq = strchr(p, '=');
+            if (eq) { val = atof(eq + 1); break; }
+        }
+    }
+    fclose(fp);
+    return val;
+}
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -115,9 +138,19 @@ static void test_decoder_syn_commit() {
     CHECK_NEAR(s.lx, 1.0, 1e-4, "lx=+1 (32767)");
     CHECK_NEAR(s.ly, -0.5, 1e-3, "ly≈-0.5 (-16384)");
     CHECK(s.btn_lb, "LB held in snapshot");
-    // 2026-07-24 — BACK(314)은 M1~M4 표정 모션 후보라 이제 추적된다(종전 예약).
-    CHECK(d.FeedEvent(Ev(GP_EV_KEY, GP_BTN_BACK, 1), &s) == 0, "M 버튼도 SYN 전 미커밋");
-    CHECK(d.ButtonState(GP_BTN_BACK), "M 버튼(BACK) 추적됨");
+    // 2026-07-24/25 — BACK/HOME/THUMBL/THUMBR 4종 모두 디코더가 추적한다(표정 경로
+    // 배선은 비활성이지만 스냅샷 플루밍은 유지 — 재활성 시 그대로 사용). 각각 press →
+    // SYN 커밋 후 ButtonState + 스냅샷 필드가 세워지는지 확인(리뷰 test-adequacy).
+    GamepadDecoder d2;
+    GamepadSnapshot t;
+    unsigned short mcodes[4] = { GP_BTN_BACK, GP_BTN_HOME, GP_BTN_THUMBL, GP_BTN_THUMBR };
+    for (int i = 0; i < 4; ++i) {
+        CHECK(d2.FeedEvent(Ev(GP_EV_KEY, mcodes[i], 1), &t) == 0, "M 코드 SYN 전 미커밋");
+        CHECK(d2.ButtonState(mcodes[i]), "M 코드 pending 추적됨");
+    }
+    CHECK(d2.FeedEvent(Syn(), &t) & GP_FEED_COMMITTED, "M 코드 SYN 커밋");
+    CHECK(t.btn_back && t.btn_home && t.btn_thumbl && t.btn_thumbr,
+          "스냅샷 4필드(back/home/thumbl/thumbr) 모두 세워짐");
     // 여전히 미배선인 코드(예: BTN_C=306)는 무시.
     CHECK(d.FeedEvent(Ev(GP_EV_KEY, 306, 1), &s) == 0, "미배선 키 무시");
     CHECK(!d.ButtonState(306), "미배선 키 미추적");
@@ -200,10 +233,12 @@ static void test_mapping_signs() {
     CHECK_NEAR(f.a, -GP_MAX_TURN_DEG, 1e-6, "RT 풀 → 우회전 −GP_MAX_TURN_DEG (2026-06-14: 28°)");
     // 헤드 레이트: dt 캡 200ms — 풀스틱 1콜 적분 = RATE × 0.2s.
     // 2026-07-24 — 풀스틱이라 톱엔드 게인(×1.5) 적용.
+    // 틸트 스텝 = 127.5°/s×0.2s = 25.5° < GP_HEAD_MAX_STEP_DEG(30) → 캡 미적용.
     CHECK_NEAR(f.tilt, GP_HEAD_TILT_RATE_DPS * GP_HEAD_TOP_GAIN * 0.2, 1e-6,
-               "RS 위 → 틸트 상승(127.5°/s × 0.2s 캡)");
-    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * 0.2, 1e-6,
-               "RS 우 → 팬 감소(225°/s × 0.2s 캡, pan+=좌)");
+               "RS 위 → 틸트 상승(127.5°/s × 0.2s = 25.5°, 스텝캡 미도달)");
+    // 팬 스텝 = 225°/s×0.2s = 45° > 30° → **단일콜 스텝캡**(2026-07-25 리뷰) 적용.
+    CHECK_NEAR(f.pan, -GP_HEAD_MAX_STEP_DEG, 1e-6,
+               "RS 우 → 팬 감소(45° 요구 → 스텝캡 30° 로 제한)");
     CHECK_DEQ(f.hip, GP_HIP_DEG, "hip 고정 13");
 }
 
@@ -297,11 +332,11 @@ static void test_mapping_head_rate() {
     // dt=0 (레거시/획득 직후) — 적분 생략, 유지.
     MapGamepad(s, true, 0.0, &hold, &f);
     CHECK_NEAR(f.pan, held, 1e-6, "dt=0 → 적분 생략");
-    // dt 상한 — 1000ms 공백도 200ms 로 캡(점프 방지).
+    // dt 상한 — 1000ms 공백도 200ms 로 캡. + 2026-07-25: 그 200ms×게인1.5 도 45°→
+    // 단일콜 스텝캡 30° 로 재제한(이벤트 공백 후 첫 콜 목꺾임 방지).
     GamepadHeadHold hold_cap;
     MapGamepad(s, true, 5000.0, &hold_cap, &f);
-    CHECK_NEAR(f.pan, -GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * (GP_MAP_DT_MAX_MS / 1000.0),
-               1e-6, "dt 상한 200ms 캡");
+    CHECK_NEAR(f.pan, -GP_HEAD_MAX_STEP_DEG, 1e-6, "dt 캡 + 스텝캡 → 팬 −30°");
     // 틸트 클램프 — 위로 계속 밀어도 +35 초과 금지.
     GamepadSnapshot up;
     up.ry = -1.0;
@@ -345,27 +380,41 @@ static void test_head_tilt_asymmetric_clamp() {
     CHECK_NEAR(f.tilt, -GP_MAX_HEAD_TILT_DOWN_DEG, 1e-6,
                "아래 하한 −25 (프레임워크 bottom=EYE_TILT−65 와 정렬 — 죽은 구간 제거)");
     CHECK(GP_MAX_HEAD_TILT_UP_DEG > 35.0, "위 범위가 종전(35°)보다 넓다");
-    CHECK(GP_MAX_HEAD_TILT_UP_DEG < 55.0, "프레임워크 top_limit(55°) 미만 — 마진 확보");
+    // **2026-07-25 (리뷰)** — 하드코딩 55 대신 실제 balltrack.ini 의 top_limit 를 파싱해
+    // 불변식 GP_MAX_HEAD_TILT_UP_DEG < top_limit 을 검증(누군가 ini 를 내리면 빌드/테스트가
+    // 잡는다). ini 부재/파싱 실패 시엔 문서화된 기본 55 로 폴백.
+    double top_limit = ParseIniTopLimit("../balltrack.ini", 55.0);
+    CHECK(GP_MAX_HEAD_TILT_UP_DEG < top_limit,
+          "GP up-clamp < balltrack.ini top_limit (프레임워크 CheckLimit 죽은구간 방지)");
+    // 아래 하한은 프레임워크 bottom = EYE_TILT_OFFSET_ANGLE(40) − 65 = −25 와 정렬.
+    CHECK_NEAR(GP_MAX_HEAD_TILT_DOWN_DEG, 25.0, 1e-9, "아래 하한 = 프레임워크 −25° 정렬");
 }
 
 // ---- 2026-07-24: 측보 크로스축 게이트 ----------------------------------------
 
 static void test_cross_axis_gate() {
-    printf("test_cross_axis_gate (2026-07-24 — 좌우 이동 중 미세 전후 무시)\n");
-    // 측보 의도 미약(<0.20) — 개입 없음(전진 중 미세 좌우는 대상 아님).
+    printf("test_cross_axis_gate (2026-07-25 — 3-가중치 연속 게이트)\n");
+    // 측보 의도 미약(<MIN_SIDE) — 개입 없음(전진 중 미세 좌우는 대상 아님).
     CHECK_NEAR(GpCrossAxisGateFwd(0.02, 0.10), 0.02, 1e-9, "약한 측보 — 무개입");
-    // 순수 측보 + 미세 전진(비율 0.10 ≤ 0.30) → 0.
+    // 측보 지배 + 미세 전진(성형<FWD_KEEP_LO) → 완전 제거(사용자 요구 "미세 무시").
     CHECK_NEAR(GpCrossAxisGateFwd(0.08, 0.80), 0.0, 1e-9, "측보 지배 + 미세 전진 → 0");
     CHECK_NEAR(GpCrossAxisGateFwd(-0.08, -0.80), 0.0, 1e-9, "부호 무관(우측보·후진)");
-    // 명백한 대각(비율 1.0 ≥ 0.60) → 보존.
-    CHECK_NEAR(GpCrossAxisGateFwd(0.70, 0.70), 0.70, 1e-9, "45° 대각 — 전량 보존");
-    // 경계 페이드 — 비율 0.45 = 구간 중앙 → 절반.
-    double faded = GpCrossAxisGateFwd(0.45, 1.0);
-    CHECK_NEAR(faded, 0.45 * 0.5, 1e-9, "비율 0.45 → 선형 페이드 50%");
-    CHECK(faded > 0.0 && faded < 0.45, "연속 — 계단 아님(플리커 방지)");
-    // 단조성: 비율이 커질수록 살아남는 양이 커진다.
-    CHECK(GpCrossAxisGateFwd(0.50, 1.0) > GpCrossAxisGateFwd(0.40, 1.0), "단조 증가");
-    // 실제 매핑 경로 — 왼스틱 좌 풀 + 전진 0.25(사람 손 오차) → x 억제, y 유지.
+    // 명백한 전진/대각(성형≥MAX_FWD) → wa=1 → 전량 보존(리뷰: 의도된 대각 삭제 금지).
+    CHECK_NEAR(GpCrossAxisGateFwd(0.70, 0.70), 0.70, 1e-9, "큰 대각 — 전량 보존");
+    CHECK_NEAR(GpCrossAxisGateFwd(0.35, 1.0), 0.35, 1e-9, "성형 0.35≥MAX_FWD → 보존");
+    // 중간 전진(FWD_KEEP_LO<af<MAX_FWD) → 부분 억제(연속 페이드). af=0.20 → wa=0.5.
+    double faded = GpCrossAxisGateFwd(0.20, 1.0);
+    CHECK_NEAR(faded, 0.10, 1e-9, "성형 0.20 → wa=0.5 → 절반 보존");
+    CHECK(faded > 0.0 && faded < 0.20, "연속 — 계단 아님(플리커 방지)");
+    // 절대 전진량 단조성: af 커질수록 보존량 증가.
+    CHECK(GpCrossAxisGateFwd(0.25, 1.0) > GpCrossAxisGateFwd(0.15, 1.0), "af 단조 증가");
+    // **MIN_SIDE 경계 연속성(리뷰 핵심)** — 종전 계단(0↔전량) 제거 확인. side 를
+    // 0.20 바로 아래/위로 훑으며 출력 변화가 작아야 한다(불연속 없음).
+    double below = GpCrossAxisGateFwd(0.05, 0.199);
+    double above = GpCrossAxisGateFwd(0.05, 0.201);
+    CHECK(fabs(below - above) < 0.01, "MIN_SIDE 경계에서 연속(계단 불연속 없음)");
+    // 실제 매핑 경로 — 왼스틱 좌 풀 + 전진 0.25(사람 손 오차, 성형≈0.087<FWD_KEEP_LO)
+    // → x 완전 억제, y 유지.
     GamepadSnapshot s;
     s.lx = -1.0;    // 좌
     s.ly = -0.25;   // 살짝 위(전진)
@@ -375,29 +424,51 @@ static void test_cross_axis_gate() {
     CHECK_DEQ(f.x, 0.0, "실매핑: 좌 풀스틱 + 전진 0.25 → x=0");
     CHECK(fabs(f.y) > 1.0, "실매핑: 측보 y 는 그대로 살아 있다");
     CHECK(f.enabled == 1, "실매핑: 게이트가 이동 자체를 막지 않는다");
+    // 실제 대각 — 좌 풀 + 전진 0.7(성형 큼) → x 보존(대각 삭제 금지).
+    GamepadSnapshot diag;
+    diag.lx = -1.0; diag.ly = -0.7;
+    GamepadHeadHold h2; GamepadWalkFields fd;
+    MapGamepad(diag, true, 0.0, &h2, &fd);
+    CHECK(fabs(fd.x) > 5.0, "실매핑: 명백한 대각 전진은 보존된다");
 }
 
-// ---- 2026-07-24: M1~M4 표정 모션 버튼 매핑 -----------------------------------
+// ---- 2026-07-25: 헤드 단일콜 스텝캡 -----------------------------------------
 
-static void test_expressive_buttons() {
-    printf("test_expressive_buttons (2026-07-24 — 후면 M1~M4)\n");
-    CHECK(GpButtonToAction(GP_BTN_BACK)   == GP_ACTION_GREET, "BACK → 인사");
-    CHECK(GpButtonToAction(GP_BTN_HOME)   == GP_ACTION_CLAP,  "HOME → 박수");
-    CHECK(GpButtonToAction(GP_BTN_THUMBL) == GP_ACTION_OOPS,  "THUMBL → 웁스");
-    CHECK(GpButtonToAction(GP_BTN_THUMBR) == GP_ACTION_WAVE,  "THUMBR → 손흔들기");
-    // 이미 배선된 버튼은 표정 모션으로 새지 않는다(중복 발화 차단).
-    CHECK(GpButtonToAction(GP_BTN_A) < 0, "A(ARM) — 표정 미배정");
-    CHECK(GpButtonToAction(GP_BTN_B) < 0, "B(E-STOP) — 표정 미배정");
-    CHECK(GpButtonToAction(GP_BTN_START) < 0, "START(볼추종) — 표정 미배정");
-    CHECK(GpButtonToAction(GP_BTN_LB) < 0, "LB(킥) — 표정 미배정");
-    CHECK(GpButtonToAction(GP_BTN_RB) < 0, "RB(킥) — 표정 미배정");
-    // 액션 코드는 기존 D-패드/킥 코드와 충돌하면 안 된다(페이지 오발화 방지).
+static void test_head_step_cap() {
+    printf("test_head_step_cap (2026-07-25 — 이벤트 공백 후 목꺾임 방지)\n");
+    GamepadSnapshot s; s.rx = 1.0;   // 팬 풀
+    GamepadHeadHold hold; GamepadWalkFields f;
+    // dt 200ms(캡) × 게인 1.5 → 45° 요구지만 스텝캡 30° 로 제한.
+    MapGamepad(s, true, 200.0, &hold, &f);
+    CHECK_NEAR(fabs(f.pan), GP_HEAD_MAX_STEP_DEG, 1e-6, "단일콜 팬 스텝 ≤ 30°");
+    // 정속 재공급(50ms)에선 스텝캡 미도달(평시 무영향): 225×0.05 = 11.25° < 30°.
+    GamepadHeadHold hold2; GamepadWalkFields f2;
+    MapGamepad(s, true, 50.0, &hold2, &f2);
+    CHECK(fabs(f2.pan) < GP_HEAD_MAX_STEP_DEG, "50ms 정속 — 스텝캡 미도달(평시 무영향)");
+    CHECK_NEAR(fabs(f2.pan), GP_HEAD_PAN_RATE_DPS * GP_HEAD_TOP_GAIN * 0.05, 1e-6,
+               "50ms 팬 = 225×0.05 = 11.25°");
+}
+
+// ---- 2026-07-25: 표정 모션 경로 — 스킴 확정 전 전면 비활성(안전) ---------------
+
+static void test_expressive_disabled() {
+    printf("test_expressive_disabled (2026-07-25 — 스틱클릭 오발 원천 차단)\n");
+    // ⚠️ 실기 프로브: 317=왼스틱클릭·318=오른스틱클릭. 세션 내내 엄지가 얹혀 있어
+    // 여기에 모션을 걸면 조작 중 오발(리뷰 critical). 스킴 확정 전 전면 −1.
+    CHECK(GpButtonToAction(GP_BTN_BACK)   < 0, "BACK(314/SELECT) — 미배선");
+    CHECK(GpButtonToAction(GP_BTN_HOME)   < 0, "HOME(316/MODE) — 미배선");
+    CHECK(GpButtonToAction(GP_BTN_THUMBL) < 0, "THUMBL(317/L3) — 스틱클릭, 절대 미배선");
+    CHECK(GpButtonToAction(GP_BTN_THUMBR) < 0, "THUMBR(318/R3) — 스틱클릭, 절대 미배선");
+    CHECK(GpButtonToAction(GP_BTN_A) < 0 && GpButtonToAction(GP_BTN_B) < 0, "기타도 −1");
+    // 액션 코드 상수는 재활성 대비 고유성 유지(페이지 오발화 방지 불변식).
     CHECK(GP_ACTION_GREET != GP_ACTION_STAND && GP_ACTION_GREET != GP_ACTION_SIT &&
           GP_ACTION_GREET != GP_ACTION_PASS_LEFT && GP_ACTION_GREET != GP_ACTION_PASS_RIGHT &&
           GP_ACTION_GREET != GP_KICK_LEFT && GP_ACTION_GREET != GP_KICK_RIGHT,
           "GREET 코드 고유");
     CHECK(GP_ACTION_CLAP != GP_ACTION_GREET && GP_ACTION_OOPS != GP_ACTION_CLAP &&
-          GP_ACTION_WAVE != GP_ACTION_OOPS, "표정 코드 상호 고유");
+          GP_ACTION_WAVE != GP_ACTION_OOPS && GP_ACTION_WAVE != GP_ACTION_GREET &&
+          GP_ACTION_OOPS != GP_ACTION_GREET && GP_ACTION_CLAP != GP_ACTION_WAVE,
+          "표정 코드 4종 상호 고유");
 }
 
 // ---- 성형 스케줄 (intensity^0.7 → period/foot) -------------------------------
@@ -1389,8 +1460,31 @@ static void test_pilot_ballfollow_toggle() {
 
 // ---- D-패드 모션 (2026-06-14) — 상하좌우 → 액션 코드(공식 페이지) -----------------
 
-static void test_pilot_dpad_motions() {
-    printf("test_pilot_dpad_motions (D-패드 → STAND/SIT/PASS_L/PASS_R, edge only)\n");
+// ---- 2026-07-25: D-패드 순수 매핑 헬퍼 --------------------------------------
+static void test_dpad_pure_helpers() {
+    printf("test_dpad_pure_helpers (2026-07-25)\n");
+    CHECK(GpDpadDir(0, GP_DPAD_UP)   == GP_DIR_UP,    "hat_y=-1 → UP");
+    CHECK(GpDpadDir(0, GP_DPAD_DOWN) == GP_DIR_DOWN,  "hat_y=+1 → DOWN");
+    CHECK(GpDpadDir(GP_DPAD_LEFT, 0) == GP_DIR_LEFT,  "hat_x=-1 → LEFT");
+    CHECK(GpDpadDir(GP_DPAD_RIGHT,0) == GP_DIR_RIGHT, "hat_x=+1 → RIGHT");
+    CHECK(GpDpadDir(0, 0) == GP_DIR_NONE,             "중립 → NONE");
+    CHECK(GpDpadDir(GP_DPAD_LEFT, GP_DPAD_UP) == GP_DIR_UP, "대각 → y 우선");
+    // 짧게 = 자세, 길게 = 표정. 두 표가 방향별로 서로 다른 액션이어야 한다.
+    CHECK(GpDpadShortAction(GP_DIR_UP)    == GP_ACTION_STAND,      "짧게 위 → STAND");
+    CHECK(GpDpadShortAction(GP_DIR_DOWN)  == GP_ACTION_SIT,        "짧게 아래 → SIT");
+    CHECK(GpDpadShortAction(GP_DIR_LEFT)  == GP_ACTION_PASS_LEFT,  "짧게 좌 → PASS_LEFT");
+    CHECK(GpDpadShortAction(GP_DIR_RIGHT) == GP_ACTION_PASS_RIGHT, "짧게 우 → PASS_RIGHT");
+    CHECK(GpDpadLongAction(GP_DIR_UP)    == GP_ACTION_GREET, "길게 위 → 인사");
+    CHECK(GpDpadLongAction(GP_DIR_DOWN)  == GP_ACTION_CLAP,  "길게 아래 → 박수");
+    CHECK(GpDpadLongAction(GP_DIR_LEFT)  == GP_ACTION_OOPS,  "길게 좌 → 웁스");
+    CHECK(GpDpadLongAction(GP_DIR_RIGHT) == GP_ACTION_WAVE,  "길게 우 → 손흔들기");
+    CHECK(GpDpadShortAction(GP_DIR_NONE) < 0 && GpDpadLongAction(GP_DIR_NONE) < 0, "NONE → −1");
+    CHECK(GpDpadShortAction(GP_DIR_UP) != GpDpadLongAction(GP_DIR_UP), "짧게≠길게(방향별)");
+}
+
+// 짧게 누르면(빠른 릴리스) 자세 동작이 릴리스 시점에 발화한다.
+static void test_pilot_dpad_short_press() {
+    printf("test_pilot_dpad_short_press (2026-07-25 — 짧게 → 자세, 릴리스 발화)\n");
     ResetCallbacks();
     GamepadPilot p;
     p.Start(OnEstop, OnRecover, OnKick, 0, false);
@@ -1398,52 +1492,93 @@ static void test_pilot_dpad_motions() {
     p.InjectEventForTest(Ev(GP_EV_KEY, GP_BTN_A, 1), 1010);   // ARM
     p.InjectEventForTest(Syn(), 1010);
     CHECK(p.ArmedForTest(), "ARM");
-    // 위(HAT0Y=-1) → STAND.
+    // 위: press → 아직 미발화(롱/숏 판정 대기), quick release(<700ms) → STAND.
     p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_UP), 1020);
     p.InjectEventForTest(Syn(), 1020);
-    CHECK(g_kick_calls == 1 && g_kick_last_side == GP_ACTION_STAND, "위 → STAND(2)");
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 1030);   // 중립 복귀
-    p.InjectEventForTest(Syn(), 1030);
-    // 아래(HAT0Y=+1) → SIT.
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_DOWN), 1040);
-    p.InjectEventForTest(Syn(), 1040);
-    CHECK(g_kick_calls == 2 && g_kick_last_side == GP_ACTION_SIT, "아래 → SIT(3)");
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 1050);
-    p.InjectEventForTest(Syn(), 1050);
-    // 좌(HAT0X=-1) → PASS_LEFT.
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, GP_DPAD_LEFT), 1060);
-    p.InjectEventForTest(Syn(), 1060);
-    CHECK(g_kick_calls == 3 && g_kick_last_side == GP_ACTION_PASS_LEFT, "좌 → PASS_LEFT(4)");
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, 0), 1070);
-    p.InjectEventForTest(Syn(), 1070);
-    // 우(HAT0X=+1) → PASS_RIGHT.
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, GP_DPAD_RIGHT), 1080);
-    p.InjectEventForTest(Syn(), 1080);
-    CHECK(g_kick_calls == 4 && g_kick_last_side == GP_ACTION_PASS_RIGHT, "우 → PASS_RIGHT(5)");
-    // 홀드 유지(release 없는 추가 SYN) → 재발화 없음(edge only).
-    p.InjectEventForTest(Syn(), 1090);
-    CHECK(g_kick_calls == 4, "D-패드 홀드 유지 → 재발화 없음(edge only)");
+    CHECK(g_kick_calls == 0, "press 만으론 미발화(판정 대기)");
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 1100);   // 80ms 후 릴리스
+    p.InjectEventForTest(Syn(), 1100);
+    CHECK(g_kick_calls == 1 && g_kick_last_side == GP_ACTION_STAND, "짧게 위 → STAND(릴리스)");
+    // 아래 → SIT.
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_DOWN), 1200);
+    p.InjectEventForTest(Syn(), 1200);
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 1260);
+    p.InjectEventForTest(Syn(), 1260);
+    CHECK(g_kick_calls == 2 && g_kick_last_side == GP_ACTION_SIT, "짧게 아래 → SIT");
+    // 좌 → PASS_LEFT.
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, GP_DPAD_LEFT), 1300);
+    p.InjectEventForTest(Syn(), 1300);
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, 0), 1360);
+    p.InjectEventForTest(Syn(), 1360);
+    CHECK(g_kick_calls == 3 && g_kick_last_side == GP_ACTION_PASS_LEFT, "짧게 좌 → PASS_LEFT");
+    // 우 → PASS_RIGHT.
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, GP_DPAD_RIGHT), 1400);
+    p.InjectEventForTest(Syn(), 1400);
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0X, 0), 1460);
+    p.InjectEventForTest(Syn(), 1460);
+    CHECK(g_kick_calls == 4 && g_kick_last_side == GP_ACTION_PASS_RIGHT, "짧게 우 → PASS_RIGHT");
+    p.Stop();
+}
+
+// 길게 홀드(≥임계)하면 표정 모션이 타이머(MaybeRefresh)로 1회 발화하고, 이어지는
+// 릴리스는 자세 동작을 발화하지 않는다.
+static void test_pilot_dpad_long_press() {
+    printf("test_pilot_dpad_long_press (2026-07-25 — 길게 → 표정, 릴리스 short 억제)\n");
+    ResetCallbacks();
+    GamepadPilot p;
+    p.Start(OnEstop, OnRecover, OnKick, 0, false);
+    p.InjectAdoptForTest(2000);
+    p.InjectEventForTest(Ev(GP_EV_KEY, GP_BTN_A, 1), 2010);   // ARM
+    p.InjectEventForTest(Syn(), 2010);
+    // 위 press → 홀드.
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_UP), 2020);
+    p.InjectEventForTest(Syn(), 2020);
+    p.TickForTest(2020 + GP_DPAD_LONG_MS - 1);   // 임계 직전
+    CHECK(g_kick_calls == 0, "임계 직전 — 표정 미발화");
+    p.TickForTest(2020 + GP_DPAD_LONG_MS);        // 임계 도달
+    CHECK(g_kick_calls == 1 && g_kick_last_side == GP_ACTION_GREET, "길게 위 → 인사(GREET)");
+    p.TickForTest(2020 + GP_DPAD_LONG_MS + 300);  // 계속 홀드
+    CHECK(g_kick_calls == 1, "홀드 지속 → 표정 재발화 없음");
+    // 릴리스 — 롱 이미 발화 → short(STAND) 억제.
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 2020 + GP_DPAD_LONG_MS + 500);
+    p.InjectEventForTest(Syn(), 2020 + GP_DPAD_LONG_MS + 500);
+    CHECK(g_kick_calls == 1, "롱 발화 후 릴리스 → short 억제(자세 미발화)");
+    // 아래 길게 → 박수(CLAP).
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_DOWN), 4000);
+    p.InjectEventForTest(Syn(), 4000);
+    p.TickForTest(4000 + GP_DPAD_LONG_MS);
+    CHECK(g_kick_calls == 2 && g_kick_last_side == GP_ACTION_CLAP, "길게 아래 → 박수(CLAP)");
     p.Stop();
 }
 
 static void test_pilot_dpad_requires_arm() {
-    printf("test_pilot_dpad_requires_arm (미ARM D-패드 → 무시)\n");
+    printf("test_pilot_dpad_requires_arm (미ARM D-패드 → 무시, 롱/숏 모두)\n");
     ResetCallbacks();
     GamepadPilot p;
     p.Start(OnEstop, OnRecover, OnKick, 0, false);
     p.InjectAdoptForTest(1000);
+    // 미ARM 짧게(press+release) → 무시.
     p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_UP), 1010);
     p.InjectEventForTest(Syn(), 1010);
-    CHECK(g_kick_calls == 0, "미ARM D-패드 위 → 무시");
-    // E-STOP 동률 — D-패드 + B 같은 틱 → estop 승리(D-패드 억제).
-    p.InjectEventForTest(Ev(GP_EV_KEY, GP_BTN_A, 1), 1020);
-    p.InjectEventForTest(Syn(), 1020);
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 1025);
-    p.InjectEventForTest(Syn(), 1025);
-    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_UP), 1030);
-    p.InjectEventForTest(Ev(GP_EV_KEY, GP_BTN_B, 1), 1030);
-    p.InjectEventForTest(Syn(), 1030);
-    CHECK(g_kick_calls == 0, "D-패드+B 같은 틱 → estop 승리(D-패드 억제)");
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 1050);
+    p.InjectEventForTest(Syn(), 1050);
+    CHECK(g_kick_calls == 0, "미ARM 짧게 D-패드 → 무시");
+    // 미ARM 길게(홀드+틱) → 표정도 무시. (롱 판정은 arm 무관 set, 발화만 게이트.)
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_UP), 1100);
+    p.InjectEventForTest(Syn(), 1100);
+    p.TickForTest(1100 + GP_DPAD_LONG_MS + 10);
+    CHECK(g_kick_calls == 0, "미ARM 길게 D-패드 → 표정 무시");
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 2000);
+    p.InjectEventForTest(Syn(), 2000);
+    // ARM 후 estop 동률 — 짧게 press 중 B → 릴리스 short 억제(armed 해제).
+    p.InjectEventForTest(Ev(GP_EV_KEY, GP_BTN_A, 1), 2100);
+    p.InjectEventForTest(Syn(), 2100);
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, GP_DPAD_UP), 2110);
+    p.InjectEventForTest(Syn(), 2110);
+    p.InjectEventForTest(Ev(GP_EV_KEY, GP_BTN_B, 1), 2120);   // E-STOP
+    p.InjectEventForTest(Ev(GP_EV_ABS, GP_ABS_HAT0Y, 0), 2120);
+    p.InjectEventForTest(Syn(), 2120);
+    CHECK(g_kick_calls == 0, "press 중 E-STOP → 릴리스 short 억제(estop 승리)");
     p.Stop();
 }
 
@@ -1463,8 +1598,9 @@ int main() {
     test_mapping_head_rate();
     test_head_top_boost();
     test_head_tilt_asymmetric_clamp();
+    test_head_step_cap();
     test_cross_axis_gate();
-    test_expressive_buttons();
+    test_expressive_disabled();
     test_gait_schedule();
     test_line_builder_roundtrip();
     test_settle();
@@ -1508,7 +1644,9 @@ int main() {
     test_pilot_arm_idle_timeout();
     test_pilot_kick_setup_not_idle();
     test_pilot_ballfollow_toggle();
-    test_pilot_dpad_motions();
+    test_dpad_pure_helpers();
+    test_pilot_dpad_short_press();
+    test_pilot_dpad_long_press();
     test_pilot_dpad_requires_arm();
 
     printf("== %d checks, %d failures ==\n", g_checks, g_failures);

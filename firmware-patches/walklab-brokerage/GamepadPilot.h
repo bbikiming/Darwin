@@ -101,23 +101,43 @@ static const int GP_DPAD_DOWN  =  1;
 static const int GP_DPAD_LEFT  = -1;
 static const int GP_DPAD_RIGHT =  1;
 
-// ===== 표정 모션 — 후면 M1~M4 (2026-07-24) ===================================
-// D-패드와 동일 경로(kick_cb + 액션 코드): rising edge + ARM 게이트 + estop 동률 패,
-// 실행은 supervisor 의 모듈 스왑. 페이지 매핑은 BrokerageActions.h 단일 소유.
+// ===== 표정 모션 — D-패드 롱프레스 (2026-07-25) ==============================
+// **입력 방식 확정(2026-07-25)**: 후면 M1~M4 는 동글이 코드를 안 보내고(실기 프로브),
+// 스틱 클릭(317/318)은 조작 중 오발 위험(리뷰 critical)이라, 표정 모션은 **D-패드
+// 롱프레스**로 발동한다 — 추가 하드웨어·버튼 확인 불요. 같은 방향을:
+//   짧게(<LONG_MS) 누르면 = 기존 자세 동작(STAND/SIT/PASS)  — 종전 동작 보존
+//   길게(≥LONG_MS) 누르고 있으면 = 표정 모션                — 신규
 // 전부 **팔·머리 중심의 제자리 동작**이라 보행 동작(킥/패스)보다 낙상 위험이 낮다.
-//   GREET = page 4  "hi"   — 상체 숙여 인사(허리 −3°→−18°→복귀, ~3.6s)
-//   CLAP  = page 54 "int"  — 박수(54→55→56→58 체인, 양팔 앞·어깨롤 왕복, ~8.3s)
-//   OOPS  = page 27 "d3"   — 당황(오른손 머리 위, 고개 좌우 흔들기, ~3.2s)
-//   WAVE  = page 38 "d2"   — 손 흔들기(38→39 체인, 오른팔 들고 흔들며 좌→우, ~7.7s)
-// ⚠️ 제자리 점프는 미제공 — 상세 사유는 GpButtonToAction 주석/보고서 참조.
-static const int GP_ACTION_GREET = 6;   // 인사
-static const int GP_ACTION_CLAP  = 7;   // 박수
-static const int GP_ACTION_OOPS  = 8;   // 웁스(당황)
-static const int GP_ACTION_WAVE  = 9;   // 손 흔들기 (점프 대체 슬롯)
+//   GREET = page 4  "hi"   — 상체 숙여 인사(~3.6s)          [위  롱프레스]
+//   CLAP  = page 54 "int"  — 박수 체인 54→55→56→58(~8.3s)   [아래 롱프레스]
+//   OOPS  = page 27 "d3"   — 당황(손 머리로+고개 젓기,~3.2s) [좌  롱프레스]
+//   WAVE  = page 38 "d2"   — 손 흔들기 체인 38→39(~7.7s)     [우  롱프레스]
+// ⚠️ 제자리 점프는 미제공 — DARwIn-OP(MX-28,~2.9kg)는 이륙 토크/속도 미달, 공식
+//    motion_4096.bin 에도 점프 페이지 없음(전 256 페이지 실측). WAVE 로 대체.
+static const int GP_ACTION_GREET = 6;   // 인사   (위  롱프레스)
+static const int GP_ACTION_CLAP  = 7;   // 박수   (아래 롱프레스)
+static const int GP_ACTION_OOPS  = 8;   // 웁스   (좌  롱프레스)
+static const int GP_ACTION_WAVE  = 9;   // 손흔들기(우  롱프레스, 점프 대체)
 
-/// 버튼 코드 → 표정 액션 코드. 미배선 버튼 = −1.
-/// **실기 프로브(M1~M4 → 어느 evdev 코드) 확정 후 이 표만 고치면 된다** — 디코더/
-/// 엣지/게이트/페이지 매핑은 코드에 무관하게 동작한다.
+// D-패드 방향 인코딩(단일 방향; 대각/동시는 y 우선 — 극히 드묾).
+static const int GP_DIR_NONE  = 0;
+static const int GP_DIR_UP    = 1;
+static const int GP_DIR_DOWN  = 2;
+static const int GP_DIR_LEFT  = 3;
+static const int GP_DIR_RIGHT = 4;
+// 롱프레스 임계(ms). ≥ 이 시간 홀드 = 표정 모션, 미만 후 릴리스 = 자세 동작.
+// 700ms — 오조작 방지(우발적 탭보다 길게)이면서 대기 체감은 짧게(사용자 선택 반영).
+static const long long GP_DPAD_LONG_MS = 700;
+
+/// hat_x/hat_y → 단일 방향 코드(GP_DIR_*). 없음=0. y(상하) 우선.
+int GpDpadDir(int hat_x, int hat_y);
+/// 방향 → 짧게 눌렀을 때(자세) 액션 코드. 미지 방향 = −1.
+int GpDpadShortAction(int dir);
+/// 방향 → 길게 눌렀을 때(표정) 액션 코드. 미지 방향 = −1.
+int GpDpadLongAction(int dir);
+
+/// 버튼 코드 → 표정 액션 코드. **현재 전면 −1(스틱클릭 오발 차단)** — 표정 발동은
+/// D-패드 롱프레스가 담당. 향후 확인된 스페어 버튼에 배선하려면 이 표만 고치면 된다.
 int GpButtonToAction(unsigned short code);
 
 // ===== 매핑·성형 상수 (콕핏 RG G01 프리셋 1:1 + §5 통일안) ===================
@@ -182,22 +202,32 @@ static const double GP_MAP_DT_MAX_MS       = 200.0;  // 적분 dt 상한(이벤�
 // (v_dz = 데드존 재스케일 후 크기 — GpApplyDeadzone 출력.)
 static const double GP_HEAD_TOP_GAIN       = 1.5;
 static const double GP_HEAD_TOP_BOOST_POW  = 4.0;
+// **2026-07-25 (리뷰)** — 단일 매핑 콜의 헤드 각도 증분 상한(°). dt 캡(200ms)×톱엔드
+// 게인(1.5) 조합이 만들 수 있는 프레임당 도약(팬 45°)을 이 값으로 직접 제한한다. 정속
+// 재공급(50ms)에선 도달 불가(팬 최대 ~11°)라 평시 무영향 — 이벤트 공백 후 첫 콜만 캡.
+static const double GP_HEAD_MAX_STEP_DEG   = 30.0;
 
-// ===== 측보 크로스축 게이트 (2026-07-24) =====================================
+// ===== 측보 크로스축 게이트 (2026-07-24, 리뷰 반영 개정 2026-07-25) ============
 // 사람이 왼스틱을 정확히 수평으로만 밀 수 없어, 좌/우 이동 중 미세한 전/후 성분이
 // 항상 섞여 들어온다(로봇이 옆으로 가면서 앞으로 밀림). 측보가 지배적일 때 미세
-// 전후 성분을 죽인다. 계단식 on/off 는 경계에서 x 가 0↔13mm 로 튀므로(플리커),
-// 비율 구간에서 선형으로 페이드하는 연속 게이트를 쓴다:
-//   r = |fwd| / |side|   (둘 다 데드존·곡선 성형 후 값)
-//   r ≤ RATIO_LOW           → fwd = 0            (측보 순수화)
-//   RATIO_LOW < r < HIGH    → fwd × (r−LOW)/(HIGH−LOW)   (연속 페이드)
-//   r ≥ RATIO_HIGH          → fwd 그대로         (의도된 대각 보존)
-// MIN_SIDE 미만의 약한 측보에선 개입하지 않는다(전진 중 미세 좌우는 대상 아님 —
-// 요구는 "좌/우 이동 시"라 편측만 적용. 대칭 게이트가 필요하면 전진 측에도 같은
-// 함수를 축을 바꿔 적용하면 된다).
-static const double GP_CROSS_GATE_MIN_SIDE  = 0.20;
-static const double GP_CROSS_GATE_RATIO_LOW = 0.30;
-static const double GP_CROSS_GATE_RATIO_HI  = 0.60;
+// 전후 성분만 죽인다. **세 조건이 모두 성립할 때만** 억제하고, 세 경계 전부에서
+// 연속(플리커·불연속 없음)이도록 세 가중치의 곱으로 설계한다:
+//   ws (측보 지배)   : |side| 가 MIN_SIDE 이하면 0, +SIDE_FADE 에서 1 로 선형 상승.
+//                      → MIN_SIDE 경계에서 ws=0 이라 종전의 계단 불연속(0↔13mm) 제거.
+//   wr (비율 낮음)   : r=|fwd|/|side| 가 RATIO_LOW 이하면 0(=억제), RATIO_HI 이상 1(=보존).
+//   wa (절대 전진 큼): |fwd| 가 MAX_FWD 이상이면 1(=보존) — **명백한 대각/전진은 비율이
+//                      어중간해도 절대 안 지운다**(리뷰: ratio-only 는 의도된 대각을 삭제).
+//   keep = 1 − ws·(1−wr)·(1−wa)  ∈ [0,1];  fwd_out = fwd × keep.
+// 억제(keep<1)는 "측보 지배 && 비율 낮음 && 전진 절대량 작음"의 교집합에서만 일어난다.
+// 손떨림 누출은 절대 스틱 단위로 유계이므로 wa 의 절대 캡이 정본 판정, wr 은 보조.
+static const double GP_CROSS_GATE_MIN_SIDE    = 0.20;  // 이 미만 측보는 개입 대상 아님
+static const double GP_CROSS_GATE_SIDE_FADE   = 0.15;  // 0.20→0.35 사이 선형 상승(경계 연속)
+static const double GP_CROSS_GATE_RATIO_LOW   = 0.30;
+static const double GP_CROSS_GATE_RATIO_HI    = 0.60;
+// wa(절대 전진 보존) 램프 구간: 성형 후 |fwd|≤FWD_KEEP_LO 는 wa=0(=완전 억제 대상 —
+// 사용자가 말한 "미세하게 들어온" 전후), ≥MAX_FWD 는 wa=1(=명백한 전진/대각, 불개입).
+static const double GP_CROSS_GATE_FWD_KEEP_LO = 0.10;  // 성형 0.10(≈raw 0.27) 이하 = 미세 누출
+static const double GP_CROSS_GATE_MAX_FWD     = 0.30;  // 성형 0.30(≈raw 0.55) 이상 = 의도된 전진
 
 // 부호 (실측 — 보고서 §3 + 브링업 라운드4 GP_SIGN_SIDE 확정 2026-06-12).
 // 로봇 좌표: X_MOVE+=전진, Y_MOVE+=좌횡, A_MOVE+=좌회전, head pan+=좌, tilt+=상.
@@ -415,6 +445,13 @@ private:
     void MaybeRefresh(long long now_ms);
     // 현재 스냅샷 → 라인 빌드 + 슬롯 Offer. m_mtx 보유 상태에서만 호출.
     void OfferCurrentLocked(long long now_ms);
+    // D-패드 롱프레스(2026-07-25) — m_mtx 보유 상태에서만 호출.
+    // UpdateDpadLocked: press/방향전환/릴리스 추적. 짧은 릴리스면 자세 액션 반환(아니면 −1).
+    //   추적은 arm 무관(타이밍 정확), 발화는 arm·estop 게이트를 통과할 때만 반환.
+    int UpdateDpadLocked(int hat_x, int hat_y, int prev_hat_x, int prev_hat_y,
+                         long long now_ms);
+    // CheckDpadLongLocked: 홀드가 임계 도달 시 표정 액션 반환(1회). arm 게이트 통과 필요.
+    int CheckDpadLongLocked(long long now_ms);
 
 #ifdef __linux__
     void ReaderLoop();
@@ -460,6 +497,14 @@ private:
     // 2026-07-24 — M1~M4 표정 모션 rising edge(액션 코드, 없으면 −1). 킥과 동일하게
     // SYN_DROPPED 시 폐기(입력 무결성 손실 = 고토크 액션 발화 금지, 안전 편향).
     int  m_pending_expr_action;
+
+    // ===== D-패드 롱프레스 상태 (2026-07-25) =================================
+    // 짧게 = 자세(STAND/SIT/PASS), 길게(≥GP_DPAD_LONG_MS) = 표정. 홀드 중엔 이벤트가
+    // 안 오므로 롱 판정은 MaybeRefresh(50ms)가 타이머로 수행한다. 방향 전환/릴리스는
+    // SYN 커밋에서 처리. 발화 게이트(ARM·estop)는 발화 시점에 적용.
+    int       m_dpad_dir;          // 현재 홀드 방향(GP_DIR_*). 0=없음.
+    long long m_dpad_press_ms;     // 현재 방향 press 시각(롱 판정 기준).
+    bool      m_dpad_long_fired;   // 이 press 에서 롱(표정)이 이미 발화됨 → 릴리스 short 억제.
 
     void (*m_estop_cb)(void*);
     void (*m_recover_cb)(void*);
