@@ -38,6 +38,18 @@ protocol RigSkeleton: AnyObject {
 
     /// 선택 관절 highlight(기존 동작 보존). 내부적으로 emission 우선순위 합성.
     func highlight(_ joint: JointID?)
+
+    /// URDF 루트 링크 frame 과 일치하는 노드. 모델 좌표(ROS, m)로 계산한 값을 scene
+    /// 으로 옮길 때 쓴다. 모델 frame 을 갖지 않는 rig(프리미티브 폴백)은 nil.
+    var modelFrameNode: SCNNode? { get }
+
+    /// 자기충돌에 관여한 링크(URDF 링크 이름) 표시. 링크 단위 mesh 가 없는 rig 은 무시.
+    func setCollidingLinks(_ names: Set<String>)
+}
+
+extension RigSkeleton {
+    var modelFrameNode: SCNNode? { nil }
+    func setCollidingLinks(_ names: Set<String>) {}
 }
 
 /// 발 좌/우 식별자 — 지지 다각형·FSR 접지 오버레이가 사용.
@@ -46,12 +58,14 @@ enum FootSide: CaseIterable {
 }
 
 /// 링크 mesh emission 상태. highlight 와 한계 근접 경고가 동일 emission 채널을
-/// 공유하므로 우선순위로 충돌을 해소한다: **warn95 > warn85 > highlight > none**.
+/// 공유하므로 우선순위로 충돌을 해소한다: **collision > warn95 > warn85 > highlight > none**.
 enum EmissionState: Equatable {
     case none
     case highlight
     case warn85
     case warn95
+    /// 다른 링크와 겹침(자기충돌) — 가장 높은 우선순위.
+    case collision
 
     /// 상태별 emission 색(없으면 nil → 원래 색 복원).
     var emissionColor: NSColor? {
@@ -60,6 +74,7 @@ enum EmissionState: Equatable {
         case .highlight: return NSColor.systemOrange.withAlphaComponent(0.55)
         case .warn85:    return NSColor.systemYellow.withAlphaComponent(0.50)
         case .warn95:    return NSColor.systemRed.withAlphaComponent(0.65)
+        case .collision: return NSColor.systemPink.withAlphaComponent(0.85)
         }
     }
 }

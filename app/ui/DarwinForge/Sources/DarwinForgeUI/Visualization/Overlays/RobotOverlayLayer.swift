@@ -32,7 +32,8 @@ final class RobotOverlayLayer {
                 pose: RobotPose,
                 highlight: JointID?,
                 data: SceneOverlayData?,
-                rig: RigSkeleton) {
+                rig: RigSkeleton,
+                model: BundledRobotModel.Loaded? = BundledRobotModel.op2) {
         com.setEnabled(overlays.contains(.com))
         axis.setEnabled(overlays.contains(.jointAxis))
         foot.setEnabled(overlays.contains(.footContact))
@@ -40,13 +41,40 @@ final class RobotOverlayLayer {
         trajectory.setEnabled(overlays.contains(.trajectory))
 
         let (lf, rf) = footCenters(rig: rig)
-        com.update(rig: rig, data: data, leftFoot: lf, rightFoot: rf)
+        com.update(rig: rig, pose: pose, data: data, leftFoot: lf, rightFoot: rf, model: model)
         axis.update(rig: rig, highlight: highlight, pose: pose)
         foot.update(rig: rig, data: data)
         trajectory.update(rig: rig)
         // horizon 은 표시 토글만(pose 무관).
 
         applyLimitWarning(enabled: overlays.contains(.limitWarning), pose: pose, rig: rig)
+        applySelfCollision(enabled: overlays.contains(.selfCollision), pose: pose, rig: rig,
+                           model: model)
+    }
+
+    // MARK: - 자기충돌 표시 (링크 형상 기반)
+
+    /// 마지막으로 계산한 충돌 쌍 — 화면 밖(HUD·테스트)에서 읽을 수 있게 보관.
+    private(set) var lastCollisions: [SelfCollisionChecker.Collision] = []
+    private var selfCollisionWasOn = false
+
+    /// 현재 자세에서 서로 겹치는 링크를 collision emission 으로 칠한다. 순기구학 +
+    /// 상자 쌍 검사(약 200 쌍)라 pose 변경마다 돌려도 가볍다. 자체 타이머 없음.
+    private func applySelfCollision(enabled: Bool, pose: RobotPose, rig: RigSkeleton,
+                                    model: BundledRobotModel.Loaded?) {
+        guard enabled, let model else {
+            if selfCollisionWasOn {
+                rig.setCollidingLinks([])
+                lastCollisions = []
+                selfCollisionWasOn = false
+            }
+            return
+        }
+        selfCollisionWasOn = true
+        lastCollisions = model.collision.collisions(angles: pose.urdfJointAngles)
+        var links: Set<String> = []
+        for c in lastCollisions { links.insert(c.linkA); links.insert(c.linkB) }
+        rig.setCollidingLinks(links)
     }
 
     // MARK: - §3-F 한계 근접 경고 (emission 단일 진입점)

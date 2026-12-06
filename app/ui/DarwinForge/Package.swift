@@ -52,6 +52,9 @@ let package = Package(
             ],
             resources: [
                 .copy("Resources/Meshes"),
+                // 로봇 기구 모델(URDF xacro) — vendor/robotis-op2-common/urdf 의 사본.
+                // RobotModelBundleTests 가 vendor 원본과 바이트 단위로 같은지 검사한다.
+                .copy("Resources/URDF"),
                 // 2026-05-16: Localization 스캐폴드 — ko / Base.
                 // 향후 영어/일본어 등 추가 가능.
                 .process("Resources/ko.lproj"),

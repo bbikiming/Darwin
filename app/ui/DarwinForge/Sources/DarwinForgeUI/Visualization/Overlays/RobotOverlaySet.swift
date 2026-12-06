@@ -21,6 +21,12 @@ public struct RobotOverlaySet: OptionSet, Sendable, Equatable {
     public static let trajectory     = RobotOverlaySet(rawValue: 1 << 4)
     /// 관절 한계 근접 경고(링크 emission tint).
     public static let limitWarning   = RobotOverlaySet(rawValue: 1 << 5)
+    /// 자기충돌 — 서로 겹치는 링크를 emission tint 로 표시(URDF 형상 기반).
+    public static let selfCollision  = RobotOverlaySet(rawValue: 1 << 6)
+    /// IK 핸들 — 손·발을 끌어 자세를 잡는다(자세 편집이 가능한 화면에서만 동작).
+    public static let ikHandles      = RobotOverlaySet(rawValue: 1 << 7)
+    /// 발 고정 — 두 발을 제자리에 두고 골반 핸들로 몸통을 움직인다(IK 핸들과 함께).
+    public static let footLock       = RobotOverlaySet(rawValue: 1 << 8)
 
     /// 화면별 기본값 — **전부 OFF** (사용자 결정 2026-06-12: 오버레이는 해제가 기본,
     /// 필요할 때 ViewportControls 팝오버에서 켠다). 설계 §5 의 화면별 on/off 매트릭스는
@@ -38,6 +44,9 @@ public struct RobotOverlaySet: OptionSet, Sendable, Equatable {
         (.horizon,      "IMU 수평선"),
         (.trajectory,   "EE 궤적"),
         (.limitWarning, "한계 근접 경고"),
+        (.selfCollision, "자기충돌 표시"),
+        (.ikHandles,    "IK 핸들 (손·발 끌기)"),
+        (.footLock,     "발 고정 (골반 끌기)"),
     ]
 }
 

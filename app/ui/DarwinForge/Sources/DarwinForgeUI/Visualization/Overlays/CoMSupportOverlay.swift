@@ -22,7 +22,9 @@ final class CoMSupportOverlay {
     private let edges: [SCNNode]
     private var enabled = false
 
-    /// 링크 질량(kg, ROBOTIS OP2 URDF inertial 근사 — 설계 §1).
+    /// **폴백 전용** 링크 질량(kg) — URDF 모델을 못 읽었거나 rig 이 모델 frame 을
+    /// 갖지 않을 때(프리미티브 rig)만 쓴다. 정상 경로는 `RobotModel.centerOfMass`
+    /// (21 개 링크 전체 질량 + mesh 부피 중심).
     /// 키: 해당 링크의 distal joint. torso/foot 는 별도 처리.
     private static let torsoMass = 0.975
     private static let footMass = 0.206
@@ -67,10 +69,31 @@ final class CoMSupportOverlay {
     }
 
     /// pose 변경 경로에서 호출(applyPose 동급). 자체 타이머 없음.
-    func update(rig: RigSkeleton, data: SceneOverlayData?,
-                leftFoot: (x: Double, y: Double), rightFoot: (x: Double, y: Double)) {
+    func update(rig: RigSkeleton, pose: RobotPose, data: SceneOverlayData?,
+                leftFoot: (x: Double, y: Double), rightFoot: (x: Double, y: Double),
+                model: BundledRobotModel.Loaded? = BundledRobotModel.op2) {
         guard enabled else { return }
+        guard let com = Self.centerOfMass(rig: rig, pose: pose, model: model) else {
+            return hideAll()
+        }
+        place(com: com, data: data, leftFoot: leftFoot, rightFoot: rightFoot)
+    }
 
+    /// 무게중심(scene world).
+    ///
+    /// 모델이 있으면 순기구학으로 전 링크(21 개)의 질량 × 부피 중심을 합산하고, rig 의
+    /// 모델 frame 노드로 scene 좌표에 옮긴다. 없으면 관절 위치 11 점 근사로 폴백.
+    static func centerOfMass(rig: RigSkeleton, pose: RobotPose,
+                             model: BundledRobotModel.Loaded?) -> SCNVector3? {
+        if let model, let frame = rig.modelFrameNode,
+           let c = model.model.centerOfMass(angles: pose.urdfJointAngles, shapes: model.shapes) {
+            return frame.convertPosition(SCNVector3(c.x, c.y, c.z), to: nil)
+        }
+        return approximateCenterOfMass(rig: rig)
+    }
+
+    /// 폴백 — 관절 anchor 위치의 질량 가중 평균(종전 방식).
+    static func approximateCenterOfMass(rig: RigSkeleton) -> SCNVector3? {
         // ── CoM(scene world) — 질량 가중 평균.
         var sum = SCNVector3(0, 0, 0)
         var total: CGFloat = 0
@@ -84,9 +107,12 @@ final class CoMSupportOverlay {
         for (j, m) in Self.linkMass { add(rig.linkWorldPosition(j), m) }
         add(rig.footNode(.left)?.worldPosition, Self.footMass)
         add(rig.footNode(.right)?.worldPosition, Self.footMass)
-        guard total > 0 else { return hideAll() }
-        let com = SCNVector3(sum.x / total, sum.y / total, sum.z / total)
+        guard total > 0 else { return nil }
+        return SCNVector3(sum.x / total, sum.y / total, sum.z / total)
+    }
 
+    private func place(com: SCNVector3, data: SceneOverlayData?,
+                       leftFoot: (x: Double, y: Double), rightFoot: (x: Double, y: Double)) {
         // ── verdict 색.
         let color = Self.verdictColor(data?.zmpVerdict)
 

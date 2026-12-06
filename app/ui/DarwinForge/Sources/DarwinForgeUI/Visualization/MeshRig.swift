@@ -42,7 +42,55 @@ final class MeshRig: RigSkeleton {
     /// 방향이 음수면 양수 명령에 음 방향 회전.
     private var jointAxes: [JointID: SCNVector3] = [:]
 
-    init() throws {
+    // MARK: 모델 기반 구성 (URDF)
+    /// 리그를 어디서 만들었는가.
+    enum BuildSource: Equatable {
+        /// 번들된 URDF(`BundledRobotModel`)에서 — 20 관절 전부 구동.
+        case urdf
+        /// URDF 로드 실패 시의 내장 값(종전 하드코딩). 발목은 고정.
+        case builtIn
+    }
+    private(set) var buildSource: BuildSource = .builtIn
+    /// URDF 루트 링크 frame 과 일치하는 노드 — 모델 좌표(무게중심 등)를 scene 으로
+    /// 옮길 때 기준. 내장 경로에서도 body 노드가 같은 frame 이다.
+    private(set) var modelFrame: SCNNode?
+    /// 링크 이름 → mesh 노드 (자기충돌 표시용). URDF 경로에서만 채워진다.
+    private var linkMeshes: [String: SCNNode] = [:]
+    /// 링크 이름 → 그 링크를 움직이는 관절(emission 합성용).
+    private var linkJoint: [String: JointID] = [:]
+    private var jointLink: [JointID: String] = [:]
+    /// 현재 자기충돌에 관여한 링크(collision 채널).
+    private var collidingLinks: Set<String> = []
+
+    // MARK: 바닥 접지 · 발 고정
+    /// 내장 값의 기본 루트 높이 — 접지를 끄면 이 값으로 돌아간다.
+    static let defaultRootHeight: CGFloat = 0.265
+    /// 발바닥 상자(발 링크 frame). 있어야 접지 계산이 가능하다.
+    private var soleBoxes: [FootSide: OrientedBox] = [:]
+    /// 자세가 바뀔 때마다 가장 낮은 발바닥이 바닥(y=0)에 닿도록 루트 높이를 맞춘다.
+    /// 종전엔 고정 높이(0.265 m)라 쪼그리면 발이 뜨고 다리를 펴면 바닥을 파고들었다.
+    var groundsFeet = true {
+        didSet {
+            guard groundsFeet != oldValue else { return }
+            if groundsFeet { settleRoot() } else { root.position.y = Self.defaultRootHeight }
+        }
+    }
+    /// 발 고정 중이면 두 발목 중점이 머물러야 할 위치(루트 부모 좌표의 x·z).
+    private var plantedAnchor: (x: CGFloat, z: CGFloat)?
+    var feetArePlanted: Bool { plantedAnchor != nil }
+
+    /// mesh 파일 위치 지정(없으면 앱 번들의 `Meshes/`). 테스트가 vendor 원본을 쓸 때 사용.
+    private let meshURL: ((String) -> URL?)?
+
+    convenience init() throws {
+        try self.init(model: BundledRobotModel.op2)
+    }
+
+    /// - Parameters:
+    ///   - model: nil 이면 내장 값으로 구성(폴백·동등성 테스트용).
+    ///   - meshURL: mesh 이름 → STL 파일. nil 이면 앱 번들에서 찾는다.
+    init(model: BundledRobotModel.Loaded?, meshURL: ((String) -> URL?)? = nil) throws {
+        self.meshURL = meshURL
         root = SCNNode()
         // ROS REP 103 (Z up, X forward, Y left) → SceneKit (Y up, X right, Z toward camera).
         // 변환: ROS X+(정면) → SceneKit Z-,  ROS Y+(좌) → SceneKit X-,  ROS Z+(위) → SceneKit Y+.
@@ -58,8 +106,20 @@ final class MeshRig: RigSkeleton {
         // 발 IK 위치가 더 멀어짐. 이전 0.345 m 은 발이 floor 아래로 침수 →
         // robot 이 공중에 떠있어 보임 (의자에 앉기 등 깊은 squat 자세). 새 hip
         // 높이 0.265 m — walkReady deep squat 시 발 floor 정확 접지.
-        root.position = SCNVector3(0, 0.265, 0)
-        try buildBody()
+        root.position = SCNVector3(0, Self.defaultRootHeight, 0)
+        if let model {
+            buildBody(from: model.model)
+            buildSource = .urdf
+            if let l = model.shapes["l_ank_roll_link"]?.box { soleBoxes[.left] = l }
+            if let r = model.shapes["r_ank_roll_link"]?.box { soleBoxes[.right] = r }
+            settleRoot()
+            DFLog.visualization.info(
+                "MeshRig: built from URDF model (\(model.model.joints.count, privacy: .public) joints, \(model.shapes.count, privacy: .public) link shapes)")
+        } else {
+            try buildBody()
+            buildSource = .builtIn
+            DFLog.visualization.warning("MeshRig: URDF model unavailable — built from built-in values")
+        }
     }
 
     // MARK: - Pose application
@@ -70,6 +130,62 @@ final class MeshRig: RigSkeleton {
             let rad = Float(pose.radians(j))
             node.rotation = SCNVector4(axis.x, axis.y, axis.z, CGFloat(rad))
         }
+        settleRoot()
+    }
+
+    /// **발 고정** — 켜면 지금 두 발이 있는 자리를 기억하고, 이후 자세가 바뀌어도
+    /// 발이 아니라 **몸통이** 움직이도록 루트를 옮긴다. 끄면 몸통을 중앙으로 되돌린다.
+    func setFeetPlanted(_ planted: Bool) {
+        guard planted != feetArePlanted else { return }
+        if planted, let mid = footMidpoint() {
+            plantedAnchor = (mid.x, mid.z)
+        } else {
+            plantedAnchor = nil
+            root.position.x = 0
+            root.position.z = 0
+        }
+        settleRoot()
+    }
+
+    /// 루트 위치 보정 — 수평은 발 고정 anchor, 수직은 바닥 접지.
+    /// URDF 모델로 만든 리그에서만 동작(내장 폴백은 종전 고정 높이).
+    private func settleRoot() {
+        guard buildSource == .urdf else { return }
+        if let anchor = plantedAnchor, let mid = footMidpoint() {
+            root.position.x += anchor.x - mid.x
+            root.position.z += anchor.z - mid.z
+        }
+        if groundsFeet, let lowest = lowestSoleHeight() {
+            root.position.y -= lowest
+        }
+    }
+
+    /// 두 발목 중점 (루트 부모 좌표).
+    private func footMidpoint() -> SCNVector3? {
+        guard let l = footNodes[.left], let r = footNodes[.right] else { return nil }
+        let a = l.convertPosition(SCNVector3(0, 0, 0), to: root.parent)
+        let b = r.convertPosition(SCNVector3(0, 0, 0), to: root.parent)
+        return SCNVector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
+    }
+
+    /// 두 발바닥 상자의 꼭짓점 중 가장 낮은 높이 (루트 부모 좌표의 y).
+    private func lowestSoleHeight() -> CGFloat? {
+        var lowest: CGFloat?
+        for (side, box) in soleBoxes {
+            guard let node = footNodes[side] else { continue }
+            let ax = [box.axes.columns.0, box.axes.columns.1, box.axes.columns.2]
+            for sx in [-1.0, 1.0] {
+                for sy in [-1.0, 1.0] {
+                    for sz in [-1.0, 1.0] {
+                        let c = box.center + ax[0] * (sx * box.halfExtents.x)
+                            + ax[1] * (sy * box.halfExtents.y) + ax[2] * (sz * box.halfExtents.z)
+                        let y = node.convertPosition(SCNVector3(c.x, c.y, c.z), to: root.parent).y
+                        lowest = min(lowest ?? y, y)
+                    }
+                }
+            }
+        }
+        return lowest
     }
 
     /// **W3**: 선택 관절 highlight. emission 채널을 직접 쓰지 않고 우선순위 합성을
@@ -107,8 +223,19 @@ final class MeshRig: RigSkeleton {
         refreshEmission(joint)
     }
 
-    /// 관절의 최종 emission 상태 = warn(95>85) > highlight > none.
+    var modelFrameNode: SCNNode? { modelFrame }
+
+    /// 자기충돌에 관여한 링크 갱신(collision 채널). 바뀐 링크만 다시 칠한다.
+    func setCollidingLinks(_ names: Set<String>) {
+        guard names != collidingLinks else { return }
+        let changed = names.symmetricDifference(collidingLinks)
+        collidingLinks = names
+        for name in changed { refreshEmission(link: name) }
+    }
+
+    /// 관절의 최종 emission 상태 = collision > warn(95>85) > highlight > none.
     private func resolvedEmission(_ joint: JointID) -> EmissionState {
+        if let link = jointLink[joint], collidingLinks.contains(link) { return .collision }
         if let w = warnStates[joint] { return w }
         if joint == highlightedJoint { return .highlight }
         return .none
@@ -122,15 +249,80 @@ final class MeshRig: RigSkeleton {
             resolvedEmission(joint).emissionColor ?? originalEmissions[key] ?? NSColor.black
     }
 
+    /// 링크 이름 기준 갱신 — 관절이 없는 링크(몸통)도 collision 채널을 탄다.
+    private func refreshEmission(link name: String) {
+        if let joint = linkJoint[name] { return refreshEmission(joint) }
+        guard let mesh = linkMeshes[name] else { return }
+        let state: EmissionState = collidingLinks.contains(name) ? .collision : .none
+        mesh.geometry?.firstMaterial?.emission.contents =
+            state.emissionColor ?? originalEmissions[ObjectIdentifier(mesh)] ?? NSColor.black
+    }
+
     // MARK: - Build
 
-    /// URDF 좌표계 그대로 본 트리 구성.
+    /// **URDF 기반 구성** — 링크·관절·mesh 배치를 전부 모델에서 읽는다.
+    ///
+    /// 링크마다 노드 하나: `부모 링크 노드 → (origin·rpy frame) → 관절 anchor`. anchor 가
+    /// 곧 자식 링크의 frame 이며 관절 회전은 anchor 에 걸린다. 종전 하드코딩과 달리
+    /// 발목(ank_pitch/ank_roll)도 관절로 등록돼 자세에 따라 움직인다.
+    private func buildBody(from model: RobotModel) {
+        var linkNodes: [String: SCNNode] = [:]
+        let rootLinkNode = SCNNode()
+        rootLinkNode.name = model.rootLink
+        root.addChildNode(rootLinkNode)
+        linkNodes[model.rootLink] = rootLinkNode
+        modelFrame = rootLinkNode
+        attachVisual(of: model.links[model.rootLink], to: rootLinkNode, joint: nil)
+
+        for joint in model.orderedJoints {
+            guard let parentNode = linkNodes[joint.parent] else { continue }
+            let anchor = makeJointAnchor(
+                parent: parentNode,
+                origin: SCNVector3(joint.origin.xyz.x, joint.origin.xyz.y, joint.origin.xyz.z),
+                initialRPY: SCNVector3(joint.origin.rpy.x, joint.origin.rpy.y, joint.origin.rpy.z))
+            anchor.name = joint.child
+            linkNodes[joint.child] = anchor
+
+            var jointID: JointID?
+            if joint.kind == .revolute || joint.kind == .continuous,
+               let id = JointID(urdfJointName: joint.name) {
+                jointID = id
+                joints[id] = anchor
+                jointAxes[id] = SCNVector3(joint.axis.x, joint.axis.y, joint.axis.z)
+                linkJoint[joint.child] = id
+                jointLink[id] = joint.child
+            }
+            attachVisual(of: model.links[joint.child], to: anchor, joint: jointID)
+        }
+
+        // 발 anchor — 지지 다각형·FSR 접지 오버레이의 worldTransform 원천.
+        if let l = linkNodes["l_ank_roll_link"] { footNodes[.left] = l }
+        if let r = linkNodes["r_ank_roll_link"] { footNodes[.right] = r }
+    }
+
+    /// 링크의 `<visual>` mesh 를 링크 노드에 부착 (없으면 무시).
+    private func attachVisual(of link: RobotModel.Link?, to node: SCNNode, joint: JointID?) {
+        guard let link, let visual = link.visual else { return }
+        let o = visual.origin
+        if let mesh = attachVisualMesh(
+            named: visual.meshName, to: node,
+            meshOrigin: SCNVector3(o.xyz.x, o.xyz.y, o.xyz.z),
+            meshRPY: SCNVector3(o.rpy.x, o.rpy.y, o.rpy.z),
+            scale: Float(visual.scale.x),
+            linkID: joint) {
+            linkMeshes[link.name] = mesh
+        }
+    }
+
+    /// **내장 값 구성(폴백)** — URDF 를 읽지 못했을 때만 쓴다. 값은 같은 URDF 에서
+    /// 손으로 옮겨 적은 것이며 `MeshRigModelEquivalenceTests` 가 두 경로의 일치를 지킨다.
     /// 각 joint의 origin은 부모 link의 frame에서의 좌표 + 초기 회전(rpy).
     /// 시각 mesh는 visuals.xacro에 따라 `rpy(0,0,-π/2)` + `scale 0.001` 적용.
     private func buildBody() throws {
         // body link — 모든 부위의 부모.
         let body = SCNNode()
         root.addChildNode(body)
+        modelFrame = body
         attachVisualMesh(named: "geo_op_body", to: body)
 
         // ── 머리: head_pan → head_tilt
@@ -300,14 +492,23 @@ final class MeshRig: RigSkeleton {
     /// - meshOriginZ: visuals.xacro의 (0,0,Z) origin offset (knee/neck 특수 케이스)
     /// - meshRPY: visuals.xacro의 추가 rpy (head_tilt 특수 케이스)
     /// - applyDefaultZRotation: visuals.xacro 모든 mesh의 기본 rpy(0,0,-π/2)을 적용.
+    @discardableResult
     private func attachVisualMesh(named name: String,
                                    to parent: SCNNode,
                                    meshOriginZ: Float = 0,
+                                   meshOrigin: SCNVector3? = nil,
                                    meshRPY: SCNVector3? = nil,
+                                   scale: Float = 0.001,
                                    linkID: JointID? = nil,
-                                   applyDefaultZRotation: Bool = true) {
+                                   applyDefaultZRotation: Bool = true) -> SCNNode? {
         do {
-            let geom = try STLLoader.loadGeometry(named: name, scale: 0.001)
+            let geom: SCNGeometry
+            if let meshURL {
+                guard let url = meshURL(name) else { throw STLLoader.Error.fileNotFound(name) }
+                geom = try STLLoader.loadGeometry(url: url, scale: scale)
+            } else {
+                geom = try STLLoader.loadGeometry(named: name, scale: scale)
+            }
             // **W1**: PBR 머티리얼 주입(부위 카테고리별 metalness/roughness).
             geom.firstMaterial = RigMaterials.material(forLinkNamed: name)
             let meshNode = SCNNode(geometry: geom)
@@ -318,7 +519,7 @@ final class MeshRig: RigSkeleton {
             } else if applyDefaultZRotation {
                 meshNode.eulerAngles = SCNVector3(0, 0, -Float.pi / 2)
             }
-            meshNode.position = SCNVector3(0, 0, meshOriginZ)
+            meshNode.position = meshOrigin ?? SCNVector3(0, 0, meshOriginZ)
             parent.addChildNode(meshNode)
             allMeshNodes.append(meshNode)
             if let id = linkID {
@@ -326,6 +527,7 @@ final class MeshRig: RigSkeleton {
             }
             let key = ObjectIdentifier(meshNode)
             originalEmissions[key] = NSColor.black
+            return meshNode
         } catch {
             // mesh 로드 실패 시 그냥 plain color cube placeholder.
             // v1.11.23: print → OSLog (subsystem "com.darwinforge" / category "visualization").
@@ -337,6 +539,7 @@ final class MeshRig: RigSkeleton {
                 stlLoadFailureNames.append(name)
             }
             DFLog.visualization.warning("STL load failed for \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 
