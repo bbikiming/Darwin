@@ -53,6 +53,13 @@ pub enum CollisionError {
     },
 }
 
+/// 서보로 실제 송출되는 위치 비트 (player 와 동일).
+const POSITION_MASK: u16 = 0x0FFF;
+/// 슬롯 무효 플래그 — 플레이어가 송출하지 않는다.
+const INVALID_BIT: u16 = 0x4000;
+/// 토크 OFF 플래그 — 플레이어가 송출하지 않는다.
+const TORQUE_OFF_BIT: u16 = 0x2000;
+
 /// 한 step (raw 30 슬롯) 검사.
 ///
 /// step.positions 는 31 slot 배열이지만 ID 0 은 미사용 — index = JointId as u8.
@@ -62,11 +69,15 @@ pub fn check_step(step: &MotionStep) -> Result<(), Vec<CollisionError>> {
         let i = j as usize;
         if i < step.positions.len() {
             let raw = step.positions[i];
-            // 32767 = 스킵 마커 (현재 위치 유지).
-            if raw == 32767 {
+            // 플레이어(`motion::player::step_to_targets`)와 같은 해석을 써야 한다:
+            // INVALID(0x4000)/TORQUE_OFF(0x2000) 슬롯은 송출되지 않고(32767 스킵
+            // 마커 포함), 그 외에는 하위 12비트만 서보로 나간다. 마스크 없이 raw
+            // 를 그대로 각도로 바꾸면 상위 비트가 선 값이 검사를 통과한 뒤 전혀
+            // 다른 각도로 송출된다.
+            if raw & (INVALID_BIT | TORQUE_OFF_BIT) != 0 {
                 None
             } else {
-                Some(position_to_radians(raw).to_degrees())
+                Some(position_to_radians(raw & POSITION_MASK).to_degrees())
             }
         } else {
             None
@@ -231,5 +242,30 @@ mod tests {
         let mut step = MotionStep::default();
         step.positions[JointId::RKnee as usize] = 32767; // skip
         assert!(check_step(&step).is_ok());
+    }
+
+    #[test]
+    fn high_bits_do_not_hide_knee_hyperextension() {
+        // 플레이어는 하위 12비트(1000 ≈ -92°)만 송출한다. 상위 비트가 서 있어도
+        // 검사는 송출될 값 기준으로 역꺾임을 잡아야 한다.
+        for raw in [0x8000 | 1000u16, 0x1000 | 1000u16] {
+            let mut step = MotionStep::default();
+            step.positions[JointId::RKnee as usize] = raw;
+            let err = check_step(&step).unwrap_err();
+            assert!(
+                matches!(err[0], CollisionError::KneeHyperextension { .. }),
+                "raw={raw:#06x}"
+            );
+        }
+    }
+
+    #[test]
+    fn flagged_slots_are_not_evaluated() {
+        // INVALID / TORQUE_OFF 슬롯은 플레이어가 송출하지 않으므로 검사 대상 아님.
+        for flag in [INVALID_BIT, TORQUE_OFF_BIT] {
+            let mut step = MotionStep::default();
+            step.positions[JointId::RKnee as usize] = flag | 1000;
+            assert!(check_step(&step).is_ok(), "flag={flag:#06x}");
+        }
     }
 }

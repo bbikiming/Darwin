@@ -192,15 +192,20 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "commit",
-            "Motion JSON 의 첫 페이지를 motion_4096.bin 의 슬롯에 기록 + 자동 백업. validator FAIL 이면 거부.",
+            "Motion JSON 의 첫 페이지를 motion_4096.bin 의 슬롯에 기록. 항상 백업을 남긴다. validator FAIL 이거나 공식 카탈로그(예약) 슬롯이면 거부.",
             json!({
                 "type": "object",
                 "required": ["motion_json", "slot"],
                 "properties": {
                     "motion_json": { "type": "string" },
-                    "slot": { "type": "integer", "minimum": 1, "maximum": 255 },
-                    "no_backup": { "type": "boolean", "default": false },
-                    "force": { "type": "boolean", "default": false },
+                    "slot": {
+                        "type": "integer", "minimum": 1, "maximum": 255,
+                        "description": "공식 카탈로그 슬롯(1,2,3,4,9,10,11,12,13,15,17,23,24,27,38,54)은 예약 — 기록 불가."
+                    },
+                    "force": {
+                        "type": "boolean", "default": false,
+                        "description": "이미 채워진 *사용자* 슬롯 덮어쓰기. 예약 슬롯에는 효과 없음."
+                    },
                     "single_foot_ok": { "type": "boolean", "default": false }
                 }
             }),
@@ -250,26 +255,43 @@ pub fn call_tool(name: &str, args: &Value, engine: &Engine) -> Result<String, To
 // arg parsing helpers
 // ---------------------------------------------------------------------------
 
+/// JSON 값 → 범위 검사된 정수. `as u8` 절단을 쓰면 `slot: 266` 이 슬롯 10 으로
+/// 둔갑하므로(자동 기립 모션 덮어쓰기) 범위를 벗어나면 반드시 거부한다.
+fn int_in_range<T: TryFrom<u64>>(v: &Value, key: &str) -> Result<T, ToolError> {
+    let n = v
+        .as_u64()
+        .ok_or_else(|| ToolError::BadArg(format!("'{key}' must be a non-negative integer")))?;
+    T::try_from(n).map_err(|_| ToolError::BadArg(format!("'{key}' out of range: {n}")))
+}
+
 fn get_u16(args: &Value, key: &str) -> Result<u16, ToolError> {
-    args.get(key)
-        .and_then(|v| v.as_u64())
-        .map(|v| v as u16)
-        .ok_or_else(|| ToolError::BadArg(format!("missing '{key}' (integer)")))
+    let v = args
+        .get(key)
+        .ok_or_else(|| ToolError::BadArg(format!("missing '{key}' (integer)")))?;
+    int_in_range(v, key)
 }
 
 fn get_u8(args: &Value, key: &str) -> Result<u8, ToolError> {
-    args.get(key)
-        .and_then(|v| v.as_u64())
-        .map(|v| v as u8)
-        .ok_or_else(|| ToolError::BadArg(format!("missing '{key}' (integer)")))
+    let v = args
+        .get(key)
+        .ok_or_else(|| ToolError::BadArg(format!("missing '{key}' (integer)")))?;
+    int_in_range(v, key)
 }
 
-fn get_opt_u8(args: &Value, key: &str) -> Option<u8> {
-    args.get(key).and_then(|v| v.as_u64()).map(|v| v as u8)
+/// 키가 없거나 null 이면 `None`, 있으면 범위 검사.
+fn get_opt_u8(args: &Value, key: &str) -> Result<Option<u8>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => int_in_range(v, key).map(Some),
+    }
 }
 
-fn get_opt_u16(args: &Value, key: &str) -> Option<u16> {
-    args.get(key).and_then(|v| v.as_u64()).map(|v| v as u16)
+/// 키가 없거나 null 이면 `None`, 있으면 범위 검사.
+fn get_opt_u16(args: &Value, key: &str) -> Result<Option<u16>, ToolError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => int_in_range(v, key).map(Some),
+    }
 }
 
 fn get_opt_f32(args: &Value, key: &str) -> Option<f32> {
@@ -408,13 +430,13 @@ fn tool_synth_sequence(args: &Value, engine: &Engine) -> Result<String, ToolErro
         .and_then(|v| v.as_array())
         .ok_or_else(|| ToolError::BadArg("missing 'page_ids' (array)".into()))?
         .iter()
-        .map(|v| v.as_u64().unwrap_or(0) as u8)
-        .collect();
+        .map(|v| int_in_range::<u8>(v, "page_ids[]"))
+        .collect::<Result<_, _>>()?;
     if ids.is_empty() {
         return Err(ToolError::BadArg("page_ids must not be empty".into()));
     }
-    let transition_ms = get_opt_u16(args, "transition_ms").unwrap_or(DEFAULT_TRANSITION_MS);
-    let base_id = get_opt_u8(args, "base_id").unwrap_or(100);
+    let transition_ms = get_opt_u16(args, "transition_ms")?.unwrap_or(DEFAULT_TRANSITION_MS);
+    let base_id = get_opt_u8(args, "base_id")?.unwrap_or(100);
     let name = get_opt_str(args, "name");
 
     engine
@@ -445,7 +467,7 @@ fn tool_synth_sequence(args: &Value, engine: &Engine) -> Result<String, ToolErro
 fn tool_synth_layer(args: &Value, engine: &Engine) -> Result<String, ToolError> {
     let upper_id = get_u16(args, "upper")?;
     let lower_id = get_u16(args, "lower")?;
-    let head_id = get_opt_u16(args, "head");
+    let head_id = get_opt_u16(args, "head")?;
     engine
         .with_library(|lib| -> Result<String, ToolError> {
             let upper = fetch_page(lib, upper_id)?;
@@ -511,16 +533,17 @@ fn tool_synth_mutate(args: &Value, engine: &Engine) -> Result<String, ToolError>
             factor: k,
         });
     }
-    if let Some(r) = get_opt_u8(args, "repeat") {
+    if let Some(r) = get_opt_u8(args, "repeat")? {
         mutations.push(Mutation::Repeat { value: r });
     }
     if let Some(arr) = args.get("joint_offsets").and_then(|v| v.as_array()) {
         for entry in arr {
-            let joint_id = entry
-                .get("joint_id")
-                .and_then(|v| v.as_u64())
-                .ok_or_else(|| ToolError::BadArg("joint_offsets.joint_id".into()))?
-                as u8;
+            let joint_id: u8 = int_in_range(
+                entry
+                    .get("joint_id")
+                    .ok_or_else(|| ToolError::BadArg("joint_offsets.joint_id".into()))?,
+                "joint_offsets.joint_id",
+            )?;
             let delta = entry
                 .get("delta")
                 .and_then(|v| v.as_i64())
@@ -534,7 +557,7 @@ fn tool_synth_mutate(args: &Value, engine: &Engine) -> Result<String, ToolError>
             "at least one of time_scale/speed_scale/amplitude/repeat/joint_offsets required".into(),
         ));
     }
-    let new_id = get_opt_u8(args, "new_id").unwrap_or(100);
+    let new_id = get_opt_u8(args, "new_id")?.unwrap_or(100);
     let new_name = get_opt_str(args, "new_name");
     engine
         .with_library(|lib| -> Result<String, ToolError> {
@@ -559,7 +582,7 @@ fn tool_synth_mutate(args: &Value, engine: &Engine) -> Result<String, ToolError>
 
 fn tool_synth_mirror(args: &Value, engine: &Engine) -> Result<String, ToolError> {
     let id = get_u16(args, "page_id")?;
-    let new_id = get_opt_u8(args, "new_id").unwrap_or(100);
+    let new_id = get_opt_u8(args, "new_id")?.unwrap_or(100);
     let new_name = get_opt_str(args, "new_name");
     engine
         .with_library(|lib| -> Result<String, ToolError> {
@@ -584,8 +607,8 @@ fn tool_synth_mirror(args: &Value, engine: &Engine) -> Result<String, ToolError>
 fn tool_synth_procedural(args: &Value, engine: &Engine) -> Result<String, ToolError> {
     let start_id = get_u16(args, "anchor_start")?;
     let end_id = get_u16(args, "anchor_end")?;
-    let num_steps = get_opt_u8(args, "num_steps").unwrap_or(5).clamp(1, 7);
-    let play_time = get_opt_u8(args, "play_time").unwrap_or(16);
+    let num_steps = get_opt_u8(args, "num_steps")?.unwrap_or(5).clamp(1, 7);
+    let play_time = get_opt_u8(args, "play_time")?.unwrap_or(16);
     let curve = parse_curve(args)?;
     engine
         .with_library(|lib| -> Result<String, ToolError> {
@@ -672,6 +695,13 @@ fn tool_validate(args: &Value, _engine: &Engine) -> Result<String, ToolError> {
 // Tool 10: commit
 // ---------------------------------------------------------------------------
 
+/// `slot` 이 공식 카탈로그 페이지면 그 엔트리 — MCP `commit` 이 쓸 수 없는 예약 슬롯.
+fn reserved_catalog_entry(slot: u8) -> Option<&'static forge_core::motion::OfficialCatalogEntry> {
+    forge_core::motion::OFFICIAL_CATALOG
+        .iter()
+        .find(|e| e.id == u16::from(slot))
+}
+
 fn tool_commit(args: &Value, engine: &Engine) -> Result<String, ToolError> {
     let motion = parse_motion_json(args)?;
     if motion.pages.len() != 1 {
@@ -684,8 +714,18 @@ fn tool_commit(args: &Value, engine: &Engine) -> Result<String, ToolError> {
     if slot == 0 {
         return Err(ToolError::BadArg("slot 0 is reserved".into()));
     }
+    // 공식 카탈로그 슬롯은 `force` 로도 덮어쓸 수 없다. 앱이 이 슬롯들을 사람의
+    // 확인 없이 재생하기 때문이다 — 예: 낙상 자동 복구가 슬롯 10/11(기립)을
+    // `confirm_risk=true` 로 바로 재생한다. 이 도구의 호출자는 LLM 이므로 "덮어쓸지"
+    // 를 호출 인자로 결정하게 두면 안 된다. 사람이 의도적으로 바꿀 땐 forge-cli 를 쓴다.
+    if let Some(entry) = reserved_catalog_entry(slot) {
+        return Err(ToolError::BadArg(format!(
+            "slot {slot} is reserved (official catalog page '{}') — \
+             choose a free user slot; `force` does not apply to reserved slots",
+            entry.display_name
+        )));
+    }
     let single_foot_ok = get_opt_bool(args, "single_foot_ok");
-    let no_backup = get_opt_bool(args, "no_backup");
     let force = get_opt_bool(args, "force");
 
     let page = &motion.pages[0];
@@ -711,13 +751,12 @@ fn tool_commit(args: &Value, engine: &Engine) -> Result<String, ToolError> {
         )));
     }
 
-    // 2. 백업
+    // 2. 백업 — 항상. (종전의 `no_backup` 인자는 제거: 되돌릴 수단을 끄는 선택을
+    //    호출 모델에게 주지 않는다. 인자가 와도 무시된다.)
     let mut report = String::new();
-    if !no_backup {
-        let backup = backup_path(&bin_path);
-        std::fs::copy(&bin_path, &backup)?;
-        report.push_str(&format!("✓ backup → {}\n", backup.display()));
-    }
+    let backup = backup_path(&bin_path);
+    std::fs::copy(&bin_path, &backup)?;
+    report.push_str(&format!("✓ backup → {}\n", backup.display()));
 
     // 3. 슬롯 점유 확인
     let raws = forge_core::motion::read_bin4096_file(&bin_path)
@@ -1165,6 +1204,106 @@ mod tests {
             &e,
         );
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn out_of_range_integers_are_rejected_not_truncated() {
+        // `as u8` 절단이면 266 → 10 (자동 기립 슬롯) 으로 둔갑한다.
+        assert!(get_u8(&json!({"slot": 266}), "slot").is_err());
+        assert!(get_u8(&json!({"slot": 257}), "slot").is_err());
+        assert!(get_u8(&json!({"slot": -1}), "slot").is_err());
+        assert_eq!(get_u8(&json!({"slot": 255}), "slot").unwrap(), 255);
+        assert!(get_u16(&json!({"page_id": 65536}), "page_id").is_err());
+        assert!(get_opt_u8(&json!({"new_id": 300}), "new_id").is_err());
+        assert_eq!(get_opt_u8(&json!({}), "new_id").unwrap(), None);
+        assert_eq!(
+            get_opt_u8(&json!({"new_id": null}), "new_id").unwrap(),
+            None
+        );
+        assert_eq!(get_opt_u16(&json!({"head": 7}), "head").unwrap(), Some(7));
+    }
+
+    #[test]
+    fn commit_rejects_slot_that_would_wrap() {
+        let e = Engine::new_in_memory();
+        let mut page = MotionPage {
+            id: 100,
+            name: "test".to_string(),
+            ..Default::default()
+        };
+        page.steps[0].positions = [2048; 31];
+        let json = motion_to_json(&motion_from_pages(vec![page])).unwrap();
+        let err = call_tool("commit", &json!({"motion_json": json, "slot": 266}), &e)
+            .expect_err("slot 266 must be rejected");
+        assert!(format!("{err}").contains("out of range"), "{err}");
+    }
+
+    /// 0 으로 채운 256 슬롯짜리 임시 bin + 그 경로를 쓰는 엔진.
+    fn temp_bin_engine(tag: &str) -> (Engine, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("forge-mcp-synth-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("motion_4096.bin");
+        std::fs::write(&bin, vec![0u8; 256 * 512]).unwrap();
+        (Engine::new_with_bin(&bin), dir)
+    }
+
+    fn one_page_json() -> String {
+        let mut page = MotionPage {
+            id: 100,
+            name: "test".to_string(),
+            ..Default::default()
+        };
+        page.steps[0].positions = [2048; 31];
+        motion_to_json(&motion_from_pages(vec![page])).unwrap()
+    }
+
+    #[test]
+    fn commit_refuses_every_official_catalog_slot_even_with_force() {
+        let (e, dir) = temp_bin_engine("reserved");
+        let json = one_page_json();
+        let before = std::fs::read(dir.join("motion_4096.bin")).unwrap();
+        for entry in forge_core::motion::OFFICIAL_CATALOG {
+            let err = call_tool(
+                "commit",
+                &json!({"motion_json": json, "slot": entry.id, "force": true}),
+                &e,
+            )
+            .expect_err("reserved slot must be refused");
+            assert!(
+                format!("{err}").contains("reserved"),
+                "slot {}: {err}",
+                entry.id
+            );
+        }
+        // 자동 기립(10/11)·보행 준비(9) 슬롯이 실제로 목록에 들어 있는지 고정.
+        for slot in [9u8, 10, 11] {
+            assert!(reserved_catalog_entry(slot).is_some(), "slot {slot}");
+        }
+        let after = std::fs::read(dir.join("motion_4096.bin")).unwrap();
+        assert_eq!(before, after, "bin must be untouched");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_to_user_slot_always_leaves_a_backup() {
+        let (e, dir) = temp_bin_engine("backup");
+        let json = one_page_json();
+        // `no_backup` 은 더 이상 지원하지 않는다 — 와도 무시하고 백업한다.
+        let report = call_tool(
+            "commit",
+            &json!({"motion_json": json, "slot": 100, "no_backup": true}),
+            &e,
+        )
+        .expect("user slot commit should succeed");
+        assert!(report.contains("backup"), "{report}");
+        let files = std::fs::read_dir(&dir).unwrap().count();
+        assert!(
+            files >= 3,
+            "expected bin + backup + manifest, found {files}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
