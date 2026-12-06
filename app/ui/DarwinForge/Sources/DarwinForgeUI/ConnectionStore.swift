@@ -400,10 +400,55 @@ public final class ConnectionStore: ObservableObject {
     /// - `recoverFromEStop` 정상 완료 시 reset false.
     /// - `connect()` 성공 시 reset false (새 연결은 깨끗한 상태).
     /// - `disconnect()` 시 reset false (fresh).
-    @Published public private(set) var emergencyStopActive: Bool = false
+    @Published public private(set) var emergencyStopActive: Bool = false {
+        didSet {
+            // 래치가 풀리면 원격 복구 소유권도 함께 소멸 — 다음 E-stop 은 새로 판정.
+            if !emergencyStopActive { emergencyStopRemoteRecoverable = false }
+        }
+    }
+
+    /// E-stop 을 누가 걸었는가. 원격(모바일 릴레이) 복구 허용 여부 판정에만 쓴다.
+    public enum EStopOrigin: Sendable {
+        /// Mac 앱의 버튼·단축키·자동 안전 체인 등 릴레이가 아닌 모든 경로 (기본값).
+        case local
+        /// 페어링된 모바일 기기가 보낸 `pilot.estop`.
+        case mobileRelay
+    }
+
+    /// 현재 E-stop 래치를 **모바일 릴레이가 걸었고**, 그 뒤 Mac 쪽에서 추가 E-stop
+    /// 입력이 없었는가. true 일 때만 원격 `pilot.recover` 로 복구할 수 있다.
+    ///
+    /// Mac 조작자가 누른 E-stop 을 네트워크 너머의 기기가 풀고 로봇에 다시 토크를
+    /// 넣는 일을 막는다. 출처가 불분명한 래치(자동 안전 체인, 테스트 훅 등)는 모두
+    /// false — 보수적으로 Mac 에서만 복구.
+    public private(set) var emergencyStopRemoteRecoverable: Bool = false
+
+    /// `emergencyStop` 재진입 깊이 — WalkLabSession 8-phase 체인의 Phase 5 가 본
+    /// 메서드를 다시 부르므로, 소유권 판정은 가장 바깥 호출의 origin 으로만 한다.
+    private var emergencyStopCallDepth = 0
 
     /// 내부 / Mobile Relay 게이트 동기화용 — emergencyStop / recover / connect 경로에서 set.
     internal func _setEmergencyStopActive(_ active: Bool) { emergencyStopActive = active }
+
+    /// 가장 바깥 `emergencyStop` 호출이 끝난 시점에 원격 복구 소유권을 확정한다.
+    ///
+    /// - 래치가 안 걸렸으면(버스 없음 등) 소유권 없음.
+    /// - 로컬 입력은 언제나 소유권을 회수한다 — 폰이 먼저 걸었어도 Mac 에서 한 번
+    ///   더 누르면 Mac 에서만 풀 수 있다.
+    /// - 릴레이는 **자기가 새로 건** 래치에 대해서만 소유권을 얻는다. 이미 걸려 있던
+    ///   래치에 `pilot.estop` 을 덧보내 소유권을 가져갈 수 없다.
+    private func resolveEStopRecoveryOwnership(origin: EStopOrigin, wasLatched: Bool) {
+        guard emergencyStopActive else {
+            emergencyStopRemoteRecoverable = false
+            return
+        }
+        switch origin {
+        case .local:
+            emergencyStopRemoteRecoverable = false
+        case .mobileRelay:
+            if !wasLatched { emergencyStopRemoteRecoverable = true }
+        }
+    }
 
     // MARK: - V297-8 (P3-Mac): ROBOTIS demo USB 점유 휴리스틱 감지
 
@@ -1679,7 +1724,16 @@ public final class ConnectionStore: ObservableObject {
     /// **V283-5 (2026-05-24)** — 활성 WalkLabSession 가 있으면 8-phase 안전 체인 위임.
     /// `walkSession.emergencyStop()` 의 Phase 5 가 본 메서드를 재호출하지만
     /// `emergencyStopActive=true` (Phase 3 에서 set) 가드로 즉시 fall-through.
-    public func emergencyStop() {
+    public func emergencyStop(origin: EStopOrigin = .local) {
+        let wasLatched = emergencyStopActive
+        let isOutermostCall = emergencyStopCallDepth == 0
+        emergencyStopCallDepth += 1
+        defer {
+            emergencyStopCallDepth -= 1
+            if isOutermostCall {
+                resolveEStopRecoveryOwnership(origin: origin, wasLatched: wasLatched)
+            }
+        }
         // **H2 fix (2026-05-30)**: 종전 `walk.isWalkActive` 조건은 recovery 진행 중
         // (`autoRecoveryPhase != .idle`) 에서 `pilotStop()` 이 `isRobotWalking=false`
         // 로 설정하므로 `isWalkActive=false` → E-STOP delegation 이 스킵됨.
@@ -2127,6 +2181,10 @@ public final class ConnectionStore: ObservableObject {
         if onboardUDPReceiver == nil {
             onboardUDPReceiver = OnboardTelemetryUDPReceiver()
         }
+        // 발신지 필터 — 이번 세션의 로봇(SSH host)에서 온 datagram 만 받는다. host 가
+        // IPv4 리터럴이 아니면(mDNS 이름 등) 수신기가 전부 버린다: 그 경우 아래 업링크도
+        // 설정되지 않아 정상 UDP 가 올 일이 없다. 매 start 마다 갱신(유선↔무선 전환 대응).
+        onboardUDPReceiver?.allowedSourceHost = onboardActiveHost
         onboardUDPReceiver?.onSample = { [weak self] sample in
             Task { @MainActor in
                 guard let self, gen == self.onboardTelemetryGeneration else { return }

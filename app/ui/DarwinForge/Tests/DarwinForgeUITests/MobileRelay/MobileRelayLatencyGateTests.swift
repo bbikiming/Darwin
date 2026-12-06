@@ -170,7 +170,7 @@ final class MobileRelayLatencyGateTests: XCTestCase {
 
         let motion = buildFrame(type: "pilot.motion", id: "cmd_m199",
                                 sentAt: base,
-                                payload: ["slot": 1, "label": "walkReady", "confirmRisk": false])
+                                payload: ["slot": 9, "label": "walkReady", "confirmRisk": false])
         await server.handleClientFrame(motion, from: channel)
         try await Task.sleep(nanoseconds: 60_000_000)
 
@@ -194,7 +194,7 @@ final class MobileRelayLatencyGateTests: XCTestCase {
 
         let motion = buildFrame(type: "pilot.motion", id: "cmd_m200",
                                 sentAt: base,
-                                payload: ["slot": 1, "label": "walkReady", "confirmRisk": false])
+                                payload: ["slot": 9, "label": "walkReady", "confirmRisk": false])
         await server.handleClientFrame(motion, from: channel)
         try await Task.sleep(nanoseconds: 60_000_000)
 

@@ -52,6 +52,51 @@ final class OnboardTelemetryUDPReceiverTests: XCTestCase {
         }
     }
 
+    // MARK: - 발신지 필터
+
+    private func endpoint(_ host: String, port: UInt16 = 40000) -> NWEndpoint {
+        .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!)
+    }
+
+    func testSourceFilter_acceptsOnlyTheRobotHost() {
+        let robot = "192.168.123.1"
+        XCTAssertTrue(OnboardTelemetryUDPReceiver.isAllowed(remote: endpoint(robot),
+                                                            allowedHost: robot))
+        // 송신 포트는 임시 포트 — 무관.
+        XCTAssertTrue(OnboardTelemetryUDPReceiver.isAllowed(remote: endpoint(robot, port: 5),
+                                                            allowedHost: " 192.168.123.1 "))
+        // 같은 서브넷의 다른 호스트는 거부.
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(remote: endpoint("192.168.123.77"),
+                                                             allowedHost: robot))
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(remote: endpoint("10.0.0.9"),
+                                                             allowedHost: robot))
+    }
+
+    func testSourceFilter_failsClosedWithoutIPv4Host() {
+        let remote = endpoint("192.168.123.1")
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(remote: remote, allowedHost: nil))
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(remote: remote, allowedHost: ""))
+        // mDNS 이름은 IPv4 리터럴이 아님 → 전부 거부 (업링크도 설정되지 않는 경우).
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(remote: remote,
+                                                             allowedHost: "darwin-m2.local"))
+    }
+
+    func testSourceFilter_matchesIPv4MappedIPv6() {
+        XCTAssertTrue(OnboardTelemetryUDPReceiver.isAllowed(
+            remote: endpoint("::ffff:192.168.123.1"), allowedHost: "192.168.123.1"))
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(
+            remote: endpoint("::ffff:192.168.123.2"), allowedHost: "192.168.123.1"))
+        XCTAssertFalse(OnboardTelemetryUDPReceiver.isAllowed(
+            remote: endpoint("fe80::1"), allowedHost: "192.168.123.1"))
+    }
+
+    func testAllowedSourceHostDefaultsToNil() {
+        let receiver = OnboardTelemetryUDPReceiver()
+        XCTAssertNil(receiver.allowedSourceHost, "기본은 fail-closed")
+        receiver.allowedSourceHost = "192.168.123.1"
+        XCTAssertEqual(receiver.allowedSourceHost, "192.168.123.1")
+    }
+
     // MARK: - Mock 행위
 
     func testMockFiresCallbackOnSimulate() {

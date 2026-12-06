@@ -101,6 +101,33 @@ final class WalkLabV119ClaudeAnalysisTests: XCTestCase {
         XCTAssertEqual(stats[0].phase, 0.18)
     }
 
+    // MARK: - 2b. CLI 인자 — 도구 없는 텍스트 전용 호출
+
+    /// 분석 호출은 도구·MCP 없이 떠야 한다. 프롬프트에 섞인 문장이 셸을 실행할 수 없게.
+    func testAnalystCliArgumentsDisableToolsAndMcp() {
+        let args = WalkSessionClaudeAnalyst.cliArguments
+        guard let i = args.firstIndex(of: "--tools"), i + 1 < args.count else {
+            return XCTFail("--tools 인자가 있어야 함")
+        }
+        XCTAssertEqual(args[i + 1], "", "--tools \"\" = 내장 도구 전부 비활성")
+        XCTAssertTrue(args.contains("--strict-mcp-config"))
+        XCTAssertFalse(args.contains("--mcp-config"), "MCP 서버를 싣지 않는다")
+        XCTAssertTrue(args.contains("-p"))
+        for banned in ["--dangerously-skip-permissions", "--permission-mode",
+                       "--allowedTools", "--allowed-tools", "--bare"] {
+            XCTAssertFalse(args.contains(banned), banned)
+        }
+    }
+
+    func testAnalystRunsInAnIsolatedDirectory() {
+        let dir = WalkSessionClaudeAnalyst.isolatedWorkingDirectory()
+        var isDir: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir))
+        XCTAssertTrue(isDir.boolValue)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent("CLAUDE.md").path))
+    }
+
     // MARK: - 3. CLI path resolution
 
     /// **회귀 가드**: claude CLI 가 시스템에 있으면 resolvedCliPath nil 아님.

@@ -148,6 +148,35 @@ final class V291TelemetryIntegrationTests: XCTestCase {
         XCTAssertFalse(rejected.isEmpty, "riskNotConfirmed → command_rejected 기록 필요")
     }
 
+    /// 허용된 label 에 다른 slot 을 실어 보내면 거부 — label 만 보고 slot 을 그대로
+    /// 실행하면 `{"slot":12,"label":"sit"}` 로 킥 모션을 재생할 수 있었다.
+    func testMotionAllowedLabelWithMismatchedSlotIsRejected() async throws {
+        let harness = RecordingHarness()
+        let pairing = MobileRelayPairing(initialCode: "222222")
+        let server = MobileRelayServer(pairing: pairing,
+                                       port: InMemorySafetyPort(),
+                                       harness: harness,
+                                       batteryVoltage: { 11.7 })
+        let channel = InMemoryChannelV291()
+
+        await server.handleClientConnected(channel, handshake: helloFrame(code: "222222"))
+        let motion = makeFrame(type: "pilot.motion", id: "cmd_motion_spoof",
+                               payload: ["slot": 12,
+                                         "label": "sit",
+                                         "confirmRisk": true])
+        await server.handleClientFrame(motion, from: channel)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let rejected = harness.events.filter { $0.kind == .mobilePilotCommandRejected }
+        XCTAssertFalse(rejected.isEmpty, "label/slot 불일치는 command_rejected 여야 함")
+    }
+
+    func testAllowedMotionSlotsMatchMobileCatalog() {
+        // iOS `MobileRelayModels.swift` 의 모션 목록과 같아야 한다.
+        XCTAssertEqual(MobileRelayServer.allowedMotionSlots,
+                       ["walkReady": 9, "basicPosture": 1, "sit": 15, "greeting": 4])
+    }
+
     // MARK: - 7. Disconnected emit
 
     func testDisconnectedEmitsTelemetry() async throws {

@@ -67,6 +67,46 @@ public final class OnboardTelemetryUDPReceiver: OnboardTelemetryUDPReceiverProto
     private var listener: NWListener?
     private var connections: [NWConnection] = []
     private var _onSample: (@Sendable (OnboardTelemetry) -> Void)?
+    private var _allowedSourceHost: String?
+
+    /// 텔레메트리를 받아들일 **유일한 발신지**(로봇의 IPv4 주소 문자열).
+    ///
+    /// 이 수신기는 모든 인터페이스에 bind 되고 datagram 에 인증이 없다. 발신지를
+    /// 걸러내지 않으면 같은 LAN 의 아무 호스트나 `TEL …` 한 줄로 전압·IMU·낙상 플래그를
+    /// 위조해 ARM 배터리 게이트를 속이거나, 먼 미래 ts 로 실제 샘플을 전부 밀어낼 수 있다.
+    ///
+    /// `nil`(기본) 이거나 IPv4 리터럴이 아니면 **모든 datagram 을 버린다** (fail-closed).
+    /// 업링크는 SSH host 가 IPv4 일 때만 설정되므로(`ConnectionStore.macIPMatchingHost`)
+    /// 그 외 경우엔 받을 정상 트래픽도 없다. UDP 발신 주소는 위조할 수 있으니 이것이
+    /// 인증은 아니다 — 같은 서브넷의 기회적 주입을 막는 1차 방어선.
+    public var allowedSourceHost: String? {
+        get { queue.sync { _allowedSourceHost } }
+        set {
+            queue.sync {
+                guard _allowedSourceHost != newValue else { return }
+                _allowedSourceHost = newValue
+                // 발신지가 바뀌면 이전 발신지의 연결을 남겨 두지 않는다.
+                connections.forEach { $0.cancel() }
+                connections.removeAll()
+            }
+        }
+    }
+
+    /// `remote` 가 `allowedHost`(IPv4 리터럴)에서 온 것인가. 순수 함수 — 단위 테스트 대상.
+    /// 포트는 보지 않는다(로봇 송신 소켓은 임시 포트). IPv4-mapped IPv6 도 같은 주소로 본다.
+    internal static func isAllowed(remote: NWEndpoint, allowedHost: String?) -> Bool {
+        guard let allowedHost,
+              let allowed = IPv4Address(allowedHost.trimmingCharacters(in: .whitespacesAndNewlines)),
+              case .hostPort(let host, _) = remote else { return false }
+        switch host {
+        case .ipv4(let addr):
+            return addr.rawValue == allowed.rawValue
+        case .ipv6(let addr):
+            return addr.asIPv4?.rawValue == allowed.rawValue
+        default:
+            return false
+        }
+    }
 
     /// 콜백 — setter/getter는 serial queue로 격리.
     public var onSample: (@Sendable (OnboardTelemetry) -> Void)? {
@@ -91,8 +131,16 @@ public final class OnboardTelemetryUDPReceiver: OnboardTelemetryUDPReceiverProto
         let listener = try NWListener(using: params, on: port)
         self.listener = listener
 
+        // newConnectionHandler 는 `queue` 에서 호출된다 — queue 격리 state 직접 접근 가능.
         listener.newConnectionHandler = { [weak self] conn in
             guard let self else { return }
+            // 허용된 발신지가 아니면 연결을 보관하지도, 읽지도 않고 즉시 끊는다.
+            guard OnboardTelemetryUDPReceiver.isAllowed(remote: conn.endpoint,
+                                                        allowedHost: self._allowedSourceHost) else {
+                self.log.debug("UDP datagram from unexpected source — dropped")
+                conn.cancel()
+                return
+            }
             self.queue.async { self.connections.append(conn) }
             self.receive(on: conn)
             conn.start(queue: self.queue)
@@ -149,7 +197,8 @@ public final class OnboardTelemetryUDPReceiver: OnboardTelemetryUDPReceiverProto
         }
         // **기존 파서 재사용** — SSH 폴러와 동일 검증/범위 가드(§A.2/§A.3). 깨진 datagram은 nil.
         guard let sample = OnboardTelemetry.parse(raw) else {
-            log.warning("Parse failed for datagram: \(raw, privacy: .public)")
+            // 원문은 로그에 싣지 않는다 — 네트워크에서 온 임의 바이트다.
+            log.warning("Parse failed for datagram (\(data.count, privacy: .public) bytes)")
             return
         }
         _onSample?(sample)

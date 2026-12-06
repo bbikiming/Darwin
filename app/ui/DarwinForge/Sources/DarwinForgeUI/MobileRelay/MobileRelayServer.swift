@@ -60,6 +60,30 @@ public actor MobileRelayServer {
     // - voltage >= 10.5V → 정상 진행
     public static let armBatteryThreshold: Double = 10.5
 
+    /// E-stop 관련 거부 사유를 사용자에게 보여줄 문구로. 그 외 사유는 코드 그대로.
+    static func rejectionMessage(for reason: String) -> String {
+        switch reason {
+        case "estopLatched":
+            return "비상정지 상태예요. 먼저 복구해 주세요."
+        case "estopLocalRecoveryRequired":
+            return "Mac에서 누른 비상정지는 Mac 앱에서만 복구할 수 있어요."
+        case "estopNotActive":
+            return "비상정지 상태가 아니에요."
+        default:
+            return reason
+        }
+    }
+
+    /// 모바일에서 실행을 허용하는 모션의 (label → slot) 고정 매핑.
+    /// 클라이언트가 보낸 slot 은 이 표와 일치할 때만 실행한다.
+    /// iOS `MobilePilotKit/MobileRelayModels.swift` 의 모션 목록과 동기화할 것.
+    static let allowedMotionSlots: [String: Int] = [
+        "walkReady": 9,
+        "basicPosture": 1,
+        "sit": 15,
+        "greeting": 4,
+    ]
+
     // MARK: - State
 
     private struct Session {
@@ -610,7 +634,7 @@ public actor MobileRelayServer {
             await broadcastTelemetry()
         } catch let RelayServerError.rejected(reason) {
             await sendCommandRejected(commandId: commandId, reason: reason,
-                                      message: reason)
+                                      message: Self.rejectionMessage(for: reason))
             await emitTelemetry(.mobilePilotCommandRejected, level: .warn, actor: .user,
                                 data: ["commandType": "arm",
                                        "commandId": AnyCodable(commandId),
@@ -787,8 +811,12 @@ public actor MobileRelayServer {
         // MVP-safe gate. P0-4 fix (truth-gap report, 2026-05-25): `bow` removed
         // — slot 41 is `talk2` long-chain per docs/motion-format/page-catalog-motion4096.md,
         // not bow. Re-add only after a verified slot mapping is confirmed.
-        let allowedLabels: Set<String> = ["walkReady", "basicPosture", "sit", "greeting"]
-        guard allowedLabels.contains(payload.label) else {
+        // 허용 목록은 label 이 아니라 (label → slot) 쌍이다. label 만 검사하고
+        // 클라이언트가 보낸 slot 을 그대로 실행하면 `{"slot":12,"label":"sit"}` 로
+        // 임의 슬롯(킥 등)을 재생할 수 있다. 매핑은 iOS
+        // `MobileRelayModels.swift` 의 모션 목록과 같아야 한다.
+        guard let allowedSlot = Self.allowedMotionSlots[payload.label],
+              allowedSlot == payload.slot else {
             await sendCommandRejected(commandId: env.id, reason: "riskNotConfirmed",
                                       message: "이 동작은 MVP에서 비활성화됐어요.")
             await emitTelemetry(.mobilePilotCommandRejected, level: .warn, actor: .user,
@@ -944,10 +972,10 @@ public actor MobileRelayServer {
         let armChannelId = session.channel.clientId
         await sendCommandAccepted(commandId: commandId)
         do {
-            // port.recover 가 별도 정의되지 않음 → 기존 arm hook 재사용 (실 동작은
-            // ConnectionStoreSafetyPort.arm 의 store.emergencyStopActive 분기).
-            // 이 명령은 명시적 복구 의도이므로 cradleConfirmed=true 강제 전달.
-            let latency = try await port.arm(
+            // 복구는 전용 port 메서드로만 — `port.arm` 은 래치 중 `estopLatched` 로
+            // 거부한다. port 는 릴레이가 건 E-stop 이 아니면
+            // `estopLocalRecoveryRequired` 로 거부한다.
+            let latency = try await port.recover(
                 cradleConfirmed: env.payload.cradleConfirmed,
                 operator: env.payload.operator_,
                 progress: { [weak self] stage, progress in
@@ -965,7 +993,12 @@ public actor MobileRelayServer {
                           message: "복구 완료", commandId: commandId)
             await broadcastTelemetry()
         } catch let RelayServerError.rejected(reason) {
-            await sendCommandRejected(commandId: commandId, reason: reason, message: reason)
+            await sendCommandRejected(commandId: commandId, reason: reason,
+                                      message: Self.rejectionMessage(for: reason))
+            await emitTelemetry(.mobilePilotCommandRejected, level: .warn, actor: .user,
+                                data: ["commandType": "recover",
+                                       "commandId": AnyCodable(commandId),
+                                       "reason": AnyCodable(reason)])
         } catch {
             await sendCommandFailed(commandId: commandId, reason: "internalError",
                                     message: String(describing: error))

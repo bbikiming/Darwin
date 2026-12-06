@@ -68,17 +68,10 @@ public struct MobileRelayBootstrap: View {
     private func rebindHooks() {
         let liveHooks = ConnectionStoreSafetyPort.Hooks(
             armAsync: { [weak relayChannel, weak store] in
-                // V297-6 (PM Story S3.3): emergencyStopActive=true 이면 iOS "복구" 버튼
-                // 경로. pilot.arm 을 새 명령 추가 없이 재사용 — emergencyStopActive 플래그로
-                // ARM vs recover 를 분기한다.
-                // cradleConfirmed=true: iOS 앱이 보낸 pilot.arm 은 ConnectionStoreSafetyPort
-                // 에서 이미 검증됐으므로 cradle 확인 완료로 간주.
-                if let store, store.emergencyStopActive {
-                    await store.recoverFromEStop(cradleConfirmed: true)
-                    // 복구 성공 여부: recoverFromEStop 가 정상 완료되면
-                    // emergencyStopActive 가 false 로 reset된다.
-                    return store.emergencyStopActive == false
-                }
+                // E-stop 래치 중에는 ARM 하지 않는다 (port 가 이미 `estopLatched` 로
+                // 거부하지만 hook 에서도 한 번 더 막는다). 래치 해제는 `recoverAsync`
+                // 로만 — 종전엔 여기서 조용히 `recoverFromEStop` 으로 분기했다.
+                if store?.emergencyStopActive == true { return false }
                 // 일반 ARM 경로.
                 guard let ch = relayChannel else { return false }
                 await ch.arm()
@@ -100,6 +93,20 @@ public struct MobileRelayBootstrap: View {
                 case .idle, .disarming:  return nil
                 }
             },
+            recoverAsync: { [weak store] in
+                // `pilot.recover` 전용. 릴레이가 건 래치일 때만 실행 (port 에서도 검사).
+                // cradleConfirmed=true: port 가 payload 의 cradleConfirmed 를 이미 검증.
+                guard let store,
+                      store.emergencyStopActive,
+                      store.emergencyStopRemoteRecoverable else { return false }
+                await store.recoverFromEStop(cradleConfirmed: true)
+                // recoverFromEStop 가 정상 완료되면 emergencyStopActive 가 false 로 reset.
+                return store.emergencyStopActive == false
+            },
+            isEStopLatched: { [weak store] in store?.emergencyStopActive ?? false },
+            isEStopRemoteRecoverable: { [weak store] in
+                store?.emergencyStopRemoteRecoverable ?? false
+            },
             disarmSync: { [weak relayChannel] in
                 relayChannel?.disarm()
             },
@@ -108,7 +115,8 @@ public struct MobileRelayBootstrap: View {
                 // bus nil: ConnectionStore.emergencyStop 가 silent return — 검증 실패.
                 // bus 있음: emergencyStopActive flag 가 set 됐는지 확인.
                 guard let store else { return false }
-                store.emergencyStop()
+                // origin 을 명시해야 이 래치를 폰이 다시 풀 수 있다 (자기가 건 것만).
+                store.emergencyStop(origin: .mobileRelay)
                 return store.emergencyStopActive
             },
             sendMotion: { [weak relayChannel] slot, confirmRisk in

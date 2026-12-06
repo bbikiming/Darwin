@@ -19,6 +19,16 @@ public protocol RobotSafetyPort: AnyObject, Sendable {
              operator: String,
              progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int
 
+    /// E-stop 래치를 풀고 로봇을 다시 구동 상태로 올린다 (`pilot.recover` 전용).
+    ///
+    /// `arm` 은 래치가 걸린 동안 `estopLatched` 로 거부해야 하고, 래치 해제는 오직
+    /// 이 메서드로만 한다. 구현체는 **릴레이가 건 E-stop 이 아니면**
+    /// `estopLocalRecoveryRequired` 로 거부해야 한다 — Mac 조작자가 누른 E-stop 을
+    /// 네트워크 너머에서 풀 수 없게 하기 위함.
+    func recover(cradleConfirmed: Bool,
+                 operator: String,
+                 progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int
+
     /// Drop torque + bus and return latency. Should be idempotent.
     func disarm(reason: String) async throws -> Int
 
@@ -50,6 +60,12 @@ public protocol RobotSafetyPort: AnyObject, Sendable {
 }
 
 public extension RobotSafetyPort {
+    // 복구를 구현하지 않은 어댑터는 원격 복구를 거부한다 (fail-closed).
+    func recover(cradleConfirmed: Bool,
+                 operator: String,
+                 progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int {
+        throw RelayServerError.rejected("estopLocalRecoveryRequired")
+    }
     // Default no-op so existing tests/adapters without head support compile.
     func setHead(payload: HeadPayload) async throws -> Int { return 0 }
     // Default no-op so existing adapters without ball-tracking support compile.
@@ -69,6 +85,8 @@ public final class InMemorySafetyPort: RobotSafetyPort, @unchecked Sendable {
 
     private let lock = NSLock()
     private var armed = false
+    /// 현재 estopped 상태를 릴레이(`emergencyStop`)가 만들었는가.
+    private var estopRemoteRecoverable = false
     private var busy = false
     private var robot: RobotState = .connected
     private var endpoint: String? = "tcp://192.168.123.1:5530"
@@ -78,7 +96,20 @@ public final class InMemorySafetyPort: RobotSafetyPort, @unchecked Sendable {
     public init() {}
 
     public func setRobotState(_ state: RobotState) {
-        lock.lock(); robot = state; lock.unlock()
+        lock.lock()
+        robot = state
+        // 테스트가 직접 넣은 estopped 는 "Mac 에서 건 E-stop" 으로 본다.
+        estopRemoteRecoverable = false
+        lock.unlock()
+    }
+
+    /// Mac 조작자가 로컬에서 E-stop 을 누른 상황을 흉내낸다 (원격 복구 불가).
+    public func simulateLocalEStop() {
+        lock.lock()
+        armed = false
+        robot = .estopped
+        estopRemoteRecoverable = false
+        lock.unlock()
     }
 
     public func snapshot() async -> TelemetryStatePayload {
@@ -106,11 +137,36 @@ public final class InMemorySafetyPort: RobotSafetyPort, @unchecked Sendable {
                     operator: String,
                     progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int {
         guard cradleConfirmed else { throw RelayServerError.rejected("cradleRequired") }
+        lock.lock(); let latched = (robot == .estopped); lock.unlock()
+        guard !latched else { throw RelayServerError.rejected("estopLatched") }
         await progress("checkingChecklist", 0.1)
         await progress("enablingPower", 0.4)
         await progress("engagingTorque", 0.7)
         await progress("walkReadyPose", 0.9)
         lock.lock(); armed = true; lock.unlock()
+        await progress("armed", 1.0)
+        return latencyMs
+    }
+
+    public func recover(cradleConfirmed: Bool,
+                        operator: String,
+                        progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int {
+        guard cradleConfirmed else { throw RelayServerError.rejected("cradleRequired") }
+        lock.lock()
+        let latched = (robot == .estopped)
+        let recoverable = estopRemoteRecoverable
+        lock.unlock()
+        guard latched else { throw RelayServerError.rejected("estopNotActive") }
+        guard recoverable else { throw RelayServerError.rejected("estopLocalRecoveryRequired") }
+        await progress("checkingChecklist", 0.1)
+        await progress("enablingPower", 0.4)
+        await progress("engagingTorque", 0.7)
+        await progress("walkReadyPose", 0.9)
+        lock.lock()
+        robot = .connected
+        estopRemoteRecoverable = false
+        armed = true
+        lock.unlock()
         await progress("armed", 1.0)
         return latencyMs
     }
@@ -123,6 +179,8 @@ public final class InMemorySafetyPort: RobotSafetyPort, @unchecked Sendable {
     public func emergencyStop(reason: String) async throws -> Int {
         lock.lock()
         armed = false
+        // 이미 걸려 있던 래치의 소유권은 가져가지 않는다.
+        if robot != .estopped { estopRemoteRecoverable = true }
         robot = .estopped
         lock.unlock()
         return latencyMs

@@ -94,6 +94,33 @@ public actor WalkSessionClaudeAnalyst {
         return whichClaudeFallback()
     }
 
+    /// 분석 호출에 쓰는 CLI 인자.
+    ///
+    /// 이 호출은 **텍스트 한 번 받아 오는 용도**다. 종전의 `-p --output-format text`
+    /// 만으로는 완전한 코딩 에이전트가 떴다 — 사용자의 전역 allow 규칙(예: Bash 전체
+    /// 허용)과 MCP 서버를 그대로 물려받아, 프롬프트에 섞인 문장(세션 로그, 자유 입력
+    /// 보고) 하나로 Mac 에서 셸 명령이 확인 없이 실행될 수 있었다.
+    ///
+    /// - `--tools ""`: 내장 도구 전부 비활성 (Bash/Edit/Read/Web… 없음).
+    /// - `--strict-mcp-config`: `--mcp-config` 를 주지 않았으므로 MCP 서버 0개.
+    /// - `--no-session-persistence`: 분석 프롬프트를 세션 기록으로 남기지 않는다.
+    ///
+    /// `--bare` 는 쓰지 않는다 — CLI 로그인(OAuth) 인증을 읽지 않게 되어 분석이 깨진다.
+    static let cliArguments: [String] = [
+        "-p", "--output-format", "text",
+        "--tools", "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+    ]
+
+    /// 분석 서브프로세스 전용 빈 작업 디렉터리 (없으면 생성).
+    static func isolatedWorkingDirectory() -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DarwinForge-claude-analyst", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     /// prompt 를 claude CLI 에 전달 + 응답 받기.
     /// - Parameter prompt: markdown prompt (`WalkSessionClaudePrompt.build(...)` 결과)
     /// - Returns: stdout markdown 응답
@@ -105,9 +132,10 @@ public actor WalkSessionClaudeAnalyst {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
-        // Claude Code 2.x: `-p` print mode + stdin 으로 prompt.
-        // --output-format text — 가독성. (`stream-json` 은 incremental 지만 SwiftUI binding 복잡.)
-        process.arguments = ["-p", "--output-format", "text"]
+        process.arguments = Self.cliArguments
+        // 빈 임시 디렉터리에서 실행 — 상속된 cwd(리포 루트 등)의 CLAUDE.md,
+        // `.claude/settings*.json`, `.mcp.json` 이 분석 세션에 실리지 않게 한다.
+        process.currentDirectoryURL = Self.isolatedWorkingDirectory()
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()
@@ -119,7 +147,7 @@ public actor WalkSessionClaudeAnalyst {
         // Env: PATH 확장 (claude CLI 가 npm/node 의존 시 PATH 필요).
         var env = ProcessInfo.processInfo.environment
         let currentPath = env["PATH"] ?? ""
-        let extraPath = "/usr/local/bin:/opt/homebrew/bin:/Users/bbikiming/.local/bin"
+        let extraPath = "/usr/local/bin:/opt/homebrew/bin:\(NSHomeDirectory())/.local/bin"
         env["PATH"] = currentPath.isEmpty ? extraPath : "\(currentPath):\(extraPath)"
         process.environment = env
 

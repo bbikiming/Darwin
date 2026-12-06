@@ -397,6 +397,49 @@ final class WSChannel: RelayClientChannel, @unchecked Sendable {
         case frameTooLarge
     }
 
+    /// 프레임 헤더의 payload 길이 해석 결과.
+    internal enum PayloadLength: Equatable {
+        /// 길이 필드를 읽기엔 바이트가 부족.
+        case incomplete
+        /// `maxFrameSize`(256 KiB) 초과 — 연결을 끊어야 한다.
+        case tooLarge
+        /// 정상. `headerSize` 는 mask key 이전까지의 헤더 바이트 수.
+        case ok(length: Int, headerSize: Int)
+    }
+
+    /// RFC 6455 §5.2 payload 길이 디코드 (순수 함수 — 단위 테스트 대상).
+    ///
+    /// 64비트 확장 길이는 **부호 없는** 값으로 읽고 상한 검사 후에만 `Int` 로 바꾼다.
+    /// `Int` 에 바로 시프트하면 최상위 비트가 선 길이가 음수가 되어 상한·incomplete
+    /// guard 를 모두 통과한 뒤 범위 precondition 으로 앱이 죽는다 (페어링 전, 14바이트
+    /// 짜리 프레임 하나로 가능한 원격 크래시였다).
+    internal static func decodePayloadLength(_ bytes: [UInt8]) -> PayloadLength {
+        guard bytes.count >= 2 else { return .incomplete }
+        let short = Int(bytes[1] & 0x7F)
+        let length64: UInt64
+        let headerSize: Int
+        switch short {
+        case 126:
+            guard bytes.count >= 4 else { return .incomplete }
+            length64 = (UInt64(bytes[2]) << 8) | UInt64(bytes[3])
+            headerSize = 4
+        case 127:
+            guard bytes.count >= 10 else { return .incomplete }
+            var acc: UInt64 = 0
+            for i in 2..<10 { acc = (acc << 8) | UInt64(bytes[i]) }
+            length64 = acc
+            headerSize = 10
+        default:
+            length64 = UInt64(short)
+            headerSize = 2
+        }
+        // V296-7: frame size 상한 256 KiB 사전 enforcement (DoS guard).
+        guard length64 <= UInt64(MobileRelayWebSocketServer.maxFrameSize) else {
+            return .tooLarge
+        }
+        return .ok(length: Int(length64), headerSize: headerSize)
+    }
+
     private func popFrame() throws -> ParsedFrame? {
         guard buffer.count >= 2 else { throw WSError.incomplete }
         let bytes = [UInt8](buffer)
@@ -414,22 +457,14 @@ final class WSChannel: RelayClientChannel, @unchecked Sendable {
             throw WSError.fragmentedFrame
         }
         let masked = (bytes[1] & 0x80) != 0
-        var length = Int(bytes[1] & 0x7F)
-        var offset = 2
-        if length == 126 {
-            guard bytes.count >= 4 else { throw WSError.incomplete }
-            length = (Int(bytes[2]) << 8) | Int(bytes[3])
-            offset = 4
-        } else if length == 127 {
-            guard bytes.count >= 10 else { throw WSError.incomplete }
-            length = 0
-            for i in 2..<10 { length = (length << 8) | Int(bytes[i]) }
-            offset = 10
-        }
-        // V296-7: frame size 상한 256 KiB 사전 enforcement (DoS guard).
-        // 비유: 공항 수하물 무게 제한처럼 — 허용량 초과는 탑승 전 거부.
-        guard length <= MobileRelayWebSocketServer.maxFrameSize else {
-            throw WSError.frameTooLarge
+        let length: Int
+        var offset: Int
+        switch WSChannel.decodePayloadLength(bytes) {
+        case .incomplete: throw WSError.incomplete
+        case .tooLarge: throw WSError.frameTooLarge
+        case .ok(let len, let headerSize):
+            length = len
+            offset = headerSize
         }
         var maskKey: [UInt8] = []
         if masked {

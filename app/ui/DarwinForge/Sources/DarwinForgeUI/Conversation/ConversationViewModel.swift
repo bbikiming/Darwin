@@ -147,8 +147,9 @@ public final class ConversationViewModel: ObservableObject {
                 return
             }
 
-            if plan.needs_confirmation {
-                // HITL — 사용자 승인 대기.
+            if plan.requiresHumanApproval {
+                // HITL — 사용자 승인 대기. 모터를 움직이는 도구는 모델이
+                // needs_confirmation 을 뭐라고 답했든 항상 여기로 온다.
                 messages.append(Message(kind: .system, text: plan.speak))
                 messages.append(Message(kind: .toolCall, text: plan.tool.koreanLabel, pendingPlan: plan))
             } else {

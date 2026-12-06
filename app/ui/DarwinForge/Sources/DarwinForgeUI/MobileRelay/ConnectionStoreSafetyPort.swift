@@ -25,6 +25,14 @@ public final class ConnectionStoreSafetyPort: RobotSafetyPort {
         ///   - .ready / .readyDegraded / .simReady → "armed"
         ///   - else (idle, disarming) → nil
         public var currentArmStageName: @MainActor () -> String?
+        /// `() async -> Bool` — `ConnectionStore.recoverFromEStop` 실행 후 래치가
+        /// 풀렸는지 반환. `pilot.recover` 전용 — `armAsync` 는 복구로 분기하지 않는다.
+        public var recoverAsync: @MainActor () async -> Bool
+        /// E-stop 래치가 걸려 있는가 (`ConnectionStore.emergencyStopActive`).
+        public var isEStopLatched: @MainActor () -> Bool
+        /// 현재 래치를 원격에서 풀어도 되는가
+        /// (`ConnectionStore.emergencyStopRemoteRecoverable`). 기본 false = fail-closed.
+        public var isEStopRemoteRecoverable: @MainActor () -> Bool
         /// `() -> Void` — `TeleopChannel.disarm()` synchronously.
         public var disarmSync: @MainActor () -> Void
         /// V297-5 CRITICAL-5: `() -> Bool` — `ConnectionStore.emergencyStop()` + verification.
@@ -56,6 +64,9 @@ public final class ConnectionStoreSafetyPort: RobotSafetyPort {
 
         public init(armAsync: @escaping @MainActor () async -> Bool,
                     currentArmStageName: @escaping @MainActor () -> String? = { nil },
+                    recoverAsync: @escaping @MainActor () async -> Bool = { false },
+                    isEStopLatched: @escaping @MainActor () -> Bool = { false },
+                    isEStopRemoteRecoverable: @escaping @MainActor () -> Bool = { false },
                     disarmSync: @escaping @MainActor () -> Void,
                     emergencyStopSync: @escaping @MainActor () -> Bool,
                     sendMotion: @escaping @MainActor (UInt8, Bool) async -> Bool,
@@ -65,6 +76,9 @@ public final class ConnectionStoreSafetyPort: RobotSafetyPort {
                     snapshot: @escaping @MainActor () async -> TelemetryStatePayload) {
             self.armAsync = armAsync
             self.currentArmStageName = currentArmStageName
+            self.recoverAsync = recoverAsync
+            self.isEStopLatched = isEStopLatched
+            self.isEStopRemoteRecoverable = isEStopRemoteRecoverable
             self.disarmSync = disarmSync
             self.emergencyStopSync = emergencyStopSync
             self.sendMotion = sendMotion
@@ -90,6 +104,39 @@ public final class ConnectionStoreSafetyPort: RobotSafetyPort {
                                 operator: String,
                                 progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int {
         guard cradleConfirmed else { throw RelayServerError.rejected("cradleRequired") }
+        // E-stop 래치 중에는 ARM 불가 — 래치 해제는 `recover` 로만.
+        // (종전엔 armAsync hook 이 래치 상태면 조용히 복구로 분기해, 네트워크 너머의
+        //  `pilot.arm` 한 통으로 Mac 에서 누른 E-stop 이 풀리고 토크가 다시 들어갔다.)
+        if await hooks.isEStopLatched() {
+            throw RelayServerError.rejected("estopLatched")
+        }
+        return try await runEngageSequence(progress: progress,
+                                           failureReason: "armFailed",
+                                           action: { await self.hooks.armAsync() })
+    }
+
+    public nonisolated func recover(cradleConfirmed: Bool,
+                                    operator: String,
+                                    progress: @Sendable @escaping (String, Double) async -> Void) async throws -> Int {
+        guard cradleConfirmed else { throw RelayServerError.rejected("cradleRequired") }
+        guard await hooks.isEStopLatched() else {
+            throw RelayServerError.rejected("estopNotActive")
+        }
+        // Mac 에서 건(또는 출처 불명) E-stop 은 Mac 에서만 푼다.
+        guard await hooks.isEStopRemoteRecoverable() else {
+            throw RelayServerError.rejected("estopLocalRecoveryRequired")
+        }
+        return try await runEngageSequence(progress: progress,
+                                           failureReason: "recoverFailed",
+                                           action: { await self.hooks.recoverAsync() })
+    }
+
+    /// ARM / 복구 공통 — stage polling 으로 progress 를 내보내며 `action` 실행.
+    private nonisolated func runEngageSequence(
+        progress: @Sendable @escaping (String, Double) async -> Void,
+        failureReason: String,
+        action: @Sendable @escaping () async -> Bool
+    ) async throws -> Int {
         await progress("checkingChecklist", 0.1)
 
         // V297-4: ARM stage polling — TeleopChannel.armStage 의 실제 transition 을
@@ -125,7 +172,7 @@ public final class ConnectionStoreSafetyPort: RobotSafetyPort {
         }
 
         let start = Date()
-        let ok = await hooks.armAsync()
+        let ok = await action()
         let elapsed = Int(Date().timeIntervalSince(start) * 1000)
         // V297-5 MEDIUM-2: cancel + drain — stageTask 가 in-flight emit 을 끝까지 마치고
         // 종료하도록 .value await. 그 후 final "armed" / "failed" 호출 → 순서 보장.
@@ -134,7 +181,7 @@ public final class ConnectionStoreSafetyPort: RobotSafetyPort {
 
         if !ok {
             await progress("failed", 1.0)
-            throw RelayServerError.rejected("armFailed")
+            throw RelayServerError.rejected(failureReason)
         }
         // 최종 — armed (1.0). polling 이 engagingTorque/walkReadyPose 를 놓쳤어도
         // arm() 성공 종료 시 final state 는 항상 armed 로 표시.

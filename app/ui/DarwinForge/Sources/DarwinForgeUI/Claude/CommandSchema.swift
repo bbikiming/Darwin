@@ -105,6 +105,16 @@ public struct CommandPlan: Codable, Sendable {
         self.needs_confirmation = needs_confirmation
         self.confidence = confidence
     }
+
+    /// 실행 전에 사람의 승인이 필요한가.
+    ///
+    /// `needs_confirmation` 은 **모델이 쓴 값**이라 신뢰할 수 없다 — 모델 실수나
+    /// 채팅창에 붙여 넣은 텍스트 속 지시문 하나로 false 가 될 수 있다. 모터를
+    /// 움직이는 도구(`ForgeTool.movesMotors`)는 그 값과 무관하게 항상 승인을 받는다.
+    /// 긴급정지는 `movesMotors == false` 이므로 즉시 실행 경로가 유지된다.
+    public var requiresHumanApproval: Bool {
+        needs_confirmation || tool.movesMotors
+    }
 }
 
 /// 도구 인자 값 — JSON에서 string/int/double/bool 모두 받을 수 있도록.

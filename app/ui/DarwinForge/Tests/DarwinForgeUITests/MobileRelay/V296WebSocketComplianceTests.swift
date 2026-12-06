@@ -224,6 +224,36 @@ final class V296WebSocketComplianceTests: XCTestCase {
     // MARK: - V296-8: Upgrade/Connection 헤더 검증
 
     /// upgradeRequest helper 가 RFC 6455 §4.2.1 호환 요청을 생성한다.
+    // MARK: - payload 길이 디코드 (원격 크래시 회귀)
+
+    /// 64비트 길이의 최상위 비트가 선 프레임은 음수 길이로 해석되면 안 된다.
+    func testPayloadLength_64bitHighBitIsRejectedNotNegative() {
+        let bytes: [UInt8] = [0x81, 0xFF] + [UInt8](repeating: 0xFF, count: 8) + [0, 0, 0, 0]
+        XCTAssertEqual(WSChannel.decodePayloadLength(bytes), .tooLarge)
+        let minInt: [UInt8] = [0x81, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        XCTAssertEqual(WSChannel.decodePayloadLength(minInt), .tooLarge)
+    }
+
+    func testPayloadLength_64bitOverLimitRejected_exactLimitAccepted() {
+        func header(_ n: UInt64) -> [UInt8] {
+            [0x81, 127] + (0..<8).reversed().map { UInt8((n >> (UInt64($0) * 8)) & 0xFF) }
+        }
+        let max = UInt64(MobileRelayWebSocketServer.maxFrameSize)
+        XCTAssertEqual(WSChannel.decodePayloadLength(header(max + 1)), .tooLarge)
+        XCTAssertEqual(WSChannel.decodePayloadLength(header(max)),
+                       .ok(length: Int(max), headerSize: 10))
+    }
+
+    func testPayloadLength_shortAnd16bitForms() {
+        XCTAssertEqual(WSChannel.decodePayloadLength([0x81, 0x85]),
+                       .ok(length: 5, headerSize: 2))
+        XCTAssertEqual(WSChannel.decodePayloadLength([0x81, 126, 0x03, 0xE8]),
+                       .ok(length: 1000, headerSize: 4))
+        XCTAssertEqual(WSChannel.decodePayloadLength([0x81, 126, 0x03]), .incomplete)
+        XCTAssertEqual(WSChannel.decodePayloadLength([0x81, 127, 0, 0]), .incomplete)
+        XCTAssertEqual(WSChannel.decodePayloadLength([0x81]), .incomplete)
+    }
+
     func testV296_8_upgradeRequestHelper_fullHeaders() {
         let req = WSFrameTestHelper.upgradeRequest()
         let str = String(data: req, encoding: .utf8)!
