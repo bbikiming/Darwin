@@ -1,6 +1,14 @@
 import AppKit
 import SceneKit
 
+/// `InteractiveSceneView` 의 좌클릭 드래그를 가로채는 대상.
+public protocol SceneDragInterceptor: AnyObject {
+    /// 이 지점에서 드래그를 맡을 것이면 true (이후 move/end 가 온다).
+    func beginSceneDrag(at point: CGPoint, in view: SCNView) -> Bool
+    func continueSceneDrag(to point: CGPoint, in view: SCNView)
+    func endSceneDrag()
+}
+
 /// 커스텀 인터랙션을 가진 SCNView — Unity / Blender 스타일.
 ///
 /// **인터랙션**
@@ -190,16 +198,38 @@ public final class InteractiveSceneView: SCNView {
 
     // MARK: - Mouse
 
+    /// 좌클릭 드래그를 카메라보다 먼저 받을 대상(IK 핸들). 핸들을 집었을 때만 가로채고,
+    /// 빈 곳을 끌면 종전대로 카메라가 돈다.
+    public weak var dragInterceptor: SceneDragInterceptor?
+    private var interceptedDrag = false
+
     public override func mouseDown(with event: NSEvent) {
-        beginDrag(at: convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        if !spaceDown, let interceptor = dragInterceptor,
+           interceptor.beginSceneDrag(at: point, in: self) {
+            interceptedDrag = true
+            window?.makeFirstResponder(self)
+            return
+        }
+        beginDrag(at: point)
         if spaceDown { NSCursor.closedHand.push() }
     }
 
     public override func mouseDragged(with event: NSEvent) {
-        handleDrag(to: convert(event.locationInWindow, from: nil), forcePan: spaceDown)
+        let point = convert(event.locationInWindow, from: nil)
+        if interceptedDrag {
+            dragInterceptor?.continueSceneDrag(to: point, in: self)
+            return
+        }
+        handleDrag(to: point, forcePan: spaceDown)
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if interceptedDrag {
+            interceptedDrag = false
+            dragInterceptor?.endSceneDrag()
+            return
+        }
         endDrag()
         if spaceDown { NSCursor.pop() }
     }

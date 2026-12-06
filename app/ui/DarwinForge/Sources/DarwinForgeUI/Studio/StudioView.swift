@@ -13,6 +13,8 @@ public struct StudioView: View {
     @State private var pose: RobotPose = .walkReady
     @State private var selectedJoint: JointID? = .headPan
     @State private var liveApply: Bool = false
+    /// "좌우 함께" — 자세 편집기 슬라이더와 3D 뷰 IK 핸들이 함께 따른다.
+    @State private var mirrorEnabled: Bool = false
     @State private var lastError: String?
     @State private var showLiveApplyConfirm: Bool = false
     @State private var hasAcceptedLiveApply: Bool = false
@@ -351,7 +353,16 @@ public struct StudioView: View {
                          showAxes: true,
                          onMeshFallback: { fallback in meshFallback = fallback },
                          cameraController: camera,
-                         overlays: overlayStore.overlays)
+                         overlays: overlayStore.overlays,
+                         onPoseEdit: { edited, phase in
+                             // 끄는 동안은 화면만 갱신. 로봇으로는 손을 뗀 순간 한 번만 —
+                             // 슬라이더의 "편집 끝에만 발행" 규칙과 같다.
+                             pose = edited
+                             if phase == .ended, liveApply {
+                                 Task { await applyToHardware(edited) }
+                             }
+                         },
+                         ikMirror: mirrorEnabled)
                 .background(LinearGradient(
                     colors: [DFColor.canvas.opacity(DFOpacity.dim), DFColor.canvas],
                     startPoint: .top, endPoint: .bottom))
@@ -436,6 +447,7 @@ public struct StudioView: View {
                 selected: $selectedJoint,
                 states: store.lastTelemetry?.joints ?? store.jointStates,
                 liveApply: liveApply,
+                mirror: $mirrorEnabled,
                 onApplyToHardware: { p in Task { await applyToHardware(p) } }
             )
         }

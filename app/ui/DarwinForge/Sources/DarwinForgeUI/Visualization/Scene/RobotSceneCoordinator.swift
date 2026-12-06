@@ -2,6 +2,7 @@ import Combine
 import ForgeCore
 import SceneKit
 import SwiftUI
+import simd
 
 /// `RobotScene3D` 의 scene 그래프 소유자.
 ///
@@ -27,6 +28,38 @@ public final class RobotSceneCoordinator {
     private var lastPose: RobotPose = .center
     private var lastHighlight: JointID?
 
+    // MARK: IK 핸들 (손·발 끌기)
+    private let robotModel: BundledRobotModel.Loaded?
+    private let limbIK: LimbIK?
+    private let ikHandles = IKHandleOverlay()
+    /// 핸들을 끌어 자세가 바뀔 때 호출. nil 이면 이 화면은 자세 편집 불가 → 핸들 숨김.
+    var onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)? {
+        didSet { if (onPoseEdit == nil) != (oldValue == nil) { refreshOverlays() } }
+    }
+    /// 켜면 한쪽 팔다리를 끌 때 반대쪽이 좌우 대칭으로 따라온다.
+    var ikMirror = false
+    private var dragSession: IKDragSession?
+
+    private struct IKDragSession {
+        let handle: IKHandle
+        /// 드래그 시작 시 핸들의 scene 위치.
+        let startWorld: SCNVector3
+        /// 시작 시 화면 깊이(투영 z) — 커서를 같은 깊이의 평면 위로 되쏜다.
+        var depth: CGFloat
+        let startPose: RobotPose
+        /// 다리: 끄는 동안 유지할 발 방향.
+        let footOrientation: simd_quatd?
+    }
+
+    /// 진행 중인 드래그의 화면 깊이.
+    var dragDepth: CGFloat? { dragSession?.depth }
+
+    /// IK 핸들이 지금 쓸 수 있는 상태인가.
+    var ikHandlesActive: Bool {
+        currentOverlays.contains(.ikHandles) && onPoseEdit != nil
+            && limbIK != nil && rigSkeleton?.modelFrameNode != nil
+    }
+
     /// **v1.11.18.1 (2026-05-20)** — IMU tilt 적용용 wrapper 노드.
     /// 종전 (v1.11.18): root.eulerAngles 직접 set → MeshRig 의 ROS→SceneKit
     /// 좌표 변환 transform 이 덮어쓰여 robot 이 잘못 보임.
@@ -45,7 +78,14 @@ public final class RobotSceneCoordinator {
 
     /// **W2 (2026-06-11)**: 화면별 환경 프리셋 주입. 기본 `.studio`(= W1 값, 픽셀 동일).
     /// preset 은 빌드 시 고정 — 런타임 변경 미지원(코디네이터 재생성 비용 회피).
-    public init(preset: ScenePreset = .studio) {
+    public convenience init(preset: ScenePreset = .studio) {
+        self.init(preset: preset, model: BundledRobotModel.op2)
+    }
+
+    /// - Parameter model: 로봇 기구 모델(테스트 주입용). nil 이면 내장 리그 + IK 비활성.
+    init(preset: ScenePreset, model: BundledRobotModel.Loaded?) {
+        robotModel = model
+        limbIK = model.map { LimbIK(model: $0.model, shapes: $0.shapes) }
         let spec = SceneEnvironmentSpec.spec(for: preset)
         currentOverlays = RobotOverlaySet.defaults(for: preset)   // W3: 화면별 기본 오버레이.
         scene = SCNScene()
@@ -99,7 +139,7 @@ public final class RobotSceneCoordinator {
         // **v1.11.18.1**: tiltNode wrapper 도입 — IMU 기울기 적용을 별도 노드로 분리.
         tiltNode = SCNNode()
         scene.rootNode.addChildNode(tiltNode)
-        if let mr = try? MeshRig() {
+        if let mr = try? MeshRig(model: model) {
             meshRig = mr
             primitiveRig = nil
             usingMeshFallback = false
@@ -117,6 +157,7 @@ public final class RobotSceneCoordinator {
         // **W3**: 오버레이 root 를 scene root 직속으로(tilt 바깥). 오버레이 노드는
         // rig 의 절대 world 좌표를 직접 쓰므로 tiltNode 자식이면 이중 적용된다.
         scene.rootNode.addChildNode(overlayLayer.root)
+        scene.rootNode.addChildNode(ikHandles.container)
 
         traceNode = SCNNode()
         scene.rootNode.addChildNode(traceNode)
@@ -176,6 +217,8 @@ public final class RobotSceneCoordinator {
         let changed = overlays != currentOverlays || data != currentOverlayData
         currentOverlays = overlays
         currentOverlayData = data
+        // 발 고정은 IK 핸들이 켜져 있을 때만 의미가 있다.
+        meshRig?.setFeetPlanted(overlays.contains(.footLock) && overlays.contains(.ikHandles))
         if changed { refreshOverlays() }
     }
 
@@ -186,7 +229,89 @@ public final class RobotSceneCoordinator {
                             pose: lastPose,
                             highlight: lastHighlight,
                             data: currentOverlayData,
-                            rig: rig)
+                            rig: rig,
+                            model: robotModel)
+        ikHandles.setEnabled(ikHandlesActive, footLock: meshRig?.feetArePlanted ?? false)
+        ikHandles.update(rig: rig, pose: lastPose, ik: limbIK)
+    }
+
+    // MARK: - IK 핸들 드래그
+
+    /// 화면 좌표에서 집힌 핸들 (없으면 nil).
+    func ikHandle(at point: CGPoint, in view: SCNView) -> IKHandle? {
+        guard ikHandlesActive else { return nil }
+        let hits = view.hitTest(point, options: [
+            .rootNode: ikHandles.container,
+            .searchMode: SCNHitTestSearchMode.all.rawValue,
+            .ignoreHiddenNodes: true,
+        ])
+        for hit in hits {
+            if let handle = ikHandles.handle(for: hit.node) { return handle }
+        }
+        return nil
+    }
+
+    /// 핸들 드래그 시작 — 뷰 없이도 호출 가능(테스트).
+    @discardableResult
+    func beginHandleDrag(_ handle: IKHandle, depth: CGFloat = 0) -> Bool {
+        guard ikHandlesActive, ikHandles.visibleHandles.contains(handle),
+              let node = ikHandles.node(for: handle), let ik = limbIK else { return false }
+        var footOrientation: simd_quatd?
+        if case .limb(let limb) = handle, limb.isLeg {
+            footOrientation = simd_quatd(
+                IKSolver.rotation(of: ik.effectorTransform(pose: lastPose, limb: limb)))
+        }
+        dragSession = IKDragSession(handle: handle, startWorld: node.worldPosition, depth: depth,
+                                    startPose: lastPose, footOrientation: footOrientation)
+        ikHandles.setActive(handle)
+        return true
+    }
+
+    /// 핸들을 scene 좌표 `world` 로 끈다. 풀린 자세는 `onPoseEdit(.changed)` 로 나간다.
+    func moveHandleDrag(toWorld world: SCNVector3) {
+        guard let session = dragSession, let ik = limbIK,
+              let frame = rigSkeleton?.modelFrameNode else { return }
+        var next: RobotPose?
+        switch session.handle {
+        case .limb(let limb):
+            let t = frame.convertPosition(world, from: nil)
+            let target = SIMD3(Double(t.x), Double(t.y), Double(t.z))
+            // 닿지 않으면 가장 가까운 자세 — 손이 목표 쪽으로 끝까지 뻗는다.
+            var pose = ik.solve(pose: lastPose, limb: limb, target: target,
+                                orientation: session.footOrientation).pose
+            if ikMirror { pose = ik.mirroring(limb, in: pose) }
+            next = pose
+        case .pelvis:
+            // 발은 제자리, 몸통을 시작점 대비 이동량만큼. 누적 오차가 없도록 항상
+            // 드래그 시작 자세에서 다시 푼다.
+            let d = SCNVector3(world.x - session.startWorld.x,
+                               world.y - session.startWorld.y,
+                               world.z - session.startWorld.z)
+            let local = frame.convertVector(d, from: nil)
+            let solution = ik.shiftBody(pose: session.startPose,
+                                        by: SIMD3(Double(local.x), Double(local.y), Double(local.z)))
+            // 발이 떨어져야만 가능한 위치면 무시 — 마지막으로 가능했던 자세 유지.
+            if solution.reached { next = solution.pose }
+        }
+        guard let pose = next, pose != lastPose else { return }
+        applyPose(pose)                    // 즉시 미리보기(상위 상태 갱신을 기다리지 않는다).
+        onPoseEdit?(pose, .changed)
+    }
+
+    func endHandleDrag() {
+        guard dragSession != nil else { return }
+        dragSession = nil
+        ikHandles.setActive(nil)
+        onPoseEdit?(lastPose, .ended)
+    }
+
+    /// 테스트 전용 — STL 리그 접근.
+    var testRig: MeshRig? { meshRig }
+
+    /// 현재 화면의 핸들 scene 위치 (테스트·진단용).
+    func ikHandleWorldPosition(_ handle: IKHandle) -> SCNVector3? {
+        guard ikHandles.visibleHandles.contains(handle) else { return nil }
+        return ikHandles.node(for: handle)?.worldPosition
     }
 
     /// 2026-05-17 perf audit fix: pool 재사용 — alloc 0.
@@ -261,4 +386,28 @@ public final class RobotSceneCoordinator {
         let pitchRad = CGFloat(safePitch * .pi / 180.0)
         tiltNode.eulerAngles = SCNVector3(x: pitchRad, y: 0, z: rollRad)
     }
+}
+
+/// 핸들 드래그로 자세가 바뀌는 단계.
+public enum PoseEditPhase: Sendable {
+    /// 끄는 중 — 화면 미리보기만. 로봇으로 보내지 않는다.
+    case changed
+    /// 손을 뗌 — 확정. 실시간 반영이 켜져 있으면 이때 한 번 보낸다.
+    case ended
+}
+
+extension RobotSceneCoordinator: SceneDragInterceptor {
+    public func beginSceneDrag(at point: CGPoint, in view: SCNView) -> Bool {
+        guard let handle = ikHandle(at: point, in: view),
+              let node = ikHandleWorldPosition(handle) else { return false }
+        // 핸들의 화면 깊이를 기억 — 커서를 카메라와 평행한 그 평면 위로 되쏜다.
+        return beginHandleDrag(handle, depth: view.projectPoint(node).z)
+    }
+
+    public func continueSceneDrag(to point: CGPoint, in view: SCNView) {
+        guard let depth = dragDepth else { return }
+        moveHandleDrag(toWorld: view.unprojectPoint(SCNVector3(point.x, point.y, depth)))
+    }
+
+    public func endSceneDrag() { endHandleDrag() }
 }

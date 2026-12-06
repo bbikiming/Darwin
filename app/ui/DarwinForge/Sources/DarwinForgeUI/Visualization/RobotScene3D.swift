@@ -37,6 +37,11 @@ public struct RobotScene3D: NSViewRepresentable {
     public let overlays: RobotOverlaySet?
     /// **W3**: 오버레이가 소비할 외부 텔레메트리(FSR·ZMP verdict 등). nil 이면 휴리스틱.
     public let overlayData: SceneOverlayData?
+    /// IK 핸들을 끌어 자세가 바뀔 때 호출. nil(기본)이면 핸들이 나타나지 않는다 —
+    /// 자세를 편집할 수 있는 화면(스튜디오)만 넘긴다.
+    public let onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)?
+    /// 한쪽을 끌면 반대쪽이 좌우 대칭으로 따라오게 한다.
+    public let ikMirror: Bool
 
     public init(pose: RobotPose,
                 footTrace: [SIMD3<Double>] = [],
@@ -48,7 +53,11 @@ public struct RobotScene3D: NSViewRepresentable {
                 imuPitchDeg: Double = 0,
                 preset: ScenePreset = .studio,
                 overlays: RobotOverlaySet? = nil,
-                overlayData: SceneOverlayData? = nil) {
+                overlayData: SceneOverlayData? = nil,
+                onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)? = nil,
+                ikMirror: Bool = false) {
+        self.onPoseEdit = onPoseEdit
+        self.ikMirror = ikMirror
         self.pose = pose
         self.footTrace = footTrace
         self.highlight = highlight
@@ -81,6 +90,9 @@ public struct RobotScene3D: NSViewRepresentable {
         view.preferredFramesPerSecond = 30
         view.pointOfView = context.coordinator.cameraNode
         view.applyCamera()                         // orbit state → 카메라 적용
+        view.dragInterceptor = context.coordinator  // IK 핸들이 카메라보다 먼저 드래그를 받는다.
+        context.coordinator.onPoseEdit = onPoseEdit
+        context.coordinator.ikMirror = ikMirror
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3: pose 전 주입.
         context.coordinator.applyPose(pose)
         context.coordinator.applyFootTrace(footTrace)
@@ -100,6 +112,8 @@ public struct RobotScene3D: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: InteractiveSceneView, context: Context) {
+        context.coordinator.onPoseEdit = onPoseEdit
+        context.coordinator.ikMirror = ikMirror
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3.
         context.coordinator.applyPose(pose)
         context.coordinator.applyFootTrace(footTrace)

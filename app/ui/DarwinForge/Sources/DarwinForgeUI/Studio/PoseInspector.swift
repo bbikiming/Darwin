@@ -13,13 +13,20 @@ public struct PoseInspector: View {
     public let onApplyToHardware: (RobotPose) -> Void
 
     @EnvironmentObject var store: ConnectionStore
-    @State private var mirrorEnabled: Bool = false
+    @State private var mirrorLocal: Bool = false
+    /// "좌우 함께" 상태를 바깥(스튜디오)과 공유할 때의 바인딩 — 3D 뷰의 IK 핸들도
+    /// 같은 스위치를 따른다. nil 이면 인스펙터 내부 상태만 쓴다.
+    private let mirrorExternal: Binding<Bool>?
+    private var mirrorEnabled: Bool { mirrorExternal?.wrappedValue ?? mirrorLocal }
+    private var mirrorBinding: Binding<Bool> { mirrorExternal ?? $mirrorLocal }
 
     public init(pose: Binding<RobotPose>,
                 selected: Binding<JointID?>,
                 states: [JointID: JointState] = [:],
                 liveApply: Bool = false,
+                mirror: Binding<Bool>? = nil,
                 onApplyToHardware: @escaping (RobotPose) -> Void) {
+        self.mirrorExternal = mirror
         self._pose = pose
         self._selected = selected
         self.states = states
@@ -71,7 +78,7 @@ public struct PoseInspector: View {
             }
 
             HStack(spacing: DFSpace.sm) {
-                Toggle("좌우 함께", isOn: $mirrorEnabled)
+                Toggle("좌우 함께", isOn: mirrorBinding)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .help("오른쪽 슬라이더를 움직이면 왼쪽도 거울처럼 같이 움직여요")
