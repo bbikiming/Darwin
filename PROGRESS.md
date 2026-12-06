@@ -282,6 +282,65 @@ PR #2 (Remote Teleop v1 PRD) + PR #3 (커뮤니티 모션 DB + Walk Lab 슬라�
 
 주의: PROGRESS.md의 과거 'NN tests' 수치는 스프린트별 누적 기록이며 워크스페이스 단일 합계가 아니다. 그라운드트루스는 위 382(Rust 실측)/3577 선언(Swift, 통과 수 unverified)를 사용.
 
+## 보안 하드닝 + 모델 엔진 (2026-12-06)
+
+전체 검수(네트워크 · Rust FFI/파서 · 시크릿/AI 연동 · 기능 현황) 후, 테스트로 검증 가능한
+결함 수정과 3D 모델 엔진 개선을 반영. 앱 버전은 1.24.0 유지. **실기(로봇) 검증은 하지 않았다.**
+
+### 보안 수정 (9건, 각 회귀 테스트 포함)
+
+| 영역 | 종전 | 수정 |
+|------|------|------|
+| MobileRelay WebSocket | 64비트 길이가 음수로 해석 → 페어링 전 14바이트 프레임으로 앱 크래시 | 부호 없는 값으로 읽고 상한 검사 후 변환 |
+| 대화 탭 (LLM) | 모델이 `needs_confirmation:false` 로 답하면 승인 없이 토크 ON | `movesMotors` 도구는 모델 응답과 무관하게 승인 요구 (긴급정지는 즉시) |
+| 릴레이 모션 | `label` 만 검사하고 `slot` 은 그대로 실행 | 서버 고정 (label→slot) 표, 불일치 거부 |
+| 자기충돌 검사 (Rust) | raw 값 그대로 각도 계산 — 상위 비트로 무릎 역꺾임 통과 | 플레이어와 같은 12비트 마스크·플래그 해석 |
+| MCP `commit` | `slot: 266` → 슬롯 10 으로 절단 | 정수 인자 범위 검사 |
+| E-stop 원격 해제 | `pilot.arm` 한 통으로 Mac 의 E-stop 이 풀리고 재토크 | ARM 은 래치 중 거부. 복구는 `pilot.recover` + **릴레이가 건 E-stop 만** |
+| UDP 텔레메트리 17371 | 발신지 무검사 — 전압·IMU·낙상 위조 가능 | 세션 로봇 IP 만 수신, 그 외 fail-closed |
+| MCP `commit` 예약 슬롯 | `force`/`no_backup` 으로 공식 슬롯(자동 기립 10·11 등) 덮어쓰기 | 공식 카탈로그 16슬롯 기록 불가, 백업 항상 |
+| 보행 분석 `claude` 호출 | 도구·MCP·전역 권한을 그대로 상속 | `--tools ""` · `--strict-mcp-config` · 빈 작업 디렉터리 |
+
+### 모델 엔진 A — URDF 기반 (`ForgeCore/Model`, `Visualization/Model`)
+
+- `XacroExpander` / `RobotModel` — `vendor/robotis-op2-common/urdf` 를 ROS 없이 직접 읽는다.
+  앱 번들 사본은 `Resources/URDF` (vendor 와 바이트 일치를 테스트로 고정).
+- `MeshRig` 가 모델에서 뼈대를 만든다. 내장(하드코딩) 값은 폴백으로 남기고 두 경로의 16관절
+  일치를 테스트로 고정. **발목 4관절이 이제 화면에서 움직인다** (종전 고정).
+- 무게중심: 21링크 전체 질량(URDF) × mesh 부피 중심. URDF 의 inertial origin·관성 텐서는
+  placeholder 라 쓰지 않는다.
+- 자기충돌 표시: 링크 경계 상자(OBB) SAT 검사. 인접 쌍 + 기준 자세에서 겹치는 쌍 제외,
+  8 mm 이하 겹침 무시("확실히 겹침"만). 오버레이 "자기충돌 표시" (기본 꺼짐).
+- **뷰어 전용** — 모션 전송 전 검증(Rust `self_collision` 규칙 4개)에는 아직 연결되지 않았다.
+
+### 모델 엔진 B — IK 핸들 (스튜디오)
+
+- `IKSolver` (DLS) / `LimbIK` — 팔은 손끝 위치(3DOF), 다리는 발목 위치 + 발 방향 유지(6DOF).
+  관절 한계(`JointID.degreeLimits`) 준수, 닿지 않으면 가장 가까운 자세.
+- 오버레이 "IK 핸들 (손·발 끌기)" · "발 고정 (골반 끌기)". "좌우 함께" 스위치를 슬라이더와 공유.
+- 끄는 동안은 미리보기만, 실시간 반영이 켜져 있으면 손을 뗀 순간 1회 발행.
+- 바닥 접지: 가장 낮은 발바닥이 y=0 에 닿도록 루트 높이 자동 보정 (이 리그를 쓰는 전 화면).
+
+### 통계 (2026-12-06 실측)
+
+| 항목 | 값 | 근거 |
+|------|-----|------|
+| Swift tests | **3696 실행 / 실패 0 / 스킵 3** | `swift test --package-path app/ui/DarwinForge` (serial) |
+| Rust workspace tests | **388 통과** (+ doc-test 2 ignored) | `cargo test --workspace` |
+| Rust 게이트 | `cargo fmt --check` · `clippy --lib -D warnings` 통과 | 로컬 실행 |
+| UI 토큰 린트 | 이번 변경이 추가한 위반 0 (baseline 자체는 이미 +969 초과 상태) | `scripts/check_ui_tokens.sh` |
+| SwiftLint | 미실행 (로컬 미설치) | — |
+
+### 남은 보안 항목 (미수정 — 설계·실기 판단 필요)
+
+1. **로봇 TCP 5530 무인증 개방** — 설정 스크립트가 `socat tcp-l:5530` 을 전 인터페이스·부팅 자동 실행으로 설치.
+2. 릴레이 페어링 코드 평문 (6자리·무만료·`ws://`·UserDefaults).
+3. `motionPlaySlot` 이 버스 락 밖에서 실행 (IMU 폴·E-stop 과 동일 직렬선 경합).
+4. MCP `commit` 이 vendored 공식 `motion_4096.bin` 을 직접 수정, `single_foot_ok` 를 호출 모델이 켬.
+5. SSH `accept-new` + mDNS 자동 호스트 선택 + sudo 비밀번호 전달.
+6. 속도 제한 부재 (`clamp_speed` 미사용, `play_time:0` 통과), 미등록 슬롯 Safe 취급, Rust E-stop 이 재생 취소 안 함.
+7. `ClaudeCommander`(대화 탭)에 도구 제한 없음 + `--bare` 와 `/login` 안내 불일치.
+
 ## 다음 단계 (사용자 결정)
 
 1. **App Store 재제출** — 코드는 P0/P1 시나리오 B까지 완료(`8d62550`·`be8ab20`·`48365e4`·`8cee624`). 잔여 = 개발자 포털(새 App ID·provisioning profile 재발급·App Store Connect 새 앱 레코드)·아카이브 실기 검증·데모 영상. 플랜 `docs/app-review/2026-06-13-pass-master-plan.md`.

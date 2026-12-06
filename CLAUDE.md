@@ -68,6 +68,11 @@ MainActor concurrency patterns), builds the Rust vendor lib, then `swift build` 
   `DarwinForgeUI`, `ForgeCore` (Swift wrapper over `CForgeCore` FFI). UI features
   under `Sources/DarwinForgeUI/` (Connection, WalkLab, Studio, Teach, Pilot,
   MobileRelay, Synth, Motion, Conversation, …).
+  - Robot model: `Sources/ForgeCore/Model/` (URDF/xacro loader, FK, link shapes,
+    box self-collision, DLS IK) is pure Swift with no SceneKit. The viewer rig
+    (`Visualization/MeshRig.swift`) is built from it via `Visualization/Model/BundledRobotModel`.
+    `Resources/URDF/` is a copy of `vendor/robotis-op2-common/urdf/` — keep them
+    byte-identical (`RobotModelRigTests` enforces it).
 - `app/mobile/DarwinForgeMobile/` — iOS companion (XcodeGen `project.yml`,
   SwiftPM Sources/Tests). Relays cockpit telemetry/control over a WebSocket relay to
   the Mac app. Build IPA via `app/mobile/.../Xcode/` ExportOptions plists.
