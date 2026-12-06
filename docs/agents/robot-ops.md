@@ -93,7 +93,7 @@ bash ../../scripts/agent/audio-cues-check.sh   # 무결성 게이트
 ### 3.2 온보드 펌웨어
 
 ```bash
-FW=/Users/bbikiming/Documents/vibe_coding/Darwin-gen2-wireless/firmware-patches/walklab-brokerage
+FW="$(dirname "$(git rev-parse --show-toplevel)")/Darwin-gen2-wireless/firmware-patches/walklab-brokerage"
 
 # ① 호스트 게이트 — 로봇 없이 도는 가장 싼 검증. 여기서 막으면 로봇을 안 건드려도 된다
 make -C $FW/tests

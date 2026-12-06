@@ -27,7 +27,9 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MAIN="$(cd "$HERE/../.." && pwd)"
-FW_REPO="${DF_FW_REPO:-/Users/bbikiming/Documents/vibe_coding/Darwin-gen2-wireless}"
+# 정본 워크트리는 이 리포의 형제 디렉터리다. 절대경로를 박아 두면 리포를 옮길 때
+# (Documents → /Volumes/DATA) 진단 자체가 거짓 FAIL 을 낸다.
+FW_REPO="${DF_FW_REPO:-$(dirname "$MAIN")/Darwin-gen2-wireless}"
 FW_DIR="$FW_REPO/firmware-patches/walklab-brokerage"
 
 WITH_ROBOT=0; FULL=0; JSON=0
