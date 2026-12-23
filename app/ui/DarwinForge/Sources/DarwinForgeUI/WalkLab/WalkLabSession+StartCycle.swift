@@ -85,7 +85,7 @@ extension WalkLabSession {
             let f = WalkPreflightFailure(cause: .noConnection)
             lastPreflightFailure = f
             startBlockedReason = f.diagnosticCode  // v1.11.24 audit iter2-D
-            lastRobotEvent = "🛑 시뮬레이션만 — 로봇 미연결. \(preset.label) 보행 신호는 송출 안 됨. 사이드바에서 연결 후 재시도"
+            lastRobotEvent = "🛑 드라이런만 — 로봇 미연결. \(preset.label) 보행 신호는 송출 안 됨. 사이드바에서 연결 후 재시도"
             // v1.12.2 (Codex P1-5) — quickPreflight 통과 후라도 race 로 bus 가 사라진
             // 시점 추적용. 사용자가 "preflight 통과인데 왜 모터 안 움직이지?" 답 가능.
             harness.record(

@@ -160,10 +160,10 @@ public final class IntentDispatcher: ObservableObject {
                         speak: speakForPose(r, displayName: fallback.displayName, fallbackFrom: id)
                     )
                 }
-                // **사이클 122 (audit #17, P0)**: bus nil → [시뮬] prefix 명시.
+                // **사이클 122 (audit #17, P0)**: bus nil → [드라이런] prefix 명시.
                 // 종전 "적용했어요" → 사용자가 실 robot 동작으로 오해. 실 송출은 안 함.
                 return ExecutionResult(
-                    speak: "[시뮬] '\(id)' 정확한 ID 가 없어 '\(fallback.displayName)' 으로 미리보기 (실 robot 미연결)."
+                    speak: "\(KoreanUX.Mode.dryRunTag) '\(id)' 정확한 ID 가 없어 '\(fallback.displayName)' 으로 미리보기 (실 robot 미연결)."
                 )
             }
             throw DispatcherError.invalidArgs("자세 '\(id)' 를 찾지 못했어요")
@@ -172,9 +172,9 @@ public final class IntentDispatcher: ObservableObject {
             let r = await store.applyPoseSmoothly(named.pose)
             return ExecutionResult(speak: speakForPose(r, displayName: named.displayName, description: named.description))
         }
-        // **사이클 122 (audit #17, P0)**: bus nil → [시뮬] prefix 명시.
+        // **사이클 122 (audit #17, P0)**: bus nil → [드라이런] prefix 명시.
         return ExecutionResult(
-            speak: "[시뮬] 자세 '\(named.displayName)' 미리보기 (실 robot 미연결) — \(named.description)"
+            speak: "\(KoreanUX.Mode.dryRunTag) 자세 '\(named.displayName)' 미리보기 (실 robot 미연결) — \(named.description)"
         )
     }
 
@@ -189,7 +189,7 @@ public final class IntentDispatcher: ObservableObject {
         case .partialFailure:
             return "\(prefix)⚠ '\(displayName)' 부분 완료 — \(r.userMessage)"
         case .notConnected:
-            return "\(prefix)ℹ '\(displayName)' 시뮬 미리보기만 진행 (실 로봇 미연결)"
+            return "\(prefix)ℹ '\(displayName)' 기구학 미리보기만 진행 (실 로봇 미연결 — 명령 미전송)"
         case .rejected, .cancelled, .writeFailed, .criticalLoad:
             return "\(prefix)✗ '\(displayName)' 실패 — \(r.userMessage)"
         }
@@ -345,7 +345,7 @@ public final class IntentDispatcher: ObservableObject {
     private func runPing(args: [String: ArgValue]) async throws -> ExecutionResult {
         let id = args["id"]?.intValue ?? 200
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요. 시뮬 모드에서는 ping을 보낼 수 없어요.")
+            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요. 드라이런 모드에서는 ping을 보낼 수 없어요.")
         }
         do {
             try bus.ping(id: UInt8(clamping: id))
@@ -360,7 +360,7 @@ public final class IntentDispatcher: ObservableObject {
         let lo = UInt8(clamping: args["lo"]?.intValue ?? 1)
         let hi = UInt8(clamping: args["hi"]?.intValue ?? 20)
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요. 시뮬 모드에서는 스캔할 수 없어요.")
+            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요. 드라이런 모드에서는 스캔할 수 없어요.")
         }
         do {
             let ids = try bus.scan(lo: lo, hi: hi).map(Int.init)
@@ -456,7 +456,7 @@ public final class IntentDispatcher: ObservableObject {
         let (clipped, wasClipped) = SafetyLimits.clipJointPosition(rawPos)
         guard let bus = connectionStore?.bus else {
             return ExecutionResult(
-                speak: "[시뮬] \(KoreanUX.JointName.from(rawId: id))을(를) \(clipped)으로 보낼 거예요. 실 로봇 연결 후 진행돼요.",
+                speak: "\(KoreanUX.Mode.dryRunTag) \(KoreanUX.JointName.from(rawId: id))을(를) \(clipped)으로 보낼 거예요. 실 로봇 연결 후 진행돼요.",
                 wasClipped: wasClipped
             )
         }
@@ -477,7 +477,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runJointTorque(args: [String: ArgValue]) async throws -> ExecutionResult {
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아 시뮬만 했어요.")
+            return ExecutionResult(speak: "로봇이 연결되어 있지 않아 토크 명령을 보내지 않았어요.")
         }
         let enable = args["enable"]?.boolValue ?? true
         if let target = args["id"]?.stringValue, target.lowercased() == "all" {
@@ -496,7 +496,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runWakeUp() async throws -> ExecutionResult {
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "[시뮬] " + KoreanUX.Motion.wakeUpStart)
+            return ExecutionResult(speak: KoreanUX.Mode.dryRunTag + " " + KoreanUX.Motion.wakeUpStart)
         }
         try setTorqueAll(bus: bus, enable: true)
         return ExecutionResult(speak: KoreanUX.Motion.wakeUpDone)
@@ -504,7 +504,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runSleep() async throws -> ExecutionResult {
         guard connectionStore?.bus != nil else {
-            return ExecutionResult(speak: "[시뮬] " + KoreanUX.Motion.sleepStart)
+            return ExecutionResult(speak: KoreanUX.Mode.dryRunTag + " " + KoreanUX.Motion.sleepStart)
         }
         // V288-3: fireEmergencyStop SSoT 경유 (walk cancel + torque OFF + dxlPower=false chain).
         _ = await fireEmergencyStop()

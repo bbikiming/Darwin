@@ -77,8 +77,11 @@ final class StudioConnectionStateBadgeTests: XCTestCase {
     /// **유기 검증 #6**: 한국어 라벨 명료성 — VoiceOver / 시각 라벨 모두 사용자 의도 전달.
     func testKoreanLabelsConvey() {
         let sim = StudioConnectionStateBadge.resolve(hasBus: false, liveApply: false)!
-        XCTAssertEqual(sim.koreanLabel, "시뮬레이션")
-        XCTAssertTrue(sim.accessibilityLabel.contains("시뮬레이션"))
+        // A03: 버스 미연결 = 명령 미전송 + 기구학 미리보기. "시뮬레이션" 이라 부르지 않는다.
+        XCTAssertEqual(sim.koreanLabel, "드라이런 · 기구학 미리보기")
+        XCTAssertTrue(sim.accessibilityLabel.contains("드라이런"))
+        XCTAssertTrue(sim.accessibilityLabel.contains("명령 미전송"))
+        XCTAssertFalse(sim.accessibilityLabel.contains("시뮬"))
 
         let real = StudioConnectionStateBadge.resolve(hasBus: true, liveApply: true)!
         XCTAssertEqual(real.koreanLabel, "실 로봇 적용됨")

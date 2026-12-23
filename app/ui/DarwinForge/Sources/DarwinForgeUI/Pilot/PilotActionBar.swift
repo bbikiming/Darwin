@@ -171,7 +171,7 @@ public struct PilotActionBar: View {
             return "🤖 ROBOTIS 데모가 USB 점유 중 — 수동 모드로 전환해야 송출 가능"
         }
         if isSimMode {
-            return "시뮬 미리보기 — 실 로봇 미연결 (자세 미리보기만)"
+            return "드라이런 — 실 로봇 미연결 (자세 기구학 미리보기만)"
         }
         if gate.armed {
             return "키 1..7 / 클릭 — 7 페이지 송출 가능"

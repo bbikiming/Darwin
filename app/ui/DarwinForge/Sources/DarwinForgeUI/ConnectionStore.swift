@@ -1208,7 +1208,7 @@ public final class ConnectionStore: ObservableObject {
             case .partialFailure(let p, let s, let t, let sample):
                 let suffix = sample.map { " · 예: \($0)" } ?? ""
                 return "상체 부분 실패 — 위치 \(p)개·속도 \(s)개 (관절 총 \(t))\(suffix)"
-            case .notConnected:                    return "실 로봇 미연결 — 시뮬 미리보기만 실행됨"
+            case .notConnected:                    return "실 로봇 미연결 — 명령 미전송, 기구학 미리보기만 실행됨"
             case .rejected(let reason):            return reason
             case .cancelled:                       return "동작이 중단됐어요"
             case .writeFailed(let p, let s, let t, let sample):

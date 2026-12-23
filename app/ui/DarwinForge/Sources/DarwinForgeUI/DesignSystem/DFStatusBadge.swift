@@ -30,7 +30,8 @@ import SwiftUI
 public enum DFStatusBadge: String, Sendable, Hashable, CaseIterable {
     /// 실제 로봇에 송출 / 적용됨. 사용자가 신뢰할 수 있는 결정 신호.
     case appliedToRobot
-    /// 시뮬레이션만 — Mac sparse engine / Onboard 미송신 / sim trial.
+    /// 드라이런 — 실 로봇으로 명령 미전송, 화면은 기구학 미리보기 (물리 시뮬레이션 아님).
+    /// case 이름은 호출부 호환을 위해 유지.
     case simulationOnly
     /// 추정 진행 — Task.sleep timer 기반, 실 robot stage polling 안 함.
     case estimatedProgress
@@ -49,7 +50,7 @@ public enum DFStatusBadge: String, Sendable, Hashable, CaseIterable {
     public var koreanLabel: String {
         switch self {
         case .appliedToRobot:     return "실 로봇 적용됨"
-        case .simulationOnly:     return "시뮬레이션"
+        case .simulationOnly:     return KoreanUX.Mode.simulation
         case .estimatedProgress:  return "추정 진행"
         case .previewOnly:        return "Preview only"
         case .unverified:         return "미검증"
@@ -93,7 +94,7 @@ public enum DFStatusBadge: String, Sendable, Hashable, CaseIterable {
         case .appliedToRobot:
             return "상태: 실 로봇에 적용됨 — 사용자가 신뢰할 수 있는 결과"
         case .simulationOnly:
-            return "상태: 시뮬레이션 — 실 로봇 송출 없음"
+            return "상태: 드라이런 — 실 로봇으로 명령 미전송, 화면은 기구학 미리보기"
         case .estimatedProgress:
             return "상태: 추정 진행 — 실 로봇 단계 확인 안 됨"
         case .previewOnly:

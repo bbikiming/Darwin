@@ -299,7 +299,7 @@ public struct PilotDpad: View {
             Task { @MainActor in
                 let r = await store.applyPoseSmoothly(.walkReady)
                 if case .notConnected = r {
-                    showUnavailableToast("Stop 시뮬 — 실 로봇 미연결 (walkReady 시각만)")
+                    showUnavailableToast("Stop 드라이런 — 실 로봇 미연결 (walkReady 시각만)")
                 }
             }
             return

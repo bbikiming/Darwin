@@ -72,11 +72,19 @@ public enum KoreanUX {
     // MARK: - 모드 / 연결
 
     public enum Mode {
-        public static let simulation = "시뮬"
+        // 버스 미연결 상태를 "시뮬레이션" 이라 부르지 않는다 (A03, 2026-12).
+        // 이 상태에서 앱은 명령을 보내지 않고 목표 관절각을 3D 모델에 그릴 뿐이다 —
+        // 동역학·접촉·중력 계산이 없으므로 "시뮬에서 됐다" 가 실기에서 된다는 근거가
+        // 되지 못한다. 식별자(`simulation`, `.simulationOnly`)는 호출부 호환을 위해 유지.
+        public static let simulation = "드라이런 · 기구학 미리보기"
         public static let hardware = "실기"
         public static let offline = "오프라인"
 
-        public static let simulationDescription = "안전한 시뮬레이션 모드 — 실 로봇으로 명령이 가지 않아요"
+        /// 대화 응답 앞에 붙는 표식 — 실 로봇으로 나간 명령이 아님을 표시.
+        public static let dryRunTag = "[드라이런]"
+
+        public static let simulationDescription =
+            "드라이런 — 명령이 실 로봇으로 전송되지 않아요. 화면은 물리 계산 없이 관절 각도만 그리는 기구학 미리보기예요"
         public static let hardwareDescription = "실 로봇 모드 — 명령이 그대로 USB로 전송돼요"
         public static let offlineDescription = "USB 케이블이 연결되지 않았어요"
     }

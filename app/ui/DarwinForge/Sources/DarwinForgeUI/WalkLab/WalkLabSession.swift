@@ -1001,7 +1001,7 @@ public final class WalkLabSession {
         if store?.bus == nil {
             checks.append(.init(label: "로봇 연결",
                                 state: .info,
-                                detail: "시뮬 모드 — 실 로봇 미연결"))
+                                detail: "드라이런 모드 — 실 로봇 미연결, 명령 미전송"))
         } else {
             checks.append(.init(label: "로봇 연결", state: .pass,
                                 detail: "USB / 네트워크 연결됨"))
@@ -1015,7 +1015,7 @@ public final class WalkLabSession {
                                 detail: "정비 스탠드 거치 후 '거치됨' 체크 필요"))
         } else {
             checks.append(.init(label: "L1 거치", state: .info,
-                                detail: "시뮬 모드 — 거치 확인 불필요"))
+                                detail: "드라이런 모드 — 거치 확인 불필요"))
         }
 
         // L0 — 배터리 voltage (실 로봇 연결 시만)
@@ -1681,7 +1681,7 @@ public final class WalkLabSession {
     /// extension 의 idle branch helper 가 본 method 호출 필요.
     internal func sendRobotPose(_ pose: RobotPose, eventLabel: String) {
         guard let store = store, store.bus != nil else {
-            lastRobotEvent = "ℹ️ 시뮬 모드 — 로봇 미연결 (\(eventLabel))"
+            lastRobotEvent = "ℹ️ 드라이런 모드 — 로봇 미연결, 명령 미전송 (\(eventLabel))"
             return
         }
         guard cradleConfirmed else {

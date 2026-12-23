@@ -110,7 +110,7 @@ public final class TeleopChannel: ObservableObject {
             // Codex 2차 권고: sim 에서는 gate.arm() 호출하지 않음.
             // sendMotion 이 isSimOnly 분기에서 gate.allowMotion 우회.
             armStage = .simReady
-            lastToast = "시뮬 모드 — ARM 불필요, 버튼 누르면 미리보기"
+            lastToast = "드라이런 모드 — ARM 불필요, 버튼 누르면 기구학 미리보기"
             lastError = nil
             return
         }
@@ -239,7 +239,7 @@ public final class TeleopChannel: ObservableObject {
         case .notConnected:
             // 시뮬 fallback — 위 isSimOnly 분기에서 처리됐어야 함.
             armStage = .simReady
-            lastToast = "시뮬 모드 — ARM 불필요"
+            lastToast = "드라이런 모드 — ARM 불필요"
         case .rejected(let reason):
             lastError = "ARM 거부 — \(reason)"
         case .cancelled:
@@ -296,7 +296,7 @@ public final class TeleopChannel: ObservableObject {
             }
         } else if meta.safetyClass.requiresConfirm && !confirmRisk {
             // sim 에서도 high-risk 모션은 확인 요구.
-            lastError = "위험 동작 — 확인 후 다시 누르세요 (시뮬도 동일 안전 흐름)"
+            lastError = "위험 동작 — 확인 후 다시 누르세요 (드라이런도 동일 안전 흐름)"
             return false
         }
 
@@ -355,7 +355,7 @@ public final class TeleopChannel: ObservableObject {
             return true
         case .notConnected:
             lastError = nil
-            lastToast = "\(meta.displayNameKo) — 시뮬 미리보기 (실 로봇 미연결)"
+            lastToast = "\(meta.displayNameKo) — 기구학 미리보기 (실 로봇 미연결, 명령 미전송)"
             return true   // sim 은 의도된 동작 — 사용자 관점 "성공"
         case .rejected(let reason):
             lastError = "\(meta.displayNameKo) 거부 — \(reason)"

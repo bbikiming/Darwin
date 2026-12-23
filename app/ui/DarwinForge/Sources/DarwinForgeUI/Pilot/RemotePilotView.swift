@@ -610,7 +610,7 @@ public struct RemotePilotView: View {
 
     private var robot3DPanel: some View {
         DFPanel(
-            "3D 시뮬레이션",
+            "3D 기구학 미리보기",
             subtitle: simStatusText,
             icon: "cube.transparent",
             tint: DFColor.success,
@@ -818,7 +818,7 @@ public struct RemotePilotView: View {
         HStack(spacing: DFSpace.xs2) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: DFFontSize.s11, weight: .semibold))
-            Text("시뮬 모드 — 실 로봇 연결 안 됨. 동작 버튼은 시각 미리보기만.")
+            Text("드라이런 모드 — 실 로봇 연결 안 됨. 동작 버튼은 기구학 미리보기만.")
                 .font(DFFont.caption)
         }
         .padding(.horizontal, DFSpace.sm3).padding(.vertical, DFSpace.xs2)

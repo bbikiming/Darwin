@@ -326,7 +326,7 @@ extension WalkLabSession {
         public var userMessage: String {
             switch cause {
             case .noConnection:
-                return "ℹ️ 시뮬 모드 — 로봇 미연결 (보행 cycle 미실행)"
+                return "ℹ️ 드라이런 모드 — 로봇 미연결 (보행 cycle 미실행)"
             case .cradleNotConfirmed:
                 return "⚠️ cradle 미확인 — 정비 스탠드 거치 후 다시 시도"
             case .dxlPowerFailed(let e):

@@ -199,7 +199,7 @@ public struct PilotArmSlider: View {
             case .ready:             return ("준비 완료", false)
             case .readyDegraded:     return ("준비됨 — 상체 일부 응답 없음", false)
             case .disarming:         return ("잠금 중…", true)
-            case .simReady:          return ("시뮬 준비 — 실 로봇 미연결", false)
+            case .simReady:          return ("드라이런 준비 — 실 로봇 미연결", false)
             }
         }()
         HStack(spacing: DFSpace.xs2) {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 현재 운영 모드 표시 — 시뮬 / 실기 / 오프라인.
+/// 현재 운영 모드 표시 — 드라이런(버스 미연결) / 실기 / 오프라인.
 ///
 /// 근거: Unitree LED steady-on 패턴 + Differentiate Without Color
 /// (색+아이콘+텍스트 3중 인코딩) — 색약 안전.
