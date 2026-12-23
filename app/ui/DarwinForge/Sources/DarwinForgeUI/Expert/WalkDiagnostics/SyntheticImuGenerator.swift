@@ -23,6 +23,8 @@ import Foundation
 ///   - **gyro_z (yaw rate)**: walk command `a` (각 회전) 의 정규 미분 + 미세 노이즈.
 ///
 /// 노이즈: 가산 백색 잡음 — `gyroNoiseSigma`, `accelNoiseSigma` 로 조절.
+/// 기본 `sample(...)` 은 시스템 난수, `sample(..., using:)` 은 주입한 생성기
+/// (`SplitMix64(seed:)` 등) 를 써서 같은 시드에서 바이트 단위로 재현된다.
 ///
 /// 이 모델은 정확한 물리 시뮬레이션이 아니며 **시각적·기능적 검증** 용도. 실 robot
 /// IMU 가 v1.1 에 연결되면 본 generator 는 "synthetic mode" 토글로 남고 실측이 기본.
@@ -56,12 +58,6 @@ public struct SyntheticImuGenerator: Sendable {
         self.xAmplitude = xAmplitude
     }
 
-    /// 한 sample 생성.
-    /// - Parameters:
-    ///   - prev: 직전 FootTargets (없으면 이번이 첫 sample — 미분 0).
-    ///   - curr: 이번 tick FootTargets.
-    ///   - dtSeconds: 두 sample 사이의 시간(초). 0 미만이면 0.001 로 클램프.
-    ///   - command: walk command (x, y, a) — 명령된 회전 → yaw rate.
     /// Walk 명령 (x, y, a). 기존 ForgeCore.WalkEngine.setCommand 와 매핑.
     public struct Command: Sendable, Equatable {
         public let x: Double  // m/cycle (forward)
@@ -73,11 +69,33 @@ public struct SyntheticImuGenerator: Sendable {
         public static let zero = Command(x: 0, y: 0, a: 0)
     }
 
+    /// 한 sample 생성 — 노이즈는 시스템 난수 (호출마다 다름). 화면 미리보기의 기본 경로.
+    /// - Parameters:
+    ///   - prev: 직전 FootTargets (없으면 이번이 첫 sample — 미분 0).
+    ///   - curr: 이번 tick FootTargets.
+    ///   - dtSeconds: 두 sample 사이의 시간(초). 0.001 미만이면 0.001 로 클램프.
+    ///   - command: walk command (x, y, a) — 명령된 회전 → yaw rate.
     public func sample(
         prev: FootTargets?,
         curr: FootTargets,
         dtSeconds: Double,
         command: Command
+    ) -> ImuSampleSwift {
+        var rng = SystemRandomNumberGenerator()
+        return sample(prev: prev, curr: curr, dtSeconds: dtSeconds, command: command, using: &rng)
+    }
+
+    /// 한 sample 생성 — 노이즈 난수원을 주입.
+    ///
+    /// `SplitMix64(seed:)` 처럼 시드 가능한 생성기를 넘기면 같은 입력 + 같은 시드에서
+    /// 바이트 단위로 같은 출력이 나온다. 회귀 비교·벤치처럼 "어제와 같은 신호" 가
+    /// 필요한 곳에서 쓴다. 생성기 상태는 호출자가 들고 sample 사이에 이어 간다.
+    public func sample<G: RandomNumberGenerator>(
+        prev: FootTargets?,
+        curr: FootTargets,
+        dtSeconds: Double,
+        command: Command,
+        using rng: inout G
     ) -> ImuSampleSwift {
         let dt = max(0.001, dtSeconds)
 
@@ -107,34 +125,35 @@ public struct SyntheticImuGenerator: Sendable {
                     / dt * pitchGain
         let gyroZ = command.a * 2.0  // 명령된 회전 → yaw rate
 
-        let n = Self.gaussianNoise.bind  // captures
+        // 난수 소비 순서를 문장 순서로 고정 (gyro x→y→z, accel x→y→z) —
+        // 시드 재현성이 인자 평가 순서 같은 암묵 규칙에 기대지 않게 한다.
+        let nGyroX = Self.gaussianNoise(sigma: gyroNoiseSigma, using: &rng)
+        let nGyroY = Self.gaussianNoise(sigma: gyroNoiseSigma, using: &rng)
+        let nGyroZ = Self.gaussianNoise(sigma: gyroNoiseSigma, using: &rng)
+        let nAccelX = Self.gaussianNoise(sigma: accelNoiseSigma, using: &rng)
+        let nAccelY = Self.gaussianNoise(sigma: accelNoiseSigma, using: &rng)
+        let nAccelZ = Self.gaussianNoise(sigma: accelNoiseSigma, using: &rng)
         return ImuSampleSwift(
-            gyro: SIMD3(
-                gyroX + n(gyroNoiseSigma),
-                gyroY + n(gyroNoiseSigma),
-                gyroZ + n(gyroNoiseSigma)
-            ),
-            accel: SIMD3(
-                aX + n(accelNoiseSigma),
-                aY + n(accelNoiseSigma),
-                aZ + gravity + n(accelNoiseSigma)  // 정적일 때 +g
-            )
+            gyro: SIMD3(gyroX + nGyroX, gyroY + nGyroY, gyroZ + nGyroZ),
+            accel: SIMD3(aX + nAccelX, aY + nAccelY, aZ + gravity + nAccelZ)  // 정적일 때 +g
         )
     }
 
-    /// 가우시안 노이즈 (Box-Muller). main thread 안전.
-    private struct GaussianNoise: Sendable {
-        var bind: (@Sendable (Double) -> Double) {
-            { sigma in
-                guard sigma > 0 else { return 0 }
-                let u1 = max(.leastNonzeroMagnitude, Double.random(in: 0..<1))
-                let u2 = Double.random(in: 0..<1)
-                let mag = (-2.0 * log(u1)).squareRoot()
-                return mag * cos(2.0 * .pi * u2) * sigma
-            }
-        }
+    /// 가우시안 노이즈 (Box-Muller). sigma ≤ 0 이면 난수를 소비하지 않고 0.
+    static func gaussianNoise<G: RandomNumberGenerator>(sigma: Double, using rng: inout G) -> Double {
+        guard sigma > 0 else { return 0 }
+        let u1 = max(.leastNonzeroMagnitude, unitUniform(using: &rng))
+        let u2 = unitUniform(using: &rng)
+        let mag = (-2.0 * log(u1)).squareRoot()
+        return mag * cos(2.0 * .pi * u2) * sigma
     }
-    private static let gaussianNoise = GaussianNoise()
+
+    /// [0, 1) 균등 난수 — 상위 53 bit 를 직접 변환한다.
+    /// `Double.random(in:using:)` 의 내부 알고리즘(표준 라이브러리 버전에 따라 바뀔 수 있음)에
+    /// 기대지 않아야 같은 시드가 툴체인이 달라져도 같은 값을 낸다.
+    static func unitUniform<G: RandomNumberGenerator>(using rng: inout G) -> Double {
+        Double(rng.next() >> 11) * 0x1.0p-53
+    }
 }
 
 /// Mac-side 의 IMU sample — forge-core 의 `ImuSample` 미러 (FFI 추가 전 placeholder).
