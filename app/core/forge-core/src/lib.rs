@@ -4,6 +4,7 @@
 //!
 //! # 모듈 구성
 //! - [`error`]    — 공통 에러 타입
+//! - [`clock`]    — 주입 가능한 시간축 (`SystemClock` / `ManualClock`)
 //! - [`dynamixel`] — Protocol 1.0 패킷 코덱
 //! - [`serial`]   — `SerialPort` trait + `LoopbackBus`
 //! - [`controller`] — CM-730 / CM-740 추상화
@@ -20,6 +21,7 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+pub mod clock;
 pub mod control;
 pub mod controller;
 pub mod dynamixel;
