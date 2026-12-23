@@ -74,7 +74,24 @@ public enum OfficialCatalogReference {
         pages.append(oops(id: startId + 26))              // 27 — Safe
         pages.append(byeBye(id: startId + 37))            // 38 — Safe
         pages.append(clapPlease(id: startId + 53))        // 54 — Safe
-        return pages
+        // 안전 분류를 페이지 데이터에 싣는다 (A02). 종전에는 분류가 UI 색상과 이름의
+        // 이모지에만 있었고 페이지 자체는 전부 Safe 였다 — 그래서 송신 경로가 킥을
+        // 인사와 구분할 수 없었다. 분류의 단일 출처는 위의 ID 집합이다.
+        return pages.enumerated().map { offsetAndPage in
+            var page = offsetAndPage.element
+            page.safetyClass = safetyClass(forOfficialID: Int(page.id) - (startId - 1))
+            return page
+        }
+    }
+
+    /// 공식 slot ID → 안전 분류. `safeIDs` / `placeholderCautionIDs` / `allHighRiskIDs` 기준.
+    /// 목록에 없는 ID 는 `.safe` 가 아니라 `.highRisk` 로 본다 — 분류되지 않은 공식
+    /// 페이지를 확인 없이 내보내지 않는다.
+    public static func safetyClass(forOfficialID id: Int) -> MotionSafetyClass {
+        if allHighRiskIDs.contains(id) { return .highRisk }
+        if placeholderCautionIDs.contains(id) { return .caution }
+        if safeIDs.contains(id) { return .safe }
+        return .highRisk
     }
 
     // MARK: - Safe 페이지

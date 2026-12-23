@@ -31,6 +31,9 @@ public struct MotionStudioView: View {
     @EnvironmentObject var store: ConnectionStore
     @StateObject private var player = MotionPlayer()
     @StateObject private var camera = CameraController()
+    /// 저작 모션을 로봇으로 보내는 유일한 경로 (게이트 → 확인 → 마스크 → SYNC_WRITE).
+    /// 이 view 는 `bus.setPosition*` 을 직접 부르지 않는다.
+    @StateObject private var executor = MotionExecutor()
 
     /// 사이클 250-251 (Wave 4.3.2) — document 라이프사이클 state 12개 (`motion` /
     /// `selectedPageIdx` / `selectedStep` / `isDirty` / `renamingPageIdx` /
@@ -53,6 +56,13 @@ public struct MotionStudioView: View {
     @State private var torqueSidebarOpen: Bool = true
     /// 사이클 193 — Teach → Motion transfer 토스트.
     @State private var transferToast: String?
+    /// 송신이 거부됐을 때 보여 줄 안전 검사 결과. nil = sheet 닫힘.
+    @State private var sendRefusal: MotionSendRefusal?
+    /// HighRisk 확인 대기 중인 요청. nil = 확인 dialog 닫힘.
+    @State private var pendingHighRisk: MotionExecutor.RunRequest?
+    /// 다리 관절(ID 7...18)을 송신에서 제외. 크래들에서 다리 토크를 끈 채 상체만
+    /// 움직일 때 — goal position 쓰기가 토크를 다시 켤 수 있어 아예 쓰지 않는다.
+    @State private var excludeLegs: Bool = false
 
     // MARK: - Harness DI (Wave 3 Phase 3.3, 사이클 243)
     @Environment(\.harness) private var harness
@@ -104,9 +114,9 @@ public struct MotionStudioView: View {
                         onPoseEdit: { newPose in
                             stagedPose = newPose
                             saveCurrentStepFromPose()
-                            if sendToHardware { Task { await applyToHardware(newPose) } }
+                            if sendToHardware { applyToHardware(newPose) }
                         },
-                        onApplyToHardware: { p in Task { await applyToHardware(p) } }
+                        onApplyToHardware: { p in applyToHardware(p) }
                     )
                     .frame(width: rightWidth)
                 } else if !isVeryCompact {
@@ -145,10 +155,32 @@ public struct MotionStudioView: View {
             applySelectedStepToPose()
         }
         .onChange(of: player.pose) { _, newPose in
+            // 미리보기 player 의 자세는 **화면에만** 반영한다. 종전에는 LIVE 가 켜져
+            // 있으면 이 변화(재생 프레임, 스크럽, 정지 시 리셋, 배속·루프 포함)를 그대로
+            // 로봇에 흘려보냈다 — 게이트가 검사한 적 없는 프레임들이다. 지금 LIVE 가
+            // 로봇으로 보내는 것은 둘뿐이다: ▶ 재생(`startPlayback` → executor.run)과
+            // 인스펙터 자세 편집(`applyToHardware` → executor.applyPose).
             stagedPose = newPose
-            if sendToHardware {
-                Task { await applyToHardware(newPose) }
+        }
+        .sheet(item: $sendRefusal) { refusal in
+            MotionGateReportView(refusal: refusal, onClose: { sendRefusal = nil })
+        }
+        .confirmationDialog(
+            "위험 동작을 로봇에 실행할까요?",
+            isPresented: Binding(get: { pendingHighRisk != nil },
+                                 set: { if !$0 { pendingHighRisk = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("확인했어요 — 실행", role: .destructive) {
+                if var request = pendingHighRisk {
+                    pendingHighRisk = nil
+                    request.confirmHighRisk = true
+                    runOnRobot(request)
+                }
             }
+            Button("취소", role: .cancel) { pendingHighRisk = nil }
+        } message: {
+            Text("이 동작은 낙상·충돌 위험(HighRisk)으로 분류돼 있어요. 정비 스탠드에 거치했는지, 배터리 차단 스위치가 손에 닿는지 확인하세요. 실행 방식: \(MotionExecutor.targetLabel).")
         }
         // 사이클 180 (P0 #3.2 fix, cycle 177 audit): Synth → MotionStudio import.
         // SynthInspectorPanel 의 "Motion 스튜디오 로 보내기" 버튼 이 본 notification 발화.
@@ -292,6 +324,7 @@ public struct MotionStudioView: View {
                 doc: doc,
                 player: player,
                 sendToHardware: $sendToHardware,
+                excludeLegs: $excludeLegs,
                 currentPage: currentPage,
                 hasBus: store.bus != nil,
                 canUndo: canUndo,
@@ -300,6 +333,7 @@ public struct MotionStudioView: View {
                 onAddStep: { addStepFromCurrentPose() },
                 onCapture: { captureFromTelemetry() },
                 onRunOnRobot: { runCurrentPageOnRobot() },
+                onStop: { executor.cancel() },
                 onSave: { saveDocAs() },
                 onUndo: { undo() },
                 onRedo: { redo() },
@@ -329,33 +363,80 @@ public struct MotionStudioView: View {
         // (applyToHardware:guard let bus = store.bus else { return }) — UI 도 그에 맞춰
         // "송출 중" 으로 가짜 안내하지 않음.
         let live = sendToHardware && store.bus != nil
-        let playing = (player.mode == .playing)
-        if playing && live  { return .broadcasting }
-        if playing          { return .previewing }
-        if live             { return .liveEditing }
+        // "송출 중" 은 실행기가 실제로 프레임을 쓰고 있을 때만 — 미리보기 재생은
+        // LIVE 가 켜져 있어도 로봇으로 가지 않는다.
+        if executor.isRunning          { return .broadcasting }
+        if player.mode == .playing     { return .previewing }
+        if live                        { return .liveEditing }
         return .editing
     }
 
-    /// "로봇에 실행" — 현재 페이지를 1배속으로 재생 + sendToHardware 일시 활성 + 끝나면 복귀.
-    /// LIVE 토글과 다름: 명시적 "한 번 실행" semantic, 진행 중 버튼 disabled + 상태 표시.
+    /// 송신에서 제외할 관절. "다리 제외" 가 켜져 있으면 ID 7...18.
+    private var sendMask: Set<JointID> {
+        excludeLegs ? Self.legJoints : []
+    }
+
+    private static let legJoints: Set<JointID> = Set(JointID.allCases.filter {
+        $0.bodyPart == .rightLeg || $0.bodyPart == .leftLeg
+    })
+
+    /// 텔레메트리가 아는 현재 자세 (일부 관절만 있을 수 있다 — 나머지는 실행기가
+    /// 버스에서 읽는다).
+    private var knownPresentPose: [JointID: Int] {
+        var states = store.jointStates
+        for (j, s) in store.lastTelemetry?.joints ?? [:] { states[j] = s }
+        return states.mapValues { Int($0.presentPosition) }
+    }
+
+    /// "로봇에 실행" — 현재 페이지를 처음부터 끝까지 1회, 1배속으로 보낸다.
+    ///
+    /// 종전: `sendToHardware` 를 잠깐 켜고 미리보기 player 를 돌려, 60 Hz 로 바뀌는
+    /// `player.pose` 를 관절마다 `setPosition` 20번씩 보냈다 — 검사 없음, 출발 자세는
+    /// 항상 `.walkReady` 가정. 지금: `MotionExecutor` 가 게이트·확인·현재 자세·마스크를
+    /// 거쳐 프레임당 SYNC_WRITE 한 번으로 보낸다.
     private func runCurrentPageOnRobot() {
         guard store.bus != nil, let page = currentPage else { return }
-        let priorSend = sendToHardware
-        doc.executingOnRobot = true
-        sendToHardware = true     // 재생 중 player.pose 변경 → applyToHardware 자동 전송.
-        player.load(page, from: .walkReady)
-        player.playbackRate = 1.0  // 실 송출은 1배속 고정 — 모터 안전.
-        player.isLooping = false   // 한 번만.
-        player.play()
+        // 현재 자세는 넘기지 않는다 — 실행기가 시작 직전에 버스에서 새로 읽는다
+        // (텔레메트리는 최대 1초 묵었을 수 있다).
+        runOnRobot(MotionExecutor.RunRequest(page: page, mask: sendMask))
+    }
 
-        // 종료 polling — player.mode == .stop 으로 전환 시 정리.
+    private func runOnRobot(_ request: MotionExecutor.RunRequest) {
+        guard let bus = store.bus, !executor.isRunning, !doc.executingOnRobot else { return }
+        doc.executingOnRobot = true
+        player.stop()   // 미리보기와 실제 송출이 동시에 화면을 움직이지 않게.
         Task { @MainActor in
-            while player.mode == .playing {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-            // 정리 — sendToHardware 원복 + executingOnRobot off.
-            sendToHardware = priorSend
+            let outcome = await executor.run(
+                request, on: bus,
+                // E-STOP 이 걸리거나 버스가 바뀌면(재연결) 다음 프레임 전에 멈춘다.
+                shouldAbort: { store.emergencyStopActive || store.bus !== bus },
+                onFrame: { frame in
+                    var shown = stagedPose
+                    for t in frame.targets { shown = shown.with(t.joint, raw: Int(t.raw)) }
+                    stagedPose = shown
+                }
+            )
             doc.executingOnRobot = false
+            handleSendOutcome(outcome, request: request)
+        }
+    }
+
+    /// 송신 결과 → 사용자 피드백. 거부는 조용히 넘기지 않고 이유를 보여 준다.
+    private func handleSendOutcome(_ outcome: MotionExecutor.Outcome,
+                                   request: MotionExecutor.RunRequest?) {
+        switch outcome {
+        case .completed, .cancelled:
+            break
+        case .needsConfirmation:
+            if let request { pendingHighRisk = request }
+        case .refused(let refusal):
+            // 슬라이더를 끄는 동안 거부가 연달아 나도 sheet 를 다시 띄우지 않는다 —
+            // 이미 보여 주고 있는 이유를 사용자가 읽고 닫을 때까지 둔다.
+            if sendRefusal == nil {
+                sendRefusal = MotionSendRefusal(summary: refusal.koreanSummary, report: refusal.report)
+            }
+        case .busError(_, let message):
+            lastError = "로봇으로 보내는 중 오류가 났어요: \(message)"
         }
     }
 
@@ -394,6 +475,12 @@ public struct MotionStudioView: View {
 
     private func startPlayback() {
         guard let page = currentPage else { return }
+        // LIVE 가 켜져 있으면 "재생" 은 곧 로봇 실행이다 — 같은 실행기, 같은 게이트.
+        // 미리보기 player 를 돌리면서 그 프레임을 흘려보내는 경로는 없앴다.
+        if sendToHardware, store.bus != nil {
+            runCurrentPageOnRobot()
+            return
+        }
         player.load(page, from: stagedPose)
         player.play()
     }
@@ -572,16 +659,21 @@ public struct MotionStudioView: View {
         }
     }
 
-    private func applyToHardware(_ pose: RobotPose) async {
+    /// 자세 하나를 로봇에 적용 — 인스펙터 "로봇에 적용" 버튼과 LIVE 자세 편집.
+    ///
+    /// 종전에는 20 관절에 `setPosition` 을 그대로 썼다. 지금은 실행기가 관절 한계·
+    /// 자기충돌·현재 자세에서의 변화량(60° 상한)을 본 뒤 SYNC_WRITE 한 번으로 보낸다.
+    /// 편집 중인 step 에서 INVALID / TORQUE_OFF 로 표시된 관절은 보내지 않는다 —
+    /// 화면의 자세(`toPose()`)는 그런 관절을 2048 로 채워 보여 주지만 그것은 표시용이다.
+    private func applyToHardware(_ pose: RobotPose) {
         guard let bus = store.bus else { return }
-        for j in JointID.allCases {
-            do {
-                _ = try bus.setPosition(j, raw: UInt16(clamping: pose.raw(j)))
-            } catch {
-                lastError = error.localizedDescription
-                return
-            }
+        var mask = sendMask
+        if let page = currentPage, doc.selectedStep >= 0, doc.selectedStep < page.steps.count {
+            mask.formUnion(MotionFramePlan.flaggedJoints(in: page.steps[doc.selectedStep]))
         }
+        let outcome = executor.applyPose(pose, mask: mask, knownPose: knownPresentPose, on: bus)
+        if case .refused(.busy) = outcome { return }   // 실행 중 — 조용히 무시.
+        handleSendOutcome(outcome, request: nil)
     }
 
     // 사이클 258-259 (W4.3.5/6) — RenameTarget / Array safe subscript helper 는

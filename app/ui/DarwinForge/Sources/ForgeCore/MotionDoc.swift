@@ -43,6 +43,18 @@ public struct MotionDoc: Codable, Sendable, Equatable {
     }
 }
 
+/// 모션 안전 분류 — `forge-core::motion::SafetyClass` 의 Swift 미러.
+///
+/// rawValue 는 Rust serde 가 쓰는 변형 이름 그대로 ("Safe" / "Caution" / "HighRisk").
+public enum MotionSafetyClass: String, Codable, Sendable, Equatable, CaseIterable {
+    /// 평지·일반 환경에서 안전 (기본).
+    case safe = "Safe"
+    /// 무게중심 변화 큼 — 평지·관찰 환경에서만.
+    case caution = "Caution"
+    /// 낙상·신체 충돌 위험 — 송신 전 사용자 확인 필수.
+    case highRisk = "HighRisk"
+}
+
 /// 한 페이지 — 의미 있는 모션 단위 ("인사", "기본자세" 등).
 public struct MotionPage: Codable, Sendable, Equatable, Identifiable {
     public var id: UInt8
@@ -54,6 +66,13 @@ public struct MotionPage: Codable, Sendable, Equatable, Identifiable {
     public var speed: UInt8
     public var accel: UInt8
     public var steps: [MotionStep]
+    /// 안전 분류. JSON 키 `safety_class`.
+    ///
+    /// 종전에는 이 필드가 Swift 쪽에 없어서, Rust 가 HighRisk 로 표시한 페이지(킥 등)가
+    /// 앱을 한 번 거치면(Synth → Motion Studio → 저장) 분류가 사라지고 Rust 는 누락을
+    /// Safe 로 채웠다. 확인 게이트가 조용히 꺼지는 경로였다. 없으면 `.safe` 로 읽고
+    /// (옛 파일 호환) 쓸 때는 항상 적는다.
+    public var safetyClass: MotionSafetyClass
 
     public init(
         id: UInt8 = 1,
@@ -64,7 +83,8 @@ public struct MotionPage: Codable, Sendable, Equatable, Identifiable {
         repeat: UInt8 = 1,
         speed: UInt8 = 32,
         accel: UInt8 = 0,
-        steps: [MotionStep] = [.center]
+        steps: [MotionStep] = [.center],
+        safetyClass: MotionSafetyClass = .safe
     ) {
         self.id = id
         self.name = name
@@ -75,6 +95,7 @@ public struct MotionPage: Codable, Sendable, Equatable, Identifiable {
         self.speed = speed
         self.accel = accel
         self.steps = steps
+        self.safetyClass = safetyClass
     }
 
     enum CodingKeys: String, CodingKey {
@@ -82,6 +103,23 @@ public struct MotionPage: Codable, Sendable, Equatable, Identifiable {
         case nextPage = "next_page"
         case exitPage = "exit_page"
         case `repeat`, speed, accel, steps
+        case safetyClass = "safety_class"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UInt8.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.compliance = try c.decode([UInt8].self, forKey: .compliance)
+        self.nextPage = try c.decode(UInt8.self, forKey: .nextPage)
+        self.exitPage = try c.decode(UInt8.self, forKey: .exitPage)
+        self.repeat = try c.decode(UInt8.self, forKey: .repeat)
+        self.speed = try c.decode(UInt8.self, forKey: .speed)
+        self.accel = try c.decode(UInt8.self, forKey: .accel)
+        self.steps = try c.decode([MotionStep].self, forKey: .steps)
+        // 키가 없으면 Safe (Rust `#[serde(default)]` 와 같은 규칙). 키가 있는데 모르는
+        // 값이면 throw — 알 수 없는 분류를 Safe 로 낮춰 읽지 않는다.
+        self.safetyClass = try c.decodeIfPresent(MotionSafetyClass.self, forKey: .safetyClass) ?? .safe
     }
 }
 

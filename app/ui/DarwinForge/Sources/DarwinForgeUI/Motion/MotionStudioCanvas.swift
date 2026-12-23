@@ -77,11 +77,13 @@ struct MotionStudioCanvas: View {
                 // 가 매 변경마다 stagedPose 갱신 + `if sendToHardware` 즉시 송출 —
                 // PoseInspector 내부의 commit-only logic 을 우회한다.
                 // 따라서 드래그 중 매 frame 송출이 일어남. 사실대로 안내.
-                return "슬라이더가 움직이는 동안 매 변경이 곧바로 로봇으로 송출됩니다. 모터 부하가 클 수 있으니 큰 변경 전에는 ‘로봇에 보내기’ 토글을 끄세요."
+                // A02: 송출은 MotionExecutor.applyPose 경유 — 관절 한계·자기충돌·60° 변화량
+                // 상한을 통과한 변경만 나간다. 타임라인 스크럽은 송출하지 않는다.
+                return "슬라이더가 움직이는 동안 매 변경이 안전 검사를 거쳐 곧바로 로봇으로 송출됩니다. 지금 자세에서 한 번에 60° 넘게 벗어나는 변경은 보내지 않아요. 타임라인을 옮기는 것만으로는 로봇이 움직이지 않습니다."
             case .previewing:
                 return "모션을 화면에서만 재생합니다. 로봇은 움직이지 않아요."
             case .broadcasting:
-                return "재생 중인 모션이 실 로봇으로 송출되고 있습니다."
+                return "안전 검사를 통과한 동작이 실 로봇으로 송출되고 있습니다 (\(MotionExecutor.targetLabel), 1배속 1회). ⏹ 로 중단할 수 있어요."
             }
         }
     }

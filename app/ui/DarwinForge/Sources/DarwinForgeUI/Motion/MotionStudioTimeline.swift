@@ -30,6 +30,8 @@ struct MotionStudioTimeline: View {
 
     /// LIVE 토글 — TransportBar 가 양방향 바인딩 필요.
     @Binding var sendToHardware: Bool
+    /// "다리 제외" 토글 — owner 가 송신 마스크로 쓴다.
+    @Binding var excludeLegs: Bool
 
     /// 현재 선택된 페이지 — owner 가 doc 에서 계산해 전달.
     let currentPage: MotionPage?
@@ -47,6 +49,8 @@ struct MotionStudioTimeline: View {
     let onAddStep: () -> Void
     let onCapture: () -> Void
     let onRunOnRobot: () -> Void
+    /// 정지 버튼 — owner 가 진행 중인 로봇 송신을 멈춘다.
+    let onStop: () -> Void
     let onSave: () -> Void
     let onUndo: () -> Void
     let onRedo: () -> Void
@@ -97,6 +101,7 @@ struct MotionStudioTimeline: View {
             stepCount: currentPage?.steps.count ?? 0,
             hasBus: hasBus,
             sendToHardware: $sendToHardware,
+            excludeLegs: $excludeLegs,
             isDirty: doc.isDirty,
             executingOnRobot: doc.executingOnRobot,
             canUndo: canUndo,
@@ -105,6 +110,7 @@ struct MotionStudioTimeline: View {
             onAddStep: onAddStep,
             onCapture: onCapture,
             onRunOnRobot: onRunOnRobot,
+            onStop: onStop,
             onSave: onSave,
             onUndo: onUndo,
             onRedo: onRedo
