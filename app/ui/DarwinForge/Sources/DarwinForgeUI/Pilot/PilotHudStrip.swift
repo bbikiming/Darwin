@@ -55,7 +55,7 @@ public struct PilotHudStrip: View {
         if case .connected = store.status {
             return "실 로봇 연결됨 — 폴링 중"
         }
-        return "시뮬 모드 — 실 텔레메트리 없음"
+        return "드라이런 모드 — 실 텔레메트리 없음"
     }
 
     private var telemetryTint: Color {

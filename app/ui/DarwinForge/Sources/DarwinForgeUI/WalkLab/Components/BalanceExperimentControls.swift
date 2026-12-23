@@ -308,7 +308,7 @@ public struct BalanceExperimentControls: View {
                     riskBullet("corrections 는 로그에 기록되어 분석 가능하지만 pose 변경 X")
                 }
                 if isHybrid {
-                    riskBullet("Hybrid B+A 알고리즘은 시뮬에서만 검증됨 — 실 robot fall 가속 가능성")
+                    riskBullet(BalanceExperimentRiskCopy.hybridUnverified)
                 }
                 if isV110 {
                     riskBullet("v1.10 gain (anklePitch 1.5, ankleRoll 0.5) 은 random search 결과, 실 검증 전")
@@ -593,8 +593,7 @@ public struct BalanceExperimentControls: View {
     /// (BalanceExperimentConfig.swift 의 enum 주석과 일치.)
     private func axisHelpText<Mode>(for type: Mode.Type) -> String? {
         if type == BalanceAlgorithmMode.self {
-            return "보정 알고리즘 — ROBOTIS 공식 / Hybrid 등 선택. " +
-                   "Hybrid 는 시뮬 검증만 — 실 robot 적용 시 주의."
+            return BalanceExperimentRiskCopy.algorithmAxisHelp
         }
         if type == BalanceSignConvention.self {
             return "부호 규약 — corrections 의 sagittal 부호 적용 방식.\n" +
@@ -633,4 +632,21 @@ public struct BalanceExperimentControls: View {
         }
         return false
     }
+}
+
+/// Hybrid B+A 의 검증 수준을 알리는 문구 — 화면 두 곳(위험 확인 sheet, 축 도움말)이 공유.
+///
+/// "시뮬에서 검증됨" 이라고 쓰지 않는 이유: 실제로 한 일은 (1) 앱 드라이런 — IMU 가
+/// 보정 출력과 무관한 사인파 스크립트(`WalkLabSession.updateSimIMU`)라 보정이 자세에
+/// 미치는 효과가 닫힌 고리로 돌지 않는다, (2) 오프라인 수치 모델 계산
+/// (docs/diagnosis/GYRO_BALANCE_SIMULATION_REPORT.md §2) 뿐이다. 물리 시뮬레이터나
+/// 실 로봇에서 돌린 적이 없으므로 "검증" 이라는 말은 근거보다 크다.
+enum BalanceExperimentRiskCopy {
+    static let hybridUnverified =
+        "Hybrid B+A 는 실 로봇·물리 시뮬레이터 검증 없음 — 보정 출력이 반영되지 않는 "
+        + "스크립트 IMU(사인파)와 오프라인 수치 모델로만 실행해 봄. 실 robot fall 가속 가능성"
+
+    static let algorithmAxisHelp =
+        "보정 알고리즘 — ROBOTIS 공식 / Hybrid 등 선택. "
+        + "Hybrid 는 실기 미검증 (스크립트 IMU·오프라인 수치 모델로만 실행) — 실 robot 적용 시 주의."
 }

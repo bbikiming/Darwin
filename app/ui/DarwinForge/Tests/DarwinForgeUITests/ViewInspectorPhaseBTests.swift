@@ -257,8 +257,8 @@ final class ViewInspectorPhaseBTests: XCTestCase {
         )
     }
 
-    /// PilotHudStrip 은 미연결(disconnected) 상태일 때 body 에 "시뮬 모드" 텍스트를 노출해야 한다.
-    func testPilotHudStrip_disconnected_body에_시뮬모드텍스트노출() throws {
+    /// PilotHudStrip 은 미연결(disconnected) 상태일 때 body 에 "드라이런 모드" 텍스트를 노출해야 한다.
+    func testPilotHudStrip_disconnected_body에_드라이런모드텍스트노출() throws {
         let store   = ConnectionStore(harness: RecordingHarness())
         // ConnectionStore 초기 상태 = .disconnected — 추가 설정 불필요.
         let channel = TeleopChannel()
@@ -270,8 +270,8 @@ final class ViewInspectorPhaseBTests: XCTestCase {
         let strings = allTexts.compactMap { try? $0.string() }
 
         XCTAssertTrue(
-            strings.contains { $0.contains("시뮬 모드") },
-            "disconnected 상태 body 에 '시뮬 모드' 없음. 실제: \(strings)"
+            strings.contains { $0.contains("드라이런 모드") },
+            "disconnected 상태 body 에 '드라이런 모드' 없음. 실제: \(strings)"
         )
     }
 

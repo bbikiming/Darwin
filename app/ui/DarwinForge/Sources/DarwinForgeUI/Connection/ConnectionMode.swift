@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// 로봇의 두 가지 상호배타 운용 모드 (+ 미연결).
@@ -71,4 +72,18 @@ public enum ConnectionMode: String, Equatable, Sendable, CaseIterable {
     /// 두 모드가 같은 모터 버스를 공유한다는 공통 전환 주의 문구.
     public static let switchNote =
         "두 모드는 같은 모터 버스를 공유해 동시 사용 불가 — 전환하면 반대 모드는 종료됩니다(약 10초)."
+}
+
+extension ConnectionStore {
+    /// `currentMode` 의 변화를 내보낸다 — 구독 즉시 현재 값 1회, 이후 바뀔 때만.
+    ///
+    /// `@Published` 는 willSet 시점에 발행하므로 sink 안에서 `currentMode` 를 다시 읽으면
+    /// 바뀌기 *전* 값이 나온다. 그래서 발행된 새 값으로 직접 파생한다.
+    public var connectionModePublisher: AnyPublisher<ConnectionMode, Never> {
+        $bus.map { $0 != nil }
+            .combineLatest($telemetryMode)
+            .map { ConnectionMode.derive(busActive: $0, telemetryMode: $1) }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
 }

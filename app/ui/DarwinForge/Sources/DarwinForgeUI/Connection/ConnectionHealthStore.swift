@@ -74,23 +74,36 @@ public final class ConnectionHealthStore: ObservableObject {
     /// IMU 가 5초 이상 응답 없으면 stale — UI 가 "IMU 오래됨" 라벨 표시.
     public var isImuStale: Bool {
         guard let at = lastImuSuccessAt else { return imuConsecutiveFailures > 0 }
-        return Date().timeIntervalSince(at) > 5.0
+        return clock.now.timeIntervalSince(at) > Self.imuStaleAfterSeconds
     }
 
     /// IMU 가 3회 연속 실패 + 마지막 성공이 없거나 30초 이상 전이면 unavailable.
     public var isImuUnavailable: Bool {
         if let at = lastImuSuccessAt {
-            return Date().timeIntervalSince(at) > 30.0 && imuConsecutiveFailures >= 3
+            return clock.now.timeIntervalSince(at) > Self.imuUnavailableAfterSeconds
+                && imuConsecutiveFailures >= 3
         }
         return imuConsecutiveFailures >= 3
     }
 
-    public init() {}
+    /// stale 판정 임계 (초) — 마지막 IMU 성공 이후 이 시간을 **넘기면** stale.
+    public static let imuStaleAfterSeconds: TimeInterval = 5.0
+    /// unavailable 판정 임계 (초) — 3회 연속 실패와 함께 이 시간을 **넘기면** unavailable.
+    public static let imuUnavailableAfterSeconds: TimeInterval = 30.0
+
+    /// 시간축 — stale/unavailable 판정과 타임스탬프 기본값이 여기서 시각을 읽는다.
+    /// 기본은 실제 시간. 테스트는 `ManualForgeClock` 을 넣어 임계 경계를 기다림 없이 검증한다.
+    private let clock: any ForgeClock
+
+    public init(clock: any ForgeClock = SystemForgeClock()) {
+        self.clock = clock
+    }
 
     // MARK: - Connect/Disconnect lifecycle
 
     /// 연결 성공 시 — 모든 통신 카운터 초기화 + 최초 boardSnapshot RTT 기록.
-    public func recordConnected(rttMs: Double, at now: Date = Date()) {
+    public func recordConnected(rttMs: Double, at timestamp: Date? = nil) {
+        let now = timestamp ?? clock.now
         connectedAt = now
         lastSuccessAt = now
         successCount = 1
@@ -135,7 +148,8 @@ public final class ConnectionHealthStore: ObservableObject {
     // MARK: - 통신 성공/실패 mutator
 
     /// boardSnapshot 성공 — RTT + 카운터 갱신.
-    public func recordSuccess(rttMs: Double, at now: Date = Date()) {
+    public func recordSuccess(rttMs: Double, at timestamp: Date? = nil) {
+        let now = timestamp ?? clock.now
         lastRoundTripMs = rttMs
         lastSuccessAt = now
         successCount &+= 1
@@ -149,7 +163,8 @@ public final class ConnectionHealthStore: ObservableObject {
     // MARK: - IMU mutator
 
     /// IMU read 성공 — filter update + raw 보관 + counter 리셋.
-    public func recordImuSuccess(raw: ImuRaw, at now: Date = Date()) {
+    public func recordImuSuccess(raw: ImuRaw, at timestamp: Date? = nil) {
+        let now = timestamp ?? clock.now
         imuFilter.update(raw)
         lastImuRaw = raw
         lastImuSuccessAt = now
@@ -194,7 +209,8 @@ public final class ConnectionHealthStore: ObservableObject {
     // MARK: - FSR
 
     /// 좌/우 FSR 성공 read — 부분 성공도 허용 (한 쪽만 success 가능).
-    public func updateFsr(left: FsrReading?, right: FsrReading?, at now: Date = Date()) {
+    public func updateFsr(left: FsrReading?, right: FsrReading?, at timestamp: Date? = nil) {
+        let now = timestamp ?? clock.now
         var ok = false
         if let l = left { lastFsrLeft = l; ok = true }
         if let r = right { lastFsrRight = r; ok = true }

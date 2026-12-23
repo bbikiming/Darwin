@@ -8,11 +8,18 @@
 //! `cancel()` 은 play 루프가 다음 sleep 간격(≤ 8 ms)에서 체크하는 AtomicBool
 //! 을 세운다. 모터가 마지막으로 받은 SYNC_WRITE 위치에서 정지 — 토크 OFF 는
 //! 호출자(TeleopChannel.emergencyStop)가 별도로 수행한다.
+//!
+//! # 시간축
+//!
+//! 대기는 주입된 [`Clock`] 을 거친다. 기본값은 `SystemClock` (= 종전
+//! `std::thread::sleep`) 이라 CLI·FFI 경로의 타이밍은 그대로다. 테스트는
+//! `ManualClock` 을 넣어 초 단위 페이지를 즉시, 정확한 tick 수로 재생한다.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::clock::{Clock, SystemClock};
 use crate::control::{ExecuteOptions, JointController};
 use crate::joint::JointId;
 use crate::motion::{MotionPage, MotionStep, NUM_JOINTS_IN_STEP};
@@ -33,6 +40,7 @@ const TICK_MS: u64 = 8;
 /// 스레드 안전: `CancelHandle` 을 다른 스레드에서 넘겨 취소 가능.
 pub struct MotionPlayer {
     cancel: Arc<AtomicBool>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Default for MotionPlayer {
@@ -42,10 +50,19 @@ impl Default for MotionPlayer {
 }
 
 impl MotionPlayer {
-    /// 새 player — cancel flag false 로 초기화.
+    /// 새 player — cancel flag false 로 초기화. 시간축은 실제 시간(`SystemClock`).
     pub fn new() -> Self {
+        Self::with_clock(Arc::new(SystemClock::new()))
+    }
+
+    /// 시간축을 주입한 player.
+    ///
+    /// 실 로봇 경로는 `new()` 를 쓴다. `ManualClock` 은 대기 없이 step 을 연달아
+    /// 송출하므로 테스트·헤드리스 검증 전용이다.
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
+            clock,
         }
     }
 
@@ -86,13 +103,18 @@ impl MotionPlayer {
                     if !targets.is_empty() {
                         jc.set_positions_many(&targets)?;
                     }
-                    interruptible_sleep(Duration::from_millis(step.play_ms() as u64), &self.cancel);
+                    interruptible_sleep(
+                        Duration::from_millis(step.play_ms() as u64),
+                        &self.cancel,
+                        self.clock.as_ref(),
+                    );
                     if self.cancel.load(Ordering::Relaxed) {
                         return Ok(());
                     }
                     interruptible_sleep(
                         Duration::from_millis(step.pause_ms() as u64),
                         &self.cancel,
+                        self.clock.as_ref(),
                     );
                     if self.cancel.load(Ordering::Relaxed) {
                         return Ok(());
@@ -140,7 +162,10 @@ pub fn step_to_targets(step: &MotionStep) -> Vec<(JointId, u16)> {
 }
 
 /// duration 을 최대 `TICK_MS` 단위로 쪼개 sleep. cancel 감지 시 즉시 반환.
-fn interruptible_sleep(duration: Duration, cancel: &AtomicBool) {
+///
+/// 누적 드리프트 보정(deadline 기반)은 일부러 하지 않는다 — clock 주입 전과 같은
+/// "tick 마다 고정 길이 sleep" 을 유지해 실 로봇 재생 타이밍을 바꾸지 않는다.
+fn interruptible_sleep(duration: Duration, cancel: &AtomicBool, clock: &dyn Clock) {
     if duration.is_zero() {
         return;
     }
@@ -151,7 +176,7 @@ fn interruptible_sleep(duration: Duration, cancel: &AtomicBool) {
             return;
         }
         let sleep_for = remaining.min(tick);
-        std::thread::sleep(sleep_for);
+        clock.sleep(sleep_for);
         remaining = remaining.saturating_sub(sleep_for);
     }
 }
@@ -260,5 +285,215 @@ mod tests {
         handle.cancel();
         assert!(handle.is_cancelled());
         assert!(player.cancel.load(Ordering::SeqCst));
+    }
+
+    // ── 수동 clock 재생 (결정론적 시간축) ────────────────────────────────
+
+    use crate::clock::ManualClock;
+    use std::time::Instant;
+
+    /// 지정한 (play_time, pause_time) 의 step — 전 관절 중립(2048), 머리 pan 만 `head_pan`.
+    ///
+    /// 20 관절을 모두 채우는 이유: `precheck_motion` 의 자기충돌 검사는 비어 있는
+    /// 슬롯(raw 0)을 -180° 로 읽어 거부한다. step 마다 머리 pan 값을 달리해
+    /// 송출 바이트로 step 을 구분한다.
+    fn timed_step(head_pan: u16, play_time: u8, pause_time: u8) -> MotionStep {
+        let mut positions = [0u16; NUM_JOINTS_IN_STEP];
+        for slot in positions.iter_mut().take(21).skip(1) {
+            *slot = 2048;
+        }
+        positions[19] = head_pan;
+        MotionStep {
+            positions,
+            pause_time,
+            play_time,
+        }
+    }
+
+    fn safe_page(steps: Vec<MotionStep>) -> MotionPage {
+        MotionPage {
+            id: 1,
+            name: "clock".to_string(),
+            safety_class: SafetyClass::Safe,
+            steps,
+            repeat: 1,
+            ..Default::default()
+        }
+    }
+
+    /// 주어진 step 들을 player 없이 직접 SYNC_WRITE 했을 때 버스에 실리는 바이트.
+    /// player 가 "어느 step 을, 어떤 순서로" 보냈는지 비교하는 기준.
+    fn reference_bytes(steps: &[MotionStep]) -> Vec<u8> {
+        let mut bus = Bus::new(LoopbackBus::default());
+        {
+            let mut jc = crate::control::JointController::new(&mut bus);
+            for step in steps {
+                jc.set_positions_many(&step_to_targets(step)).unwrap();
+            }
+        }
+        bus.port_mut().written.clone()
+    }
+
+    #[test]
+    fn manual_clock_plays_three_step_page_in_exact_ticks() {
+        // 가상 시간 합계 1616 ms (= 202 tick × 8 ms). 실제 시간으로 재생하면
+        // 1.6 초가 걸리므로 아래 wall-time 단언은 clock 주입 없이는 통과할 수 없다.
+        let steps = vec![
+            timed_step(2048, 125, 0), // play 1000 ms            → 125 tick
+            timed_step(2100, 50, 25), // play 400 + pause 200 ms →  75 tick
+            timed_step(2000, 1, 1),   // play 8 + pause 8 ms     →   2 tick
+        ];
+        let page = safe_page(steps.clone());
+
+        let clock = Arc::new(ManualClock::new());
+        let player = MotionPlayer::with_clock(clock.clone());
+        let mut bus = Bus::new(LoopbackBus::default());
+        let wall = Instant::now();
+        {
+            let mut jc = crate::control::JointController::new(&mut bus);
+            player
+                .play_pages(&mut jc, &[page], ExecuteOptions::default())
+                .unwrap();
+        }
+        let wall = wall.elapsed();
+
+        assert_eq!(clock.sleep_count(), 202, "tick 수");
+        assert_eq!(clock.total_slept(), Duration::from_millis(1616));
+        assert_eq!(clock.now(), Duration::from_millis(1616));
+        // 세 step 이 순서대로, 각각 한 번씩만 송출됐다.
+        assert_eq!(bus.port_mut().written, reference_bytes(&steps));
+        assert!(
+            wall < Duration::from_millis(100),
+            "manual clock 재생이 실제 시간을 썼다: {wall:?}"
+        );
+    }
+
+    #[test]
+    fn manual_clock_repeat_multiplies_ticks() {
+        let steps = vec![timed_step(2048, 2, 1)]; // 3 tick / 회
+        let mut page = safe_page(steps.clone());
+        page.repeat = 4;
+
+        let clock = Arc::new(ManualClock::new());
+        let player = MotionPlayer::with_clock(clock.clone());
+        let mut bus = Bus::new(LoopbackBus::default());
+        {
+            let mut jc = crate::control::JointController::new(&mut bus);
+            player
+                .play_pages(&mut jc, &[page], ExecuteOptions::default())
+                .unwrap();
+        }
+        assert_eq!(clock.sleep_count(), 12);
+        assert_eq!(clock.total_slept(), Duration::from_millis(96));
+        let four_times = vec![steps[0].clone(); 4];
+        assert_eq!(bus.port_mut().written, reference_bytes(&four_times));
+    }
+
+    /// N 번째 `sleep` 안에서 취소를 거는 clock — 다른 스레드의 E-stop 이
+    /// 재생 도중 도착하는 상황을 스레드·실시간 없이 재현한다.
+    struct CancelOnNthSleep {
+        inner: ManualClock,
+        handle: CancelHandle,
+        nth: u64,
+    }
+
+    impl Clock for CancelOnNthSleep {
+        fn now(&self) -> Duration {
+            self.inner.now()
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.inner.sleep(duration);
+            if self.inner.sleep_count() == self.nth {
+                self.handle.cancel();
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_under_manual_clock_stops_within_one_tick() {
+        // 각 step 80 ms (10 tick). 4 번째 tick 에서 취소 → 첫 step 대기 중 중단.
+        let steps = vec![
+            timed_step(2048, 10, 0),
+            timed_step(2100, 10, 0),
+            timed_step(2000, 10, 0),
+        ];
+        let page = safe_page(steps.clone());
+
+        // player 가 clock 을 소유하고 clock 이 player 의 cancel flag 를 쥐어야 하므로
+        // flag 를 먼저 만든 뒤 같은 flag 로 player 를 조립한다.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(CancelOnNthSleep {
+            inner: ManualClock::new(),
+            handle: CancelHandle(cancel.clone()),
+            nth: 4,
+        });
+        let player = MotionPlayer {
+            cancel,
+            clock: clock.clone(),
+        };
+
+        let mut bus = Bus::new(LoopbackBus::default());
+        {
+            let mut jc = crate::control::JointController::new(&mut bus);
+            let result = player.play_pages(&mut jc, &[page], ExecuteOptions::default());
+            assert!(result.is_ok(), "취소는 에러가 아니다: {result:?}");
+        }
+
+        // 취소가 걸린 tick 이후로는 한 번도 더 자지 않았다.
+        assert_eq!(clock.inner.sleep_count(), 4);
+        assert_eq!(clock.inner.total_slept(), Duration::from_millis(32));
+        // 첫 step 만 송출 — 둘째·셋째 step 의 SYNC_WRITE 는 나가지 않았다.
+        assert_eq!(bus.port_mut().written, reference_bytes(&steps[..1]));
+        assert!(player.cancel_handle().is_cancelled());
+    }
+
+    #[test]
+    fn cancel_between_play_and_pause_skips_pause_and_later_steps() {
+        // play 2 tick 의 마지막 tick 에서 취소 → pause(5 tick) 를 건너뛴다.
+        let steps = vec![timed_step(2048, 2, 5), timed_step(2100, 2, 5)];
+        let page = safe_page(steps.clone());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(CancelOnNthSleep {
+            inner: ManualClock::new(),
+            handle: CancelHandle(cancel.clone()),
+            nth: 2,
+        });
+        let player = MotionPlayer {
+            cancel,
+            clock: clock.clone(),
+        };
+
+        let mut bus = Bus::new(LoopbackBus::default());
+        {
+            let mut jc = crate::control::JointController::new(&mut bus);
+            player
+                .play_pages(&mut jc, &[page], ExecuteOptions::default())
+                .unwrap();
+        }
+        assert_eq!(clock.inner.sleep_count(), 2);
+        assert_eq!(bus.port_mut().written, reference_bytes(&steps[..1]));
+    }
+
+    #[test]
+    fn default_player_still_uses_real_time() {
+        // 기본 생성자는 SystemClock — 24 ms 짜리 step 이 실제로 24 ms 이상 걸린다.
+        // (실 로봇 경로의 타이밍이 clock 주입으로 바뀌지 않았음을 고정.)
+        let page = safe_page(vec![timed_step(2048, 3, 0)]);
+        let player = MotionPlayer::new();
+        let mut bus = Bus::new(LoopbackBus::default());
+        let wall = Instant::now();
+        {
+            let mut jc = crate::control::JointController::new(&mut bus);
+            player
+                .play_pages(&mut jc, &[page], ExecuteOptions::default())
+                .unwrap();
+        }
+        assert!(
+            wall.elapsed() >= Duration::from_millis(24),
+            "기본 player 는 실제 시간을 써야 한다: {:?}",
+            wall.elapsed()
+        );
     }
 }

@@ -41,7 +41,8 @@ public struct PilotActionBar: View {
         self.demoOccupiesBus = demoOccupiesBus
     }
 
-    /// 실 로봇 미연결 — sim 미리보기 모드. ARM 없이도 버튼 활성 (Codex P1 권고).
+    /// 관절 버스 없음(미연결 또는 SSH 온보드 보행) — 자세 버튼은 미리보기만. ARM 없이도
+    /// 버튼 활성 (Codex P1 권고). 문구는 `store.noBusState` 로 두 상태를 구분한다.
     private var isSimMode: Bool { store.bus == nil }
 
     public var body: some View {
@@ -171,7 +172,7 @@ public struct PilotActionBar: View {
             return "🤖 ROBOTIS 데모가 USB 점유 중 — 수동 모드로 전환해야 송출 가능"
         }
         if isSimMode {
-            return "시뮬 미리보기 — 실 로봇 미연결 (자세 미리보기만)"
+            return KoreanUX.NoBus.pilotActionBarSubtitle(store.noBusState)
         }
         if gate.armed {
             return "키 1..7 / 클릭 — 7 페이지 송출 가능"

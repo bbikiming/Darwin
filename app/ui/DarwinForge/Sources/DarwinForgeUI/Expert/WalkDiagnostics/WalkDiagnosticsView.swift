@@ -1470,7 +1470,7 @@ public enum DiagnosticsSource: String, CaseIterable, Identifiable {
     /// 사용자에게 보일 한 줄 설명 — toolbar 우측 status badge 아래.
     public var subtitle: String {
         switch self {
-        case .preview: return "합성 시뮬레이션 — 로봇 불필요"
+        case .preview: return "합성 신호 미리보기 — 로봇 불필요 (물리 시뮬레이션 아님)"
         case .live:    return "CM-740 IMU 5Hz 실측"
         }
     }

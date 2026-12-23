@@ -61,8 +61,8 @@ final class ViewInspectorPhaseATests: XCTestCase {
         let allTexts = try view.inspect().findAll(ViewType.Text.self)
         let strings = allTexts.compactMap { try? $0.string() }
         XCTAssertTrue(
-            strings.contains("시뮬레이션"),
-            "full/simulationOnly body 에 '시뮬레이션' 라벨 없음. 실제: \(strings)"
+            strings.contains("드라이런 · 기구학 미리보기"),
+            "full/simulationOnly body 에 '드라이런 · 기구학 미리보기' 라벨 없음. 실제: \(strings)"
         )
     }
 
