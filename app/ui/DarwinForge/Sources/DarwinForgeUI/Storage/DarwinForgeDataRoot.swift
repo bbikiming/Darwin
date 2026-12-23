@@ -13,6 +13,7 @@ import Foundation
 /// # 규칙
 ///
 /// - 앱 실행: 루트 = 운영 저장소(`Application Support/DarwinForge`). 종전 경로와 동일.
+///   앱 진입점은 `pinOperatingRoot()` 로 이를 **명시**한다.
 /// - XCTest 프로세스: 루트 = **프로세스별 임시 디렉터리**. 테스트가 주입을 잊어도
 ///   운영 저장소에 닿지 않는다(fail-closed).
 ///
@@ -32,19 +33,63 @@ public enum DarwinForgeDataRoot {
             .appendingPathComponent(folderName, isDirectory: true)
     }
 
-    /// 이 프로세스가 XCTest 아래에서 도는가. 프로세스 수명 동안 바뀌지 않으므로 1회 계산.
+    /// 이 프로세스가 XCTest 아래에서 도는가(신호 하나라도 있으면 true). 1회 계산.
     public static let isRunningUnderXCTest: Bool = detectXCTest(
         environment: ProcessInfo.processInfo.environment,
         processName: ProcessInfo.processInfo.processName,
         xctestClassLoaded: NSClassFromString("XCTestCase") != nil
     )
 
+    /// 이 프로세스가 **테스트 러너 실행 파일 자체**인가(`xctest`, swift-testing 헬퍼).
+    /// 클래스 로드·환경 변수와 달리 앱 프로세스에서는 참이 될 수 없는 신호다.
+    public static let isTestRunnerProcess: Bool =
+        isTestRunnerProcessName(ProcessInfo.processInfo.processName)
+
+    // MARK: - 앱의 명시적 고정 (A01 리뷰 수정)
+
+    /// **앱 진입점 전용** — "이 프로세스는 앱이고 운영 저장소를 쓴다"를 명시한다.
+    /// 어떤 기록기보다 먼저(= `defaultRoot()` 가 처음 불리기 전에) 호출해야 한다.
+    ///
+    /// # 왜 필요한가
+    ///
+    /// 고정이 없으면 앱이 운영 저장소를 쓰는 근거는 "XCTest 신호가 하나도 없다"는 부정뿐이다.
+    /// 그 부정이 깨지는 경우 — 앱 타깃에 XCTest 를 링크하는 의존성이 들어오거나(이 패키지는
+    /// 이미 ViewInspector 를 테스트 타깃에 쓴다), `XCTestConfigurationFilePath` 같은 변수가
+    /// export 된 셸에서 앱을 띄우는 경우 — 실기 세션·trial·낙상 기록이 **아무 경고 없이**
+    /// 실행마다 새로 생기는 임시 디렉터리로 가고, OS 가 그것을 지운다.
+    ///
+    /// # 테스트는 이것으로 운영 저장소에 닿을 수 없다
+    ///
+    /// 러너 프로세스(`xctest` 등)에서는 고정을 **거부**한다. 테스트 코드가 실수로 불러도
+    /// 기본 루트는 임시 디렉터리로 남는다.
+    ///
+    /// - Returns: 고정이 받아들여져 기본 루트가 운영 저장소로 풀리는가. false 인 경우:
+    ///   러너 프로세스이거나, 이미 다른 루트로 결정된 뒤에 불렸거나, 운영 저장소 경로를
+    ///   얻지 못했다. 앱은 false 를 받으면 기록이 운영 저장소로 가지 않는다는 뜻이므로 알린다.
+    @discardableResult
+    public static func pinOperatingRoot() -> Bool {
+        if !isTestRunnerProcess { pinState.set() }
+        guard let operating = operatingRoot() else { return false }
+        return defaultRoot().standardizedFileURL == operating.standardizedFileURL
+    }
+
+    /// 고정 여부(프로세스 전역, 한 번 켜지면 꺼지지 않는다). 잠금으로 보호.
+    private final class PinState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pinned = false
+        func set() { lock.lock(); pinned = true; lock.unlock() }
+        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return pinned }
+    }
+    private static let pinState = PinState()
+
     /// 기본 저장 루트. 프로세스 수명 동안 고정(기록기들이 같은 루트를 봐야 세션 jsonl 과
     /// trial 의 timeseries 참조가 서로 맞는다).
     public static func defaultRoot() -> URL { cachedDefaultRoot }
 
     private static let cachedDefaultRoot: URL = resolve(
-        isUnderTest: isRunningUnderXCTest,
+        isUnderTest: shouldUseTestRoot(anyXCTestSignal: isRunningUnderXCTest,
+                                       isTestRunnerProcess: isTestRunnerProcess,
+                                       pinnedByApp: pinState.isSet),
         operatingRoot: operatingRoot(),
         temporaryDirectory: FileManager.default.temporaryDirectory,
         processToken: processToken
@@ -69,8 +114,27 @@ public enum DarwinForgeDataRoot {
         if xctestClassLoaded { return true }
         let keys = ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"]
         if keys.contains(where: { environment[$0] != nil }) { return true }
+        return isTestRunnerProcessName(processName)
+    }
+
+    /// 프로세스 이름이 테스트 러너인가 — `swift test`/Xcode 의 `xctest`, swift-testing 헬퍼.
+    static func isTestRunnerProcessName(_ processName: String) -> Bool {
         let name = processName.lowercased()
         return name == "xctest" || name.hasSuffix(".xctest") || name == "swiftpm-testing-helper"
+    }
+
+    /// 테스트 루트(임시 디렉터리)를 쓸 것인가.
+    ///
+    /// - 러너 프로세스: 항상 테스트 루트. 앱의 고정으로도 뒤집히지 않는다.
+    /// - 앱이 고정함: 운영 저장소. 약한 신호(XCTest 클래스 로드·환경 변수)는 무시한다 —
+    ///   그 신호들은 앱 프로세스에서도 참이 될 수 있다.
+    /// - 그 밖: 신호가 하나라도 있으면 테스트 루트(놓쳐서 운영 저장소에 쓰는 쪽이 비용이 크다).
+    static func shouldUseTestRoot(anyXCTestSignal: Bool,
+                                  isTestRunnerProcess: Bool,
+                                  pinnedByApp: Bool) -> Bool {
+        if isTestRunnerProcess { return true }
+        if pinnedByApp { return false }
+        return anyXCTestSignal
     }
 
     /// 루트 결정 순수 함수.

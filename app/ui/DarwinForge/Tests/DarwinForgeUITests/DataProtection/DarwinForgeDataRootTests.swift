@@ -121,6 +121,49 @@ final class DarwinForgeDataRootTests: XCTestCase {
             environment: [:], processName: "swiftpm-testing-helper", xctestClassLoaded: false))
     }
 
+    // MARK: - 앱의 명시적 고정 (A01 리뷰 수정)
+
+    /// 루트 선택 진리표. 핵심 두 줄:
+    /// - 앱이 고정하면 약한 신호(XCTest 클래스 로드·환경 변수)로는 임시 디렉터리로 가지 않는다
+    ///   — 실기 기록이 경고 없이 사라지는 경로를 막는다.
+    /// - 러너 프로세스는 고정으로도 운영 저장소에 닿지 못한다.
+    func testShouldUseTestRootTruthTable() {
+        typealias R = DarwinForgeDataRoot
+        // 신호 없음 = 앱: 고정 여부와 무관하게 운영 저장소.
+        XCTAssertFalse(R.shouldUseTestRoot(anyXCTestSignal: false, isTestRunnerProcess: false, pinnedByApp: false))
+        XCTAssertFalse(R.shouldUseTestRoot(anyXCTestSignal: false, isTestRunnerProcess: false, pinnedByApp: true))
+        // 약한 신호만 있음: 고정이 없으면 테스트 루트(닫힌 쪽), 앱이 고정했으면 운영 저장소.
+        XCTAssertTrue(R.shouldUseTestRoot(anyXCTestSignal: true, isTestRunnerProcess: false, pinnedByApp: false))
+        XCTAssertFalse(R.shouldUseTestRoot(anyXCTestSignal: true, isTestRunnerProcess: false, pinnedByApp: true),
+                       "앱이 고정했는데도 XCTest 신호 때문에 임시 디렉터리로 갔다")
+        // 러너 프로세스: 무엇으로도 뒤집히지 않는다.
+        XCTAssertTrue(R.shouldUseTestRoot(anyXCTestSignal: true, isTestRunnerProcess: true, pinnedByApp: true),
+                      "테스트 러너가 고정을 통해 운영 저장소에 닿았다")
+        XCTAssertTrue(R.shouldUseTestRoot(anyXCTestSignal: false, isTestRunnerProcess: true, pinnedByApp: true))
+    }
+
+    func testTestRunnerProcessNames() {
+        XCTAssertTrue(DarwinForgeDataRoot.isTestRunnerProcessName("xctest"))
+        XCTAssertTrue(DarwinForgeDataRoot.isTestRunnerProcessName("DarwinForgePackageTests.xctest"))
+        XCTAssertTrue(DarwinForgeDataRoot.isTestRunnerProcessName("swiftpm-testing-helper"))
+        XCTAssertFalse(DarwinForgeDataRoot.isTestRunnerProcessName("DarwinForgeApp"))
+        XCTAssertFalse(DarwinForgeDataRoot.isTestRunnerProcessName("DarwinForge"))
+    }
+
+    /// **가드 테스트**: 테스트 코드가 (실수로) 고정을 불러도 거부되고, 기본 루트는 운영
+    /// 저장소 밖에 남는다. 이 테스트가 프로세스에서 가장 먼저 돌아도(= 루트가 아직 결정되지
+    /// 않았어도) 성립해야 하므로 `defaultRoot()` 보다 고정을 먼저 부른다.
+    func testPinIsRefusedInsideTheTestRunner() throws {
+        XCTAssertTrue(DarwinForgeDataRoot.isTestRunnerProcess,
+                      "이 프로세스가 테스트 러너로 인식되지 않는다 — 고정 거부의 근거가 없다")
+
+        XCTAssertFalse(DarwinForgeDataRoot.pinOperatingRoot(), "테스트 러너에서 고정이 받아들여졌다")
+
+        let operating = try XCTUnwrap(DarwinForgeDataRoot.operatingRoot())
+        XCTAssertFalse(DarwinForgeDataRoot.isInside(DarwinForgeDataRoot.defaultRoot(), root: operating),
+                       "고정 호출 뒤 테스트의 기본 루트가 운영 저장소 안으로 들어갔다")
+    }
+
     func testIsInsideComparesPathComponentsNotStringPrefix() {
         let root = URL(fileURLWithPath: "/a/DarwinForge")
         XCTAssertTrue(DarwinForgeDataRoot.isInside(URL(fileURLWithPath: "/a/DarwinForge"), root: root))

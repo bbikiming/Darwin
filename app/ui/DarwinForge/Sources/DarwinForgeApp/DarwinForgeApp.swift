@@ -182,6 +182,14 @@ struct DarwinForgeApp: App {
     // 신규: App init 시점에 강제 touch → init 안의 detached background task 가
     // index rebuild + 90일 prune 즉시 실행. 사용자 UI 진입과 무관 자동 cleanup.
     init() {
+        // **A01** — 어떤 기록기보다 먼저: 이 프로세스는 앱이고 운영 저장소를 쓴다고 명시.
+        // 고정이 없으면 XCTest 가 링크되거나 XCTest 환경 변수가 있는 셸에서 띄웠을 때
+        // 실기 기록이 경고 없이 임시 디렉터리로 간다(`DarwinForgeDataRoot.pinOperatingRoot`).
+        if !DarwinForgeDataRoot.pinOperatingRoot() {
+            NSLog("[DarwinForge] 경고: 데이터 저장 루트가 운영 저장소가 아닙니다: %@ — "
+                  + "이번 실행의 기록은 보존되지 않을 수 있습니다.",
+                  DarwinForgeDataRoot.defaultRoot().path)
+        }
         _ = WalkTrialStore.shared
     }
 
