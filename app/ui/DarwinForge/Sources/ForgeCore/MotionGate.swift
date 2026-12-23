@@ -124,7 +124,8 @@ public struct MotionGateReport: Codable, Sendable, Equatable {
     public let verdict: MotionGateVerdict
     public let hardCount: Int
     public let advisoryCount: Int
-    /// 현재 자세가 주어져 진입 전이를 실제로 검사했는가.
+    /// 첫 페이지가 명령하는 **모든** 관절의 진입 전이를 실제로 검사했는가.
+    /// 현재 자세가 없거나, 명령하는 관절 중 하나라도 현재 위치를 모르면 false.
     public let entryChecked: Bool
     public let pages: [MotionGatePageReport]
 

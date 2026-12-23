@@ -52,6 +52,21 @@ public final class MotionExecutor: ObservableObject {
     /// `SafeMotion.maxStepDegrees` (60°) 와 같은 기준 — 그보다 크면 분할해야 한다.
     public static let singlePoseMaxDeltaRaw: Int = Int((SafeMotion.maxStepDegrees / 360.0 * 4096.0).rounded())
 
+    /// 두 관절 자기충돌 규칙(팔-머리: 어깨 pitch + 팔꿈치)의 짝.
+    ///
+    /// 한쪽만 보내는 송신(다른 쪽은 마스크됐거나 INVALID)에서도 금지 자세가 될 수
+    /// 있다 — 로봇의 어깨가 실제로 −100° 에 있는데 팔꿈치만 +100° 로 굽히는 경우.
+    /// 그래서 보내지 않는 짝의 **현재 위치도 읽어** 게이트에 넘긴다 (읽기만 한다).
+    static let collisionPartner: [JointID: JointID] = [
+        .rShoulderPitch: .rElbow, .rElbow: .rShoulderPitch,
+        .lShoulderPitch: .lElbow, .lElbow: .lShoulderPitch,
+    ]
+
+    /// 현재 위치를 알아야 하는 관절 = 보낼 관절 + 그 관절의 자기충돌 짝.
+    static func jointsToRead(for commanded: Set<JointID>) -> Set<JointID> {
+        commanded.union(commanded.compactMap { collisionPartner[$0] })
+    }
+
     /// 송신 요청.
     public struct RunRequest: Sendable {
         public var page: MotionPage
@@ -154,8 +169,10 @@ public final class MotionExecutor: ObservableObject {
         guard !commanded.isEmpty else { return .refused(.nothingToSend) }
 
         // 현재 자세 — 읽기만 한다. 모르는 관절이 하나라도 남으면 보내지 않는다.
-        let pose = await Self.readPose(of: commanded, bus: bus)
-        let missing = commanded.filter { pose[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
+        // (보낼 관절의 자기충돌 짝도 읽는다 — 그 위치를 모르면 충돌을 판단할 수 없다.)
+        let needed = Self.jointsToRead(for: commanded)
+        let pose = await Self.readPose(of: needed, bus: bus)
+        let missing = needed.filter { pose[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
         guard missing.isEmpty else { return .refused(.currentPoseUnknown(missing)) }
 
         let report: MotionGateReport
@@ -234,11 +251,12 @@ public final class MotionExecutor: ObservableObject {
         let commanded = MotionFramePlan.commandedJoints(in: sendPage)
         guard !commanded.isEmpty else { return .refused(.nothingToSend) }
 
+        let needed = Self.jointsToRead(for: commanded)
         var current: [JointID: Int] = [:]
-        for j in commanded {
+        for j in needed {
             if let raw = Self.presentPosition(of: j, bus: bus) { current[j] = raw }
         }
-        let missing = commanded.filter { current[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
+        let missing = needed.filter { current[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
         guard missing.isEmpty else { return .refused(.currentPoseUnknown(missing)) }
 
         let report: MotionGateReport

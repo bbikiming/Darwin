@@ -210,6 +210,59 @@ final class MotionExecutorTests: XCTestCase {
         assertNoWrites(bus)
     }
 
+    /// 두 관절 규칙(팔-머리)은 **보내지 않는 짝의 실제 위치** 까지 본다.
+    ///
+    /// 어깨를 마스크하고(또는 INVALID 로 두고) 팔꿈치만 보내는 송신. 종전 게이트는
+    /// 한 step 안에서 두 관절이 모두 유효할 때만 규칙을 봐서, 로봇의 어깨가 실제로
+    /// −100° 에 있어도 팔꿈치를 +100° 로 굽히는 명령이 통과했다.
+    func testArmCollisionWithAMaskedPartnerIsRefusedWithZeroBusWrites() async {
+        let shoulderBack = UInt16(Kinematics.raw(fromDegrees: -100))
+        let elbowBent = Kinematics.raw(fromDegrees: 100)
+        let page = MotionPage(id: 1, name: "elbow only", steps: [
+            .from(pose: RobotPose.center.with(.rElbow, raw: elbowBent), playMs: 2000)
+        ])
+
+        let bus = MockBus()
+        bus.seedPosition(.rShoulderPitch, raw: shoulderBack)
+        let outcome = await MotionExecutor().run(.init(page: page, mask: [.rShoulderPitch]), on: bus)
+        XCTAssertEqual(hardRules(outcome), [.selfCollision], "\(outcome)")
+        assertNoWrites(bus)
+
+        // 단일 자세 적용도 같다 (팔꿈치는 목표 근처에 있어 60° 검사는 통과하는 상황).
+        bus.seedPosition(.rElbow, raw: UInt16(elbowBent - 100))
+        let pose = MotionExecutor().applyPose(RobotPose.center.with(.rElbow, raw: elbowBent),
+                                              mask: [.rShoulderPitch], on: bus)
+        XCTAssertEqual(hardRules(pose), [.selfCollision], "\(pose)")
+        assertNoWrites(bus)
+
+        // 대조군: 어깨가 안전한 곳에 있으면 같은 요청이 나간다 — 어깨에는 쓰지 않고.
+        bus.seedPosition(.rShoulderPitch, raw: 2048)
+        let fine = MotionExecutor().applyPose(RobotPose.center.with(.rElbow, raw: elbowBent),
+                                              mask: [.rShoulderPitch], on: bus)
+        guard case .completed = fine else { return XCTFail("\(fine)") }
+        XCTAssertFalse(bus.positionWrites.contains { $0.joint == .rShoulderPitch })
+    }
+
+    /// 보내지 않는 짝의 위치를 읽지 못하면 충돌을 판단할 수 없다 — 보내지 않는다.
+    func testUnreadableCollisionPartnerIsRefused() async {
+        let bus = ReadFailingBus(failing: [.lShoulderPitch])
+        let page = MotionPage(id: 1, name: "elbow only", steps: [
+            .from(pose: RobotPose.center.with(.lElbow, raw: 2100), playMs: 64)
+        ])
+        let everythingButLeftElbow = Set(JointID.allCases).subtracting([.lElbow])
+        let outcome = await MotionExecutor().run(.init(page: page, mask: everythingButLeftElbow), on: bus)
+        XCTAssertEqual(outcome, .refused(.currentPoseUnknown([.lShoulderPitch])))
+        XCTAssertEqual(bus.inner.batchPositionCalls.count, 0)
+
+        // 짝이 없는 관절(머리)만 보낼 때는 팔을 읽지 않는다 — 읽기 실패와 무관하게 나간다.
+        let head = MotionPage(id: 1, name: "head", steps: [
+            .from(pose: RobotPose.center.with(.headPan, raw: 2100), playMs: 32)
+        ])
+        let sent = await MotionExecutor().run(
+            .init(page: head, mask: Set(JointID.allCases).subtracting([.headPan])), on: bus)
+        guard case .completed = sent else { return XCTFail("\(sent)") }
+    }
+
     /// 게이트를 부를 수 없으면 보내지 않는다 (fail-closed).
     func testGateFailureIsRefusedWithZeroBusWrites() async {
         struct Boom: Error {}
