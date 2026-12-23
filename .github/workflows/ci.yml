@@ -1,14 +1,46 @@
 # 2026-05-17 — Audit-100 Round 2 Tier 3 #8: PR/push 회귀 자동 차단.
 # 종전: 수동 `make lint && make test && make app` 만 — 머지 후 회귀 발견.
 # 신규: 매 PR + push 자동 빌드/테스트. fmt/clippy/Rust test/Swift test.
+#
+# 2026-12 (A03) — 실제 작업 브랜치에서 돌도록 재배선.
+#   - 종전 트리거는 `main` 뿐이라 작업 브랜치(기본 브랜치 포함)에서는 한 번도 돌지 않았다.
+#   - `macos-14` 러너 이미지는 2026-11-02 은퇴 (actions/runner-images#13518) —
+#     라벨을 바꾸지 않으면 Swift 잡이 러너 배정 전에 취소된다.
+#   - 펌웨어 호스트 테스트(C++03 강제)·fitness check·SwiftLint 를 추가.
+#
+# 미결 (소유자 결정): MSRV. `rust-version = "1.78"` 을 선언했지만 아래 잡은 `stable` 만
+# 설치하므로 1.78 에서 빌드되는지는 어디에서도 확인하지 않는다. 1.78 잡을 추가하거나
+# 선언값을 실제 지원 버전으로 올리거나 둘 중 하나가 필요하다.
 
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      # 기본 브랜치 `claude/robotis-darwin-op-setup-oyzTi` 는 `claude/**` 에 포함된다.
+      - 'claude/**'
+      - 'feature/**'
+      - 'phase0/**'
   pull_request:
-    branches: [main]
+    # pull_request 의 branches 는 PR 의 *대상(base)* 브랜치 기준.
+    branches:
+      - main
+      - 'claude/**'
+      - 'feature/**'
+      - 'phase0/**'
+  # 첫 실행·재실행을 push 없이 수동으로 걸 수 있게.
+  workflow_dispatch:
+
+# 이 워크플로는 저장소를 읽기만 한다 — 토큰 권한을 기본값(쓰기 가능할 수 있음)에 맡기지 않는다.
+permissions:
+  contents: read
+
+# 같은 브랜치/PR 에 새 커밋이 오면 진행 중이던 이전 실행을 취소 (macOS 러너 분 절약).
+# event_name 을 키에 넣어 push 실행과 pull_request 실행이 서로를 취소하지 않게 한다.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -54,7 +86,10 @@ jobs:
 
   swift:
     name: Swift (DarwinForgeUI + ForgeCore)
-    runs-on: macos-14
+    # macos-14 은 2026-11-02 은퇴. 현재 유효한 arm64 라벨: macos-15 / macos-26 / macos-latest.
+    # macos-26 으로 고정 — 개발 머신(macOS 26, Xcode 26)과 같은 계열이고, macos-latest 처럼
+    # 이미지 이전 때 툴체인이 예고 없이 바뀌지 않는다.
+    runs-on: macos-26
     timeout-minutes: 30
     needs: rust
     steps:
@@ -62,8 +97,8 @@ jobs:
 
       # CI fix (PR #42, 2026-05-25): V287 cycle 코드의 일부 Sendable 패턴
       # (inner Task weak self 재캡쳐, MainActor isolated property closure
-      # capture 등) 이 macos-14 default Xcode 15.x 에서 error. 최신 stable
-      # Xcode 로 select 해 Swift 5.10/6 신 concurrency engine 사용.
+      # capture 등) 이 구 Xcode(15.x) 에서 error. 러너 기본값에 기대지 않고
+      # 최신 stable Xcode 를 명시 선택해 신 concurrency engine 사용.
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: latest-stable
@@ -89,3 +124,60 @@ jobs:
         # --parallel 시 클래스 간 상태 오염으로 flaky. 직렬은 100% 그린.
         # (병렬 격리는 각 테스트에 고유 UserDefaults suite 주입으로 후속 개선 가능)
         run: swift test
+
+      # 경고만 — 기존 코드의 위반이 남아 있어 아직 실패 조건으로 쓰지 않는다.
+      # 서드파티 액션 없이 러너의 Homebrew 로 설치 (이미지에 이미 있으면 그대로 사용).
+      - name: SwiftLint (non-blocking)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          command -v swiftlint >/dev/null 2>&1 || brew install swiftlint
+          swiftlint version
+          swiftlint lint --quiet
+
+  firmware:
+    name: Firmware host tests (C++03) — ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    # ubuntu 는 실패해도 워크플로를 막지 않는다 (아래 experimental 참고).
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 개발 머신과 같은 Apple clang — 로컬에서 통과를 확인한 조합. 실패 시 차단.
+          - os: macos-26
+            experimental: false
+          # 로봇(g++ / Linux)에 더 가까운 조합. `#ifdef __linux__` 경로
+          # (GamepadPilot 의 evdev 코드)는 여기서만 컴파일된다. 아직 Linux 에서
+          # 통과를 확인하지 못했으므로 첫 그린 전까지 비차단.
+          - os: ubuntu-latest
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compiler
+        run: c++ --version
+
+      # Makefile 이 -std=c++03 을 강제 — 온보드 g++ 4.6.3 호환 가정을 호스트에서 지킨다.
+      - name: make -C firmware-patches/walklab-brokerage/tests
+        run: make -C firmware-patches/walklab-brokerage/tests
+
+  fitness:
+    name: Fitness check (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # 파일 800줄 상한 등 구조 규칙. 현재 전체 모드에서 기존 위반이 있어 경고로만 둔다.
+      # (ubuntu 러너에는 swiftlint 가 없어 스크립트의 SwiftLint 단계는 skip 된다 —
+      #  SwiftLint 는 swift 잡에서 따로 돈다.)
+      - name: scripts/fitness-check.sh (FITNESS_MODE=all)
+        continue-on-error: true
+        env:
+          FITNESS_MODE: all
+        run: bash scripts/fitness-check.sh
