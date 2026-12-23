@@ -89,17 +89,13 @@ public enum SynthMotionExporter {
         for (offset, p) in importPages.enumerated() {
             // 보장 범위 — overflow guard 통과 후 직접 UInt8 안전.
             let newId = UInt8(existingMaxId + 1 + offset)
-            reassigned.append(MotionPage(
-                id: newId,
-                name: p.name.isEmpty ? "Synth \(newId)" : "Synth · \(p.name)",
-                compliance: p.compliance,
-                nextPage: p.nextPage,
-                exitPage: p.exitPage,
-                repeat: p.repeat,
-                speed: p.speed,
-                accel: p.accel,
-                steps: p.steps
-            ))
+            // 통째로 복사하고 ID·이름만 바꾼다. 필드를 하나씩 옮겨 적던 종전 코드는
+            // `safetyClass` 를 빠뜨려, Synth 가 HighRisk 로 표시한 페이지(킥 미러 등)가
+            // Motion Studio 로 넘어오면 Safe 가 됐다 — 확인 없이 실행되는 경로였다.
+            var page = p
+            page.id = newId
+            page.name = p.name.isEmpty ? "Synth \(newId)" : "Synth · \(p.name)"
+            reassigned.append(page)
         }
         return .success(reassigned)
     }

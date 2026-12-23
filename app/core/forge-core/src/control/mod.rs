@@ -207,6 +207,17 @@ impl<'a, P: SerialPort> JointController<'a, P> {
     ///
     /// - `HighRisk` + `!options.confirm_risk` → 거부.
     /// - `self_collision::check_page` 실패 → 거부 (분류 무관).
+    ///
+    /// # 이것은 송신 게이트가 아니다 (A02, 2026-12)
+    ///
+    /// 저작한 모션의 송신·커밋 게이트는 [`crate::safety::gate`] 다 — 위 두 검사에
+    /// 관절 한계·속도·0 ms 점프·진입 전이를 더한 합집합. 이 함수를 게이트로
+    /// 바꾸지 **않은** 이유는 데이터다: 공식 페이지 10·11(기립)·17·24 는 관절 한계
+    /// 검사(V1)를 지금도 통과하지 못한다 (`tests/gate_official_pages.rs` 의 스냅샷).
+    /// 이 함수는 `fc_motion_play_slot` 이 쓰고, 낙상 자동 복구가 그 경로로 10/11 을
+    /// 재생한다 — 여기를 게이트로 바꾸면 로봇이 일어나지 못한다. 그 페이지들은
+    /// `set_positions_many` 의 clamp 로 한계까지만 나간다. 한계를 넓힐지, 페이지를
+    /// 고칠지는 실기 확인이 필요한 별도 결정이다.
     pub fn precheck_motion(&self, page: &MotionPage, options: ExecuteOptions) -> Result<()> {
         if page.safety_class == SafetyClass::HighRisk && !options.confirm_risk {
             return Err(Error::Other(format!(

@@ -1155,6 +1155,71 @@ pub unsafe extern "C" fn fc_motion_json_to_mtn(
 }
 
 // ============================================================================
+// Motion send gate (A02) — 앱 내 검증. cargo 서브프로세스 없이 CLI 와 같은 판정.
+// ============================================================================
+
+/// 모션을 송신 게이트에 통과시키고 리포트 JSON 을 반환. 호출자가 fc_string_free.
+///
+/// 입력 `request_json`:
+/// `{"motion": <Motion>, "options": {"confirm_risk": bool,
+///   "current_pose": [null|u16 × 31], "entry_max_delta_raw": u16}}`
+/// — `options` 와 그 안의 필드는 생략 가능. 모르는 필드는 거부한다.
+///
+/// 반환 JSON 은 `forge synth validate --json` · MCP `validate(format=json)` 과
+/// 바이트 단위로 같다 (`forge_core::safety::gate::validate_request_json` 한 곳에서
+/// 직렬화). **판정이 `blocked` 여도 호출은 성공** (`out_err = FC_OK`) — 차단은
+/// 에러가 아니라 결과다. 호출자는 반드시 `verdict` / `hard_count` 를 읽어야 한다.
+///
+/// 실패 시 nullptr + `out_err`:
+/// - `FC_ERR_INVALID` — 인자가 null 이거나 UTF-8 이 아님, 또는 페이지가 0개.
+/// - `FC_ERR_CODEC` — 요청 JSON 해석 실패.
+/// - `FC_ERR_PANIC` — 내부 panic.
+///
+/// 버스 핸들을 받지 않는다 — 순수 계산이며 로봇에 아무것도 쓰지 않는다.
+#[no_mangle]
+pub unsafe extern "C" fn fc_motion_validate(
+    request_json: *const c_char,
+    out_err: *mut c_int,
+) -> *mut c_char {
+    use forge_core::safety::gate::{validate_request_json, GateError};
+
+    let set_err = |code: c_int| {
+        if !out_err.is_null() {
+            *out_err = code;
+        }
+    };
+    let text = match cstr_to_str(request_json) {
+        Some(s) => s,
+        None => {
+            set_err(FC_ERR_INVALID);
+            return ptr::null_mut();
+        }
+    };
+    match catch_unwind(|| validate_request_json(text)) {
+        Ok(Ok(report)) => {
+            set_err(FC_OK);
+            rust_to_c_string(report)
+        }
+        Ok(Err(GateError::EmptyMotion)) => {
+            set_err(FC_ERR_INVALID);
+            ptr::null_mut()
+        }
+        Ok(Err(GateError::BadRequest(_))) => {
+            set_err(FC_ERR_CODEC);
+            ptr::null_mut()
+        }
+        Ok(Err(GateError::Serialize(_))) => {
+            set_err(FC_ERR_GENERIC);
+            ptr::null_mut()
+        }
+        Err(_) => {
+            set_err(FC_ERR_PANIC);
+            ptr::null_mut()
+        }
+    }
+}
+
+// ============================================================================
 // Walk simulation (no real motor commands)
 // ============================================================================
 
@@ -1655,6 +1720,62 @@ mod tests {
             let t = t.assume_init();
             assert!(t.elapsed_ms > 99.0);
             fc_walk_free(h);
+        }
+    }
+
+    // ---- motion gate FFI tests (A02) ----
+
+    fn gate_fixture(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../forge-core/tests/fixtures")
+            .join(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// 골든 일치 — FFI 가 CLI·MCP 와 같은 바이트를 낸다.
+    #[test]
+    fn fc_motion_validate_matches_golden_report() {
+        let request = CString::new(gate_fixture("gate_golden_request.json")).unwrap();
+        let golden = gate_fixture("gate_golden_report.json");
+        unsafe {
+            let mut err: c_int = FC_ERR_GENERIC;
+            let out = fc_motion_validate(request.as_ptr(), &mut err);
+            assert_eq!(err, FC_OK, "blocked verdict is a result, not an error");
+            assert!(!out.is_null());
+            let actual = CStr::from_ptr(out).to_str().unwrap().to_string();
+            fc_string_free(out);
+            assert_eq!(actual, golden.trim_end());
+        }
+    }
+
+    #[test]
+    fn fc_motion_validate_rejects_bad_input_without_panicking() {
+        unsafe {
+            let mut err: c_int = FC_OK;
+            assert!(fc_motion_validate(ptr::null(), &mut err).is_null());
+            assert_eq!(err, FC_ERR_INVALID);
+
+            let garbage = CString::new("not json").unwrap();
+            assert!(fc_motion_validate(garbage.as_ptr(), &mut err).is_null());
+            assert_eq!(err, FC_ERR_CODEC);
+
+            // 페이지가 없는 모션은 "소견 없음" 으로 통과시키지 않는다.
+            let empty =
+                CString::new(r#"{"motion":{"version":1,"robot_generation":"op2","pages":[]}}"#)
+                    .unwrap();
+            assert!(fc_motion_validate(empty.as_ptr(), &mut err).is_null());
+            assert_eq!(err, FC_ERR_INVALID);
+
+            // 오타 난 옵션은 조용히 무시되지 않는다.
+            let typo = CString::new(
+                r#"{"motion":{"version":1,"robot_generation":"op2","pages":[]},"options":{"confirm_rsik":true}}"#,
+            )
+            .unwrap();
+            assert!(fc_motion_validate(typo.as_ptr(), &mut err).is_null());
+            assert_eq!(err, FC_ERR_CODEC);
+
+            // out_err 가 null 이어도 안전.
+            assert!(fc_motion_validate(garbage.as_ptr(), ptr::null_mut()).is_null());
         }
     }
 

@@ -179,7 +179,20 @@ public enum MotionImportActions {
         in doc: MotionDocumentStore
     ) throws {
         let json = try Motion.mtnToJSON(mtnText, generation: generation)
-        let imported = try MotionDoc.from(json: json)
+        var imported = try MotionDoc.from(json: json)
+        // `.mtn` 에는 안전 분류가 없어 모든 페이지가 Safe 로 읽힌다. 공식 모션 파일을
+        // 가져오면 킥(12·13)·물구나무(17)가 확인 없이 실행될 수 있었다. 공식 slot ID 와
+        // 겹치는 페이지는 카탈로그의 분류로 **올린다** (내리지는 않는다). Rust 의
+        // `fc_motion_play_slot` 도 같은 방식 — slot 번호로 카탈로그를 본다. 사용자가
+        // 같은 번호에 다른 동작을 넣은 파일이라면 확인을 한 번 더 누르게 될 뿐이다.
+        for i in imported.pages.indices {
+            let id = Int(imported.pages[i].id)
+            guard OfficialCatalogReference.allOfficialIDs.contains(id) else { continue }
+            let catalog = OfficialCatalogReference.safetyClass(forOfficialID: id)
+            if catalog.riskRank > imported.pages[i].safetyClass.riskRank {
+                imported.pages[i].safetyClass = catalog
+            }
+        }
         doc.motion = imported
         doc.selectedPageIdx = 0
         doc.selectedStep = 0

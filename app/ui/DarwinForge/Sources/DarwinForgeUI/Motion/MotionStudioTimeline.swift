@@ -30,12 +30,19 @@ struct MotionStudioTimeline: View {
 
     /// LIVE 토글 — TransportBar 가 양방향 바인딩 필요.
     @Binding var sendToHardware: Bool
+    /// "다리 제외" 토글 — owner 가 송신 마스크로 쓴다.
+    @Binding var excludeLegs: Bool
 
     /// 현재 선택된 페이지 — owner 가 doc 에서 계산해 전달.
     let currentPage: MotionPage?
 
     /// TransportBar LIVE 토글의 "가용성" — bus 연결 여부.
     let hasBus: Bool
+
+    /// 로봇으로 페이지를 보내는 중 — owner 의 `MotionSendController.isSending` 그대로.
+    /// (`doc.executingOnRobot` 은 onChange 로 따라오는 사본이라 한 프레임 늦다. 이 값이
+    /// Space 의 의미(재생 ↔ 로봇 정지)를 정하므로 원본을 받는다.)
+    let robotRunActive: Bool
 
     /// Undo / Redo 가능 여부 — TransportBar disabled 상태 결정.
     let canUndo: Bool
@@ -47,6 +54,10 @@ struct MotionStudioTimeline: View {
     let onAddStep: () -> Void
     let onCapture: () -> Void
     let onRunOnRobot: () -> Void
+    /// 정지 버튼 — owner 가 진행 중인 로봇 송신을 멈춘다.
+    let onStop: () -> Void
+    /// "검사" 버튼 — 보내지 않고 안전 검사만 (로봇 연결 불필요).
+    let onInspect: () -> Void
     let onSave: () -> Void
     let onUndo: () -> Void
     let onRedo: () -> Void
@@ -97,14 +108,17 @@ struct MotionStudioTimeline: View {
             stepCount: currentPage?.steps.count ?? 0,
             hasBus: hasBus,
             sendToHardware: $sendToHardware,
+            excludeLegs: $excludeLegs,
             isDirty: doc.isDirty,
-            executingOnRobot: doc.executingOnRobot,
+            executingOnRobot: robotRunActive,
             canUndo: canUndo,
             canRedo: canRedo,
             onPlay: onPlay,
             onAddStep: onAddStep,
             onCapture: onCapture,
             onRunOnRobot: onRunOnRobot,
+            onStop: onStop,
+            onInspect: onInspect,
             onSave: onSave,
             onUndo: onUndo,
             onRedo: onRedo

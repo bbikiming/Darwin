@@ -353,4 +353,59 @@ final class MotionPageActionsTests: XCTestCase {
         XCTAssertTrue(doc.redoStack.isEmpty,
                       "새 변경 push 시 redo stack invalidate")
     }
+
+    // MARK: - 안전 분류 · INVALID 슬롯 보존 (A02 리뷰)
+
+    /// 복제본은 원본의 안전 분류를 그대로 가진다. 종전에는 필드를 하나씩 옮겨 적다가
+    /// `safetyClass` 가 빠져 Safe 가 됐고, 킥 페이지를 복제하면 확인 없이 실행됐다.
+    func testDuplicatePageKeepsTheSafetyClassSoTheCopyStillNeedsConfirmation() async {
+        let doc = MotionDocumentStore(initialMotion: MotionDoc(pages: [
+            MotionPage(id: 12, name: "Right Kick", compliance: Array(repeating: 7, count: 31),
+                       repeat: 3, speed: 40, accel: 2,
+                       steps: [.from(pose: .center, playMs: 256)], safetyClass: .highRisk),
+        ]))
+        MotionPageActions.duplicatePage(at: 0, in: doc)
+        let copy = doc.motion.pages[1]
+        XCTAssertEqual(copy.safetyClass, .highRisk)
+        // 통째 복사로 바꿨으므로 다른 필드도 그대로인지 함께 고정한다.
+        XCTAssertEqual(copy.compliance, doc.motion.pages[0].compliance)
+        XCTAssertEqual([copy.repeat, copy.speed, copy.accel], [3, 40, 2])
+        XCTAssertEqual(copy.name, "Right Kick 복사본")
+
+        // 복제본을 실행하면 확인을 요구한다 — 버스 쓰기 0회.
+        let bus = MockBus()
+        let outcome = await MotionExecutor().run(.init(page: copy), on: bus, shouldAbort: { false })
+        guard case .needsConfirmation = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(bus.batchPositionCalls.count, 0)
+    }
+
+    /// 자세 편집을 저장해도 건드리지 않은 INVALID / TORQUE_OFF 슬롯은 그대로다.
+    func testSaveCurrentStepKeepsUntouchedInvalidSlots() {
+        var step = MotionStep.from(pose: RobotPose.center.with(.rElbow, raw: 2200), playMs: 256, pauseMs: 40)
+        let knee = Int(JointID.rKnee.rawValue), ankle = Int(JointID.lAnklePitch.rawValue)
+        let pan = Int(JointID.headPan.rawValue)
+        step.positions[knee] = MotionStep.invalidBitMask
+        step.positions[ankle] = MotionStep.torqueOffBitMask | 123
+        step.positions[pan] = MotionStep.invalidBitMask
+        let doc = MotionDocumentStore(initialMotion: MotionDoc(pages: [
+            MotionPage(id: 1, name: "p", steps: [step])
+        ]))
+
+        // 화면에 보이는 자세(INVALID → 2048)에서 팔꿈치와 머리만 움직인다.
+        let edited = step.toPose().with(.rElbow, raw: 2300).with(.headPan, raw: 2100)
+        MotionPageActions.saveCurrentStepFromPose(edited, in: doc)
+
+        let saved = doc.motion.pages[0].steps[0]
+        XCTAssertEqual(saved.positions[knee], MotionStep.invalidBitMask, "건드리지 않은 INVALID 는 그대로")
+        XCTAssertEqual(saved.positions[ankle], MotionStep.torqueOffBitMask | 123, "TORQUE_OFF 도 값까지 그대로")
+        XCTAssertEqual(saved.raw(for: .rElbow), 2300)
+        XCTAssertEqual(saved.positions[pan], 2100, "사용자가 움직인 INVALID 관절은 유효한 목표가 된다")
+        XCTAssertEqual([saved.playMs, saved.pauseMs], [256, 40])
+
+        // 아무것도 바꾸지 않은 저장은 no-op (undo 를 쌓지 않는다).
+        let undoDepth = doc.undoStack.count
+        MotionPageActions.saveCurrentStepFromPose(saved.toPose(), in: doc)
+        XCTAssertEqual(doc.undoStack.count, undoDepth)
+        XCTAssertEqual(doc.motion.pages[0].steps[0], saved)
+    }
 }

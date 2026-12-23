@@ -19,6 +19,8 @@ public struct TransportBar: View {
     public let stepCount: Int
     public let hasBus: Bool
     @Binding public var sendToHardware: Bool
+    /// 다리 관절을 송신에서 제외 (상체·머리만 보낸다).
+    @Binding public var excludeLegs: Bool
     public let isDirty: Bool
     public let executingOnRobot: Bool
     public let canUndo: Bool
@@ -27,6 +29,10 @@ public struct TransportBar: View {
     public let onAddStep: () -> Void
     public let onCapture: () -> Void
     public let onRunOnRobot: () -> Void
+    /// 정지 버튼 — 미리보기 정지와 함께, 진행 중인 로봇 송신도 멈춘다.
+    public let onStop: () -> Void
+    /// "검사" 버튼 — 현재 동작을 보내지 않고 안전 검사만 한다.
+    public let onInspect: () -> Void
     public let onSave: () -> Void
     public let onUndo: () -> Void
     public let onRedo: () -> Void
@@ -40,6 +46,7 @@ public struct TransportBar: View {
         stepCount: Int,
         hasBus: Bool,
         sendToHardware: Binding<Bool>,
+        excludeLegs: Binding<Bool>,
         isDirty: Bool,
         executingOnRobot: Bool,
         canUndo: Bool,
@@ -48,6 +55,8 @@ public struct TransportBar: View {
         onAddStep: @escaping () -> Void,
         onCapture: @escaping () -> Void,
         onRunOnRobot: @escaping () -> Void,
+        onStop: @escaping () -> Void,
+        onInspect: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onUndo: @escaping () -> Void,
         onRedo: @escaping () -> Void
@@ -57,6 +66,7 @@ public struct TransportBar: View {
         self.stepCount = stepCount
         self.hasBus = hasBus
         self._sendToHardware = sendToHardware
+        self._excludeLegs = excludeLegs
         self.isDirty = isDirty
         self.executingOnRobot = executingOnRobot
         self.canUndo = canUndo
@@ -65,6 +75,8 @@ public struct TransportBar: View {
         self.onAddStep = onAddStep
         self.onCapture = onCapture
         self.onRunOnRobot = onRunOnRobot
+        self.onStop = onStop
+        self.onInspect = onInspect
         self.onSave = onSave
         self.onUndo = onUndo
         self.onRedo = onRedo
@@ -157,21 +169,36 @@ public struct TransportBar: View {
                     harness.record(.motionPlayAbort, level: .info, actor: .user,
                                          data: ["source": AnyCodable("transport_stop")])
                     player.stop()
+                    // 로봇으로 보내는 중이면 그것도 멈춘다 (다음 프레임 전에 반영).
+                    onStop()
                 }
             )
         }
     }
 
     /// 가장 큰 재생/일시정지 버튼 — forge orange tint, prominent 위계.
+    ///
+    /// 로봇으로 보내는 중에는 이 버튼(과 Space)이 **정지** 다. 로봇 송신이 미리보기
+    /// player 를 거치지 않게 된 뒤로 `player.mode` 만 보면 실행 중에도 "재생" 으로
+    /// 보였고, Space 를 눌러도 로봇이 멈추지 않았다 (LIVE 가 꺼져 있으면 미리보기까지
+    /// 같이 돌았다). 종전에는 Space 가 송출을 멈췄다 — 그 반사 동작을 지킨다.
     private var playPauseButton: some View {
-        let isPlaying = player.mode == .playing
+        let action = MotionSendController.playPauseAction(
+            robotRunActive: executingOnRobot, previewPlaying: player.mode == .playing)
+        let isPlaying = action != .startPlayback
         return Button {
-            if isPlaying {
+            switch action {
+            case .stopRobotRun:
+                harness.record(.motionPlayAbort, level: .info, actor: .user,
+                                     data: ["source": AnyCodable("transport_space_robot_run")])
+                player.stop()
+                onStop()
+            case .pausePreview:
                 // pause ≠ abort — 구분하여 uiButtonTapped 로 기록.
                 harness.record(.uiButtonTapped, level: .info, actor: .user,
                                      data: ["button": AnyCodable("transport_pause")])
                 player.pause()
-            } else {
+            case .startPlayback:
                 harness.record(.motionPlayStart, level: .info, actor: .user)
                 onPlay()
             }
@@ -187,7 +214,8 @@ public struct TransportBar: View {
                     .frame(width: DFSize.iconXl, height: DFSize.iconXl)
                     .shadow(color: DFColor.forge.opacity(DFOpacity.strong),
                             radius: DFSpace.xs, y: DFSpace.micro)
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: action == .stopRobotRun ? "stop.fill"
+                                  : (isPlaying ? "pause.fill" : "play.fill"))
                     .font(.system(size: DFFontSize.s14, weight: .bold))
                     .foregroundStyle(.white)
                     // play 아이콘은 시각적으로 우측으로 치우쳐 보임 — 1pt 보정.
@@ -196,8 +224,10 @@ public struct TransportBar: View {
         }
         .buttonStyle(.plain)
         .keyboardShortcut(.space, modifiers: [])
-        .help(isPlaying ? "일시 정지 (Space)" : "재생 (Space)")
-        .accessibilityLabel(isPlaying ? "일시 정지" : "재생")
+        .help(action == .stopRobotRun ? "로봇 송신 정지 (Space)"
+              : (isPlaying ? "일시 정지 (Space)" : "재생 (Space)"))
+        .accessibilityLabel(action == .stopRobotRun ? "로봇 송신 정지"
+                            : (isPlaying ? "일시 정지" : "재생"))
     }
 
     private func transportButton(
@@ -416,7 +446,23 @@ public struct TransportBar: View {
 
             Divider().frame(height: DFSize.iconLg)
 
-            // LIVE — 재생 중 실시간 자세 스트리밍 토글.
+            // 검사 — 보내지 않고 안전 검사만. 로봇 연결이 없어도 된다.
+            iconActionButton(
+                icon: "checkmark.shield",
+                help: "안전 검사 — 로봇에 보내지 않고 현재 동작을 검사해요 (연결 불필요)",
+                tint: DFColor.accent,
+                disabled: stepCount == 0,
+                action: {
+                    harness.record(.uiButtonTapped, level: .info, actor: .user,
+                                         data: ["button": AnyCodable("transport_inspect")])
+                    onInspect()
+                }
+            )
+
+            // 다리 제외 — 송신 마스크 (LIVE · 로봇에 실행 공통).
+            excludeLegsToggle
+
+            // LIVE — 재생·편집을 로봇으로도 보내는 토글 (모두 게이트 경유).
             recordToggle
 
             // ▶ 로봇에 실행 — 명시 실행 버튼. 처음부터 끝까지 한 번 + 송출 + 자동 종료.
@@ -513,9 +559,37 @@ public struct TransportBar: View {
         .disabled(!hasBus || executingOnRobot)
         .help(hasBus
               ? (executingOnRobot
-                  ? "재생 중 — 끝나면 자동 정지"
-                  : "현재 동작을 처음부터 끝까지 1회 재생하면서 로봇에 송출")
+                  ? "로봇으로 보내는 중 — 끝나면 자동 정지, Space 또는 ⏹ 로 중단"
+                  : "현재 동작을 안전 검사 후 처음부터 끝까지 1회 로봇에 송출 (\(MotionExecutor.targetLabel))")
               : "USB 연결 후 사용 가능")
+    }
+
+    /// 다리 제외 — 켜면 다리 관절(ID 7~18)에는 아무것도 쓰지 않는다.
+    private var excludeLegsToggle: some View {
+        Button {
+            let newValue = !excludeLegs
+            harness.record(.uiButtonTapped, level: .info, actor: .user,
+                                  data: ["button": AnyCodable("transport_exclude_legs"),
+                                         "enabled": AnyCodable(newValue)])
+            excludeLegs = newValue
+        } label: {
+            HStack(spacing: DFSpace.xs) {
+                Image(systemName: excludeLegs ? "figure.arms.open" : "figure.stand")
+                    .font(.system(size: DFFontSize.s11, weight: .semibold))
+                Text(excludeLegs ? "상체만" : "전신")
+                    .font(.system(size: DFFontSize.s10, weight: .bold))
+            }
+            .foregroundStyle(excludeLegs ? DFColor.info : DFColor.textSecondary)
+            .padding(.horizontal, DFSpace.sm)
+            .padding(.vertical, DFSpace.xs2)
+            .background(excludeLegs ? DFColor.info.opacity(DFOpacity.subtle) : DFColor.elev2)
+            .clipShape(RoundedRectangle(cornerRadius: DFRadius.xs2))
+        }
+        .buttonStyle(.plain)
+        .help(excludeLegs
+              ? "다리 제외 ON — 다리 관절(ID 7~18)에는 아무 명령도 보내지 않아요"
+              : "전신 송신 — 누르면 다리 관절을 송신에서 제외")
+        .accessibilityLabel(excludeLegs ? "다리 제외 켜짐" : "다리 제외 꺼짐")
     }
 
     /// Live to Robot — 빨간 record-style 토글 (After Effects 의 red record dot).
@@ -559,7 +633,9 @@ public struct TransportBar: View {
         .buttonStyle(.plain)
         .disabled(!hasBus)
         .help(hasBus
-              ? (sendToHardware ? "로봇에 실시간 전송 ON — 재생 자세가 모터로 송출" : "Live to Robot OFF")
+              ? (sendToHardware
+                  ? "LIVE ON — ▶ 재생은 안전 검사 후 1배속 1회로 로봇에 송출 (Space 로 중단), 자세 편집은 로봇의 지금 자세에서 60° 이내만 송출. 타임라인 스크럽은 송출하지 않아요 (\(MotionExecutor.targetLabel))"
+                  : "Live to Robot OFF")
               : "USB 연결 후 사용 가능")
     }
 

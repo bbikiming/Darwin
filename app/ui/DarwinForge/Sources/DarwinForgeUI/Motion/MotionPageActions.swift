@@ -52,23 +52,20 @@ public enum MotionPageActions {
 
     /// 페이지 복제 — 같은 step 시퀀스, 새 ID, "<name> 복사본" suffix.
     /// 원본 idx + 1 위치에 삽입. next/exit 체인은 끊음 (안전).
+    ///
+    /// 원본을 통째로 복사한 뒤 바꿀 필드만 바꾼다. 종전에는 필드를 하나씩 옮겨
+    /// 적었는데, 나중에 생긴 `safetyClass` 가 빠져 복제본이 Safe 가 됐다 — 킥 페이지를
+    /// 복제하면 HighRisk 확인 없이 실행됐다.
     public static func duplicatePage(at idx: Int, in doc: MotionDocumentStore) {
         guard idx >= 0, idx < doc.motion.pages.count else { return }
         pushUndoSnapshot(in: doc)
         let src = doc.motion.pages[idx]
         let nextId = (doc.motion.pages.map { $0.id }.max() ?? 0) + 1
-        let copyName = src.name.isEmpty ? "동작 \(src.id) 복사본" : "\(src.name) 복사본"
-        let copy = MotionPage(
-            id: nextId,
-            name: copyName,
-            compliance: src.compliance,
-            nextPage: 0,        // 복제본은 next/exit 체인 끊음 — 안전.
-            exitPage: 0,
-            repeat: src.repeat,
-            speed: src.speed,
-            accel: src.accel,
-            steps: src.steps
-        )
+        var copy = src
+        copy.id = nextId
+        copy.name = src.name.isEmpty ? "동작 \(src.id) 복사본" : "\(src.name) 복사본"
+        copy.nextPage = 0        // 복제본은 next/exit 체인 끊음 — 안전.
+        copy.exitPage = 0
         doc.motion.pages.insert(copy, at: idx + 1)
         doc.selectedPageIdx = idx + 1
         doc.selectedStep = 0
@@ -135,16 +132,30 @@ public enum MotionPageActions {
 
     /// 현재 선택 step 의 자세를 인자 pose 로 갱신. 변경 없으면 no-op (undo 폭주 방지).
     /// view 가 stagedPose 보유 → 이 메서드에 전달.
+    ///
+    /// **INVALID / TORQUE_OFF 슬롯은 건드리지 않은 한 그대로 둔다.** 화면의 자세
+    /// (`toPose()`)는 그런 관절을 2048 로 채워 보여 주는데, 종전에는 그 표시값으로
+    /// step 전체를 다시 만들어서 슬라이더 하나만 움직여도 20 관절이 모두 유효해졌다.
+    /// 팔만 쓰는 페이지(다리 INVALID)에서 팔 슬라이더를 건드리면 다리 슬롯이 2048 이
+    /// 되고, LIVE 가 켜져 있으면 그 값이 다리로 나갔다. 표시값에서 **달라진** 관절만
+    /// 유효한 목표로 바꾼다 — 사용자가 그 관절을 직접 움직였다는 뜻이다.
     public static func saveCurrentStepFromPose(_ pose: RobotPose, in doc: MotionDocumentStore) {
         guard doc.selectedPageIdx >= 0, doc.selectedPageIdx < doc.motion.pages.count else { return }
         var page = doc.motion.pages[doc.selectedPageIdx]
         guard doc.selectedStep >= 0, doc.selectedStep < page.steps.count else { return }
         let oldStep = page.steps[doc.selectedStep]
-        let newStep = MotionStep.from(
+        var newStep = MotionStep.from(
             pose: pose,
             playMs: oldStep.playMs,
             pauseMs: oldStep.pauseMs
         )
+        let shown = oldStep.toPose()
+        for joint in MotionFramePlan.flaggedJoints(in: oldStep) where pose.raw(joint) == shown.raw(joint) {
+            let idx = Int(joint.rawValue)
+            if idx < newStep.positions.count, idx < oldStep.positions.count {
+                newStep.positions[idx] = oldStep.positions[idx]
+            }
+        }
         guard newStep != oldStep else { return }
         pushUndoSnapshot(in: doc)
         page.steps[doc.selectedStep] = newStep

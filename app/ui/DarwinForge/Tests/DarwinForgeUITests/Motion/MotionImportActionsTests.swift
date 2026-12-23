@@ -244,4 +244,42 @@ final class MotionImportActionsTests: XCTestCase {
                            "[\(i)] 기존 페이지 step count 보존")
         }
     }
+
+    // MARK: - 안전 분류 (A02 리뷰)
+
+    /// Synth 가 HighRisk 로 표시한 페이지는 Motion Studio 로 넘어와도 HighRisk 다.
+    func testImportSynthPagesKeepsTheSafetyClass() {
+        let doc = makeEmptyDoc()
+        let pages = [
+            MotionPage(id: 1, name: "mirror kick", steps: [.from(pose: .center, playMs: 256)],
+                       safetyClass: .highRisk),
+            MotionPage(id: 2, name: "stand", steps: [.from(pose: .center, playMs: 256)],
+                       safetyClass: .caution),
+        ]
+        guard case .success = MotionImportActions.importSynthPages(pages, in: doc) else {
+            return XCTFail("import 실패")
+        }
+        let imported = doc.motion.pages.suffix(2)
+        XCTAssertEqual(imported.map(\.safetyClass), [.highRisk, .caution])
+    }
+
+    /// `.mtn` 에는 안전 분류가 없다. 공식 slot ID 와 겹치는 페이지는 카탈로그 분류로
+    /// 올린다 — 공식 모션 파일을 가져와도 킥이 확인 없이 나가지 않게.
+    func testImportFromMTNRaisesOfficialSlotsToTheirCatalogClass() throws {
+        let source = MotionDoc(pages: [
+            MotionPage(id: 1, name: "init", steps: [.from(pose: .center, playMs: 256)]),
+            MotionPage(id: 12, name: "rk", steps: [.from(pose: .center, playMs: 256)]),
+            MotionPage(id: 10, name: "f up", steps: [.from(pose: .center, playMs: 256)]),
+            MotionPage(id: 200, name: "mine", steps: [.from(pose: .center, playMs: 256)]),
+        ])
+        let mtn = try Motion.jsonToMTN(try source.toJSON())
+        let doc = makeEmptyDoc()
+        try MotionImportActions.importMotionFromMTN(mtn, in: doc)
+
+        let byId = Dictionary(uniqueKeysWithValues: doc.motion.pages.map { ($0.id, $0.safetyClass) })
+        XCTAssertEqual(byId[12], .highRisk, "공식 12번 = 오른발 킥")
+        XCTAssertEqual(byId[10], .caution)
+        XCTAssertEqual(byId[1], .safe)
+        XCTAssertEqual(byId[200], .safe, "공식 목록 밖의 ID 는 건드리지 않는다")
+    }
 }

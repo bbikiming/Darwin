@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use clap::Subcommand;
 use forge_core::motion::{Motion, MotionPage};
+use forge_core::safety::gate::{gate_motion, parse_request_or_motion, GateOptions, GateReport};
 use forge_core::synth::library::PageLibrary;
 use forge_core::synth::metadata::{BodyRegion, PageMetadata};
 use forge_core::synth::ops::layer::{LayerInputs, LayerParams};
@@ -21,9 +22,7 @@ use forge_core::synth::ops::sequence::{Sequence, SequenceParams, DEFAULT_TRANSIT
 use forge_core::synth::ops::SynthOp;
 use forge_core::synth::provenance::{Manifest, ENGINE_VERSION};
 use forge_core::synth::validator::{
-    joint_limit::JointLimitValidator, self_collision::SelfCollisionValidator,
-    static_stability::StaticStabilityValidator, velocity::VelocityValidator, Validator,
-    ValidatorReport,
+    static_stability::StaticStabilityValidator, Validator, ValidatorReport,
 };
 
 /// 기본 `motion_4096.bin` 경로 — workspace 내 research 디렉토리.
@@ -184,13 +183,25 @@ pub enum SynthCmd {
         out: Option<PathBuf>,
     },
 
-    /// **Validate** — page JSON 에 4-stage validator 실행.
+    /// **Validate** — 송신 게이트(관절 한계·속도·자기충돌·0 ms 점프·진입 전이·
+    /// HighRisk 확인) + V4 정적 안정성 proxy 실행.
+    ///
+    /// `--json` 이면 게이트 리포트만 JSON 으로 stdout 에 낸다 — 앱(`fc_motion_validate`)
+    /// 과 MCP(`validate format=json`) 가 내는 것과 바이트 단위로 같다. V4 는 CoM 계산이
+    /// 아닌 proxy 라 게이트 리포트에 넣지 않는다 (텍스트 모드에서만 출력).
     Validate {
-        /// 검증할 page JSON 경로 (`Motion` 컨테이너 또는 단일 page).
+        /// 검증할 JSON — `Motion` 컨테이너, 또는 게이트 요청
+        /// (`{"motion": …, "options": {"current_pose": […], …}}`).
         page: PathBuf,
-        /// 단일발 지지 허용 (V4).
+        /// 단일발 지지 허용 (V4, 텍스트 모드 전용).
         #[arg(long)]
         single_foot_ok: bool,
+        /// 게이트 리포트를 JSON 으로 출력.
+        #[arg(long)]
+        json: bool,
+        /// HighRisk 페이지를 운영자가 확인했다 (게이트의 high_risk 를 권고로 낮춘다).
+        #[arg(long)]
+        confirm_risk: bool,
     },
 
     /// **Commit** — page JSON 을 `motion_4096.bin` 슬롯에 기록 + 자동 백업.
@@ -209,6 +220,10 @@ pub enum SynthCmd {
         /// 기존 페이지가 있어도 강제로 덮어쓰기.
         #[arg(long)]
         force: bool,
+        /// HighRisk 페이지를 운영자가 확인했다. 다른 하드 소견(관절 한계, 0 ms
+        /// 점프 등)은 이 플래그로 넘어갈 수 없다.
+        #[arg(long)]
+        confirm_risk: bool,
     },
 
     /// **Simulate** — page 의 timeline 을 텍스트로 미리보기.
@@ -338,14 +353,17 @@ pub fn handle(cmd: SynthCmd) -> anyhow::Result<()> {
         SynthCmd::Validate {
             page,
             single_foot_ok,
-        } => handle_validate(&page, single_foot_ok),
+            json,
+            confirm_risk,
+        } => handle_validate(&page, single_foot_ok, json, confirm_risk),
         SynthCmd::Commit {
             page,
             slot,
             bin,
             no_backup,
             force,
-        } => handle_commit(&page, slot, bin.as_deref(), no_backup, force),
+            confirm_risk,
+        } => handle_commit(&page, slot, bin.as_deref(), no_backup, force, confirm_risk),
         SynthCmd::Simulate { page, format } => handle_simulate(&page, &format),
     }
 }
@@ -749,45 +767,82 @@ fn handle_procedural(
     write_motion_pages(result, out)
 }
 
-fn handle_validate(page_path: &std::path::Path, single_foot_ok: bool) -> anyhow::Result<()> {
-    let pages = read_motion_pages(page_path)?;
-    let mut overall_ok = true;
+/// 파일(Motion 또는 게이트 요청)을 읽어 게이트를 돌린다. `confirm_risk` 플래그는
+/// 요청 파일의 값에 OR 로 얹는다 — 플래그로 확인을 **끌** 수는 없다.
+fn run_gate_on_file(
+    page_path: &std::path::Path,
+    confirm_risk: bool,
+) -> anyhow::Result<(Vec<MotionPage>, GateReport)> {
+    let text = std::fs::read_to_string(page_path)
+        .map_err(|e| anyhow::anyhow!("read {}: {}", page_path.display(), e))?;
+    let request = parse_request_or_motion(&text).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let options = GateOptions {
+        confirm_risk: request.options.confirm_risk || confirm_risk,
+        ..request.options
+    };
+    let report =
+        gate_motion(&request.motion.pages, &options).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((request.motion.pages, report))
+}
+
+/// `forge synth validate --json` 이 stdout 에 내는 문자열. 앱·MCP 와 같은 직렬화
+/// (`GateReport::to_json`) 를 쓴다 — 골든 테스트가 이 함수를 직접 부른다.
+fn validate_json_report(
+    page_path: &std::path::Path,
+    confirm_risk: bool,
+) -> anyhow::Result<(String, bool)> {
+    let (_, report) = run_gate_on_file(page_path, confirm_risk)?;
+    let json = report.to_json().map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((json, report.is_blocked()))
+}
+
+fn handle_validate(
+    page_path: &std::path::Path,
+    single_foot_ok: bool,
+    json: bool,
+    confirm_risk: bool,
+) -> anyhow::Result<()> {
+    if json {
+        // stdout 에는 JSON 만 — 파이프로 받는 쪽이 그대로 파싱한다.
+        let (report_json, blocked) = validate_json_report(page_path, confirm_risk)?;
+        println!("{report_json}");
+        if blocked {
+            anyhow::bail!("gate verdict: blocked");
+        }
+        return Ok(());
+    }
+
+    let (pages, report) = run_gate_on_file(page_path, confirm_risk)?;
+    for line in report.summary_lines() {
+        println!("{line}");
+    }
+
+    // V4 — 정적 안정성 proxy. 게이트 밖의 별도 줄로 남긴다 (실 CoM 검증이 아니다).
+    let mut v4_failed = false;
     for page in &pages {
-        println!("# Page {} '{}'", page.id, page.name);
-        let v1 = JointLimitValidator;
-        let v2 = VelocityValidator;
-        let v3 = SelfCollisionValidator;
         let meta = PageMetadata {
             single_foot_ok,
             ..Default::default()
         };
-        let v4 = StaticStabilityValidator::with_metadata(meta);
-        let reports = [
-            v1.validate(page)
-                .map_err(|e| anyhow::anyhow!("v1: {}", e))?,
-            v2.validate(page)
-                .map_err(|e| anyhow::anyhow!("v2: {}", e))?,
-            v3.validate(page)
-                .map_err(|e| anyhow::anyhow!("v3: {}", e))?,
-            v4.validate(page)
-                .map_err(|e| anyhow::anyhow!("v4: {}", e))?,
-        ];
-        for r in &reports {
-            let stage = format!("{:?}", r.stage());
-            match r {
-                ValidatorReport::Pass(_) => println!("  ✓ {stage:<16} PASS"),
-                ValidatorReport::Warn(_, m) => println!("  ! {stage:<16} WARN  {m}"),
-                ValidatorReport::Fail(_, m) => {
-                    println!("  ✗ {stage:<16} FAIL  {m}");
-                    overall_ok = false;
-                }
+        let v4 = StaticStabilityValidator::with_metadata(meta)
+            .validate(page)
+            .map_err(|e| anyhow::anyhow!("v4: {}", e))?;
+        match v4 {
+            ValidatorReport::Pass(_) => println!("  ✓ page {} StaticStability PASS", page.id),
+            ValidatorReport::Warn(_, m) => {
+                println!("  ! page {} StaticStability WARN  {m}", page.id)
+            }
+            ValidatorReport::Fail(_, m) => {
+                println!("  ✗ page {} StaticStability FAIL  {m}", page.id);
+                v4_failed = true;
             }
         }
     }
-    if !overall_ok {
+
+    if report.is_blocked() || v4_failed {
         anyhow::bail!("validation failed — commit blocked");
     }
-    eprintln!("✓ all pages pass 4-stage validation");
+    eprintln!("✓ gate passed (no hard findings); static stability is a proxy only");
     Ok(())
 }
 
@@ -797,6 +852,7 @@ fn handle_commit(
     bin: Option<&std::path::Path>,
     no_backup: bool,
     force: bool,
+    confirm_risk: bool,
 ) -> anyhow::Result<()> {
     if slot == 0 {
         anyhow::bail!("slot 0 is reserved (empty)");
@@ -806,6 +862,28 @@ fn handle_commit(
         anyhow::bail!(
             "commit accepts exactly 1 page; got {} — split chain into separate commits",
             pages.len()
+        );
+    }
+
+    // 커밋 시점 게이트 — bin 에 들어간 페이지는 로봇의 `Action::Start` 로 호스트
+    // 검사 없이 재생될 수 있으므로, 쓰기 전에 여기서 막는다. 종전에는 commit 이
+    // 아무 검증도 하지 않았다 (`validate` 를 따로 돌렸으리라 가정). 현재 자세는
+    // 알 수 없으니 진입 전이는 보지 않고, 0 ms 첫 step 은 "출발점 모름" 으로 막힌다.
+    let gate = gate_motion(
+        &pages,
+        &GateOptions {
+            confirm_risk,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if gate.is_blocked() {
+        for line in gate.summary_lines() {
+            eprintln!("{line}");
+        }
+        anyhow::bail!(
+            "commit refused — gate found {} hard finding(s); nothing was written",
+            gate.hard_count
         );
     }
     let bin_path = resolve_bin_path(bin)?;
@@ -1007,6 +1085,98 @@ fn simulate_summary(pages: &[MotionPage]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gate_fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../forge-core/tests/fixtures")
+            .join(name)
+    }
+
+    /// 골든 일치 — `forge synth validate --json` 이 FFI·MCP 와 같은 바이트를 낸다.
+    #[test]
+    fn validate_json_matches_golden_report() {
+        let golden = std::fs::read_to_string(gate_fixture("gate_golden_report.json")).unwrap();
+        let (json, blocked) =
+            validate_json_report(&gate_fixture("gate_golden_request.json"), false).unwrap();
+        assert_eq!(json, golden.trim_end());
+        assert!(blocked, "golden fixture has hard findings");
+    }
+
+    /// `--confirm-risk` 는 high_risk 만 권고로 낮춘다 — 다른 하드 소견은 남는다.
+    #[test]
+    fn confirm_risk_flag_only_downgrades_high_risk() {
+        let (json, blocked) =
+            validate_json_report(&gate_fixture("gate_golden_request.json"), true).unwrap();
+        assert!(blocked);
+        // 골든 픽스처의 하드 6건 중 high_risk 1건만 권고로 내려간다.
+        assert!(json.contains("\"hard_count\": 5"), "{json}");
+        assert!(json.contains("confirmed by the operator"));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("forge-cli-synth-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_page_json(dir: &std::path::Path, page: MotionPage) -> PathBuf {
+        let path = dir.join("page.json");
+        let motion = Motion {
+            version: 1,
+            robot_generation: "op2".to_string(),
+            pages: vec![page],
+        };
+        std::fs::write(&path, motion.to_json_pretty().unwrap()).unwrap();
+        path
+    }
+
+    /// 게이트에 걸린 페이지는 bin·백업·manifest 어느 것도 건드리지 않고 거부된다.
+    #[test]
+    fn commit_refuses_a_gate_blocked_page_and_writes_nothing() {
+        let dir = temp_dir("commit-blocked");
+        let bin = dir.join("motion_4096.bin");
+        std::fs::write(&bin, vec![0u8; 256 * 512]).unwrap();
+
+        let mut page = MotionPage {
+            id: 100,
+            name: "bad".to_string(),
+            ..Default::default()
+        };
+        page.steps[0].positions[20] = 3000; // head_tilt 한계(±45°) 밖.
+        let json = write_page_json(&dir, page);
+
+        let err = handle_commit(&json, 100, Some(&bin), false, false, true)
+            .expect_err("blocked page must not be committed");
+        assert!(err.to_string().contains("commit refused"), "{err}");
+        assert_eq!(std::fs::read(&bin).unwrap(), vec![0u8; 256 * 512]);
+        // bin + page.json 뿐 — 백업도 manifest 도 없어야 한다.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// HighRisk 는 `--confirm-risk` 없이는 커밋되지 않고, 있으면 커밋된다.
+    #[test]
+    fn commit_requires_confirm_risk_for_high_risk_pages() {
+        let dir = temp_dir("commit-highrisk");
+        let bin = dir.join("motion_4096.bin");
+        std::fs::write(&bin, vec![0u8; 256 * 512]).unwrap();
+        let page = MotionPage {
+            id: 100,
+            name: "risky".to_string(),
+            safety_class: forge_core::motion::SafetyClass::HighRisk,
+            ..Default::default()
+        };
+        let json = write_page_json(&dir, page);
+
+        assert!(handle_commit(&json, 100, Some(&bin), true, false, false).is_err());
+        assert_eq!(std::fs::read(&bin).unwrap(), vec![0u8; 256 * 512]);
+
+        handle_commit(&json, 100, Some(&bin), true, false, true).expect("confirmed commit");
+        assert_ne!(std::fs::read(&bin).unwrap(), vec![0u8; 256 * 512]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parse_joint_offsets_basic() {
