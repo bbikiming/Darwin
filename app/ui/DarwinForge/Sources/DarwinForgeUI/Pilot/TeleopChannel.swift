@@ -60,6 +60,10 @@ public final class TeleopChannel: ObservableObject {
     private var currentMotionTask: Task<Void, Never>?
 
     private weak var store: ConnectionStore?
+
+    /// 버스 없는 분기의 문구 선택용 — 미연결과 SSH 온보드 보행(로봇 연결됨)을 구분한다.
+    /// `PilotArmSlider` 의 `.simReady` 라벨도 이 값을 쓴다.
+    var noBusState: NoBusState { store?.noBusState ?? .notConnected }
     private weak var gate: PilotSafetyGate?
 
     public init() {}
@@ -110,7 +114,7 @@ public final class TeleopChannel: ObservableObject {
             // Codex 2차 권고: sim 에서는 gate.arm() 호출하지 않음.
             // sendMotion 이 isSimOnly 분기에서 gate.allowMotion 우회.
             armStage = .simReady
-            lastToast = "드라이런 모드 — ARM 불필요, 버튼 누르면 기구학 미리보기"
+            lastToast = KoreanUX.NoBus.armNotApplicable(noBusState)
             lastError = nil
             return
         }
@@ -239,7 +243,7 @@ public final class TeleopChannel: ObservableObject {
         case .notConnected:
             // 시뮬 fallback — 위 isSimOnly 분기에서 처리됐어야 함.
             armStage = .simReady
-            lastToast = "드라이런 모드 — ARM 불필요"
+            lastToast = KoreanUX.NoBus.armFellBackToPreview(noBusState)
         case .rejected(let reason):
             lastError = "ARM 거부 — \(reason)"
         case .cancelled:
@@ -296,7 +300,7 @@ public final class TeleopChannel: ObservableObject {
             }
         } else if meta.safetyClass.requiresConfirm && !confirmRisk {
             // sim 에서도 high-risk 모션은 확인 요구.
-            lastError = "위험 동작 — 확인 후 다시 누르세요 (드라이런도 동일 안전 흐름)"
+            lastError = "위험 동작 — 확인 후 다시 누르세요 (기구학 미리보기도 동일 안전 흐름)"
             return false
         }
 
@@ -355,7 +359,7 @@ public final class TeleopChannel: ObservableObject {
             return true
         case .notConnected:
             lastError = nil
-            lastToast = "\(meta.displayNameKo) — 기구학 미리보기 (실 로봇 미연결, 명령 미전송)"
+            lastToast = KoreanUX.NoBus.motionPreviewOnly(meta.displayNameKo, noBusState)
             return true   // sim 은 의도된 동작 — 사용자 관점 "성공"
         case .rejected(let reason):
             lastError = "\(meta.displayNameKo) 거부 — \(reason)"
@@ -388,7 +392,7 @@ public final class TeleopChannel: ObservableObject {
             return false
         }
         guard store.bus != nil else {
-            lastError = "로봇 미연결 — '\(label)' 송출 skip"
+            lastError = KoreanUX.NoBus.poseSendSkipped(label, noBusState)
             return false
         }
         lastToast = "\(label) 송출 중…"
@@ -405,7 +409,7 @@ public final class TeleopChannel: ObservableObject {
             lastToast = "\(label) 부분 완료 — 위치 \(p)·속도 \(s) 실패\(suffix)"
             return true
         case .notConnected:
-            lastError = "로봇 미연결 — '\(label)' 송출 skip"
+            lastError = KoreanUX.NoBus.poseSendSkipped(label, noBusState)
             return false
         case .rejected(let reason):
             lastError = "\(label) 거부 — \(reason)"

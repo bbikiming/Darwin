@@ -51,14 +51,18 @@ final class HonestModeLabelTests: XCTestCase {
         XCTAssertFalse(badge.safeForRealRobot, "라벨만 바뀌고 안전 분류는 그대로")
     }
 
+    // 이 두 값은 `bus == nil` 이면 나온다 — SSH 온보드 보행(로봇 연결됨)도 포함이라
+    // "로봇 미연결" 이라고 쓰지 않는다 (OnboardWalkLabelTests 가 그 상태를 다룬다).
     func testPoseApplyResult_notConnected_메시지() {
         let message = ConnectionStore.PoseApplyResult.notConnected.userMessage
-        XCTAssertEqual(message, "실 로봇 미연결 — 명령 미전송, 기구학 미리보기만 실행됨")
+        XCTAssertEqual(message, "관절 버스 미연결 — 자세 명령 미전송, 기구학 미리보기만 실행됨")
+        XCTAssertFalse(message.contains("시뮬"), message)
     }
 
     func testWalkPreflight_noConnection_메시지() {
         let failure = WalkLabSession.WalkPreflightFailure(cause: .noConnection)
-        XCTAssertEqual(failure.userMessage, "ℹ️ 드라이런 모드 — 로봇 미연결 (보행 cycle 미실행)")
+        XCTAssertEqual(failure.userMessage, "ℹ️ 관절 버스 미연결 — Mac 보행 cycle 미실행 (명령 미전송)")
+        XCTAssertFalse(failure.userMessage.contains("시뮬"), failure.userMessage)
     }
 
     func testWalkDiagnostics_미리보기_부제는_물리_시뮬레이션이_아님을_밝힌다() {
@@ -127,6 +131,8 @@ final class HonestModeLabelTests: XCTestCase {
         let forbidden = [
             "시뮬 모드", "시뮬레이션 모드", "[시뮬]", "시뮬 미리보기", "시뮬레이션만",
             "시뮬만", "시뮬 준비", "시뮬에서만 검증", "시뮬 검증", "3D 시뮬레이션",
+            // 같은 뜻의 영문 표기 (리뷰 지적 — 한글 구절만 막으면 "SIM 모드" 로 돌아온다).
+            "SIM 모드", "(SIM)",
         ]
         // LLM few-shot 예시 — 비전 미연결 안내 문구. 프롬프트 변경은 모델 응답을 바꾸므로
         // 이 과제에서 건드리지 않았다 (보고서에 남김).
@@ -158,6 +164,45 @@ final class HonestModeLabelTests: XCTestCase {
         XCTAssertGreaterThan(scanned, 100, "소스 루트를 못 찾으면 빈 스캔으로 통과해 버린다")
         XCTAssertTrue(violations.isEmpty,
                       "버스 미연결은 '드라이런 · 기구학 미리보기' 로 표기:\n" + violations.joined(separator: "\n"))
+    }
+
+    /// "드라이런" 은 라이브 연결이 없을 때만 참이다. `bus == nil` 분기에 리터럴로 쓰면
+    /// SSH 온보드 보행 모드(버스 없음·로봇 연결됨)에서도 그 말이 나온다 — 문구는
+    /// `KoreanUX.NoBus`(상태별) 를 거치게 하고, 리터럴은 아래 파일에만 허용한다.
+    func testSources_드라이런_리터럴은_상태를_구분하는_곳에만_있다() throws {
+        let allowed: [String: String] = [
+            "NoBusWording.swift": "상태별 문구표 — `.notConnected` 쪽에만 쓴다",
+            "KoreanUX.swift": "배지 상수 — `IntentDispatcher.Mode.from` 이 오프라인일 때만 고른다",
+            "DFStatusBadge.swift": "Studio 뷰포트 배지 접근성 문구 (항목 단위: 이 슬라이더 편집은 미전송)",
+            "PilotHudStrip.swift": "`store.status` 가 connected 가 아닐 때만 — 온보드 연결은 connected",
+            "RemotePilotView.swift": "`store.status == .disconnected` 배너 — 온보드 연결은 connected",
+        ]
+        let sourcesRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/DarwinForgeUI")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(
+            at: sourcesRoot, includingPropertiesForKeys: nil))
+
+        var scanned = 0
+        var found: Set<String> = []
+        var violations: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            scanned += 1
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for (index, line) in text.components(separatedBy: "\n").enumerated()
+            where Self.withoutLineComment(line).contains("드라이런") {
+                found.insert(url.lastPathComponent)
+                if allowed[url.lastPathComponent] == nil {
+                    violations.append("\(url.lastPathComponent):\(index + 1) "
+                                      + line.trimmingCharacters(in: .whitespaces))
+                }
+            }
+        }
+        XCTAssertGreaterThan(scanned, 100, "소스 루트를 못 찾으면 빈 스캔으로 통과해 버린다")
+        XCTAssertTrue(violations.isEmpty,
+                      "'드라이런' 문구는 KoreanUX.NoBus(상태별)로:\n" + violations.joined(separator: "\n"))
+        // 허용 목록이 낡으면(파일에서 문구가 사라졌는데 예외만 남음) 알려 준다.
+        XCTAssertEqual(found, Set(allowed.keys), "허용 목록과 실제 사용처가 다르다")
     }
 
     func testWithoutLineComment_자체검증() {

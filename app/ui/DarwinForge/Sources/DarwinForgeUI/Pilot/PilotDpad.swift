@@ -132,7 +132,7 @@ public struct PilotDpad: View {
             return "D-pad 직접 송출은 아직 준비 중이에요 — 다음 업데이트에서 열립니다"
         }
         if store.bus == nil {
-            return "실 로봇 미연결 — D-pad 방향 송출 불가 (sim 미리보기는 ARM 후)"
+            return KoreanUX.NoBus.dpadDirectionUnavailable(store.noBusState)
         }
         if !gate.armed {
             return "먼저 ARM 슬라이더 잠금 해제 필요"
@@ -299,7 +299,7 @@ public struct PilotDpad: View {
             Task { @MainActor in
                 let r = await store.applyPoseSmoothly(.walkReady)
                 if case .notConnected = r {
-                    showUnavailableToast("Stop 드라이런 — 실 로봇 미연결 (walkReady 시각만)")
+                    showUnavailableToast(KoreanUX.NoBus.dpadStop(store.noBusState))
                 }
             }
             return

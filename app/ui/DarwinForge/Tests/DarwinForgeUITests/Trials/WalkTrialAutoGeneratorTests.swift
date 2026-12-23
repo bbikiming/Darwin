@@ -150,15 +150,19 @@ final class WalkLabSessionEmergencyCauseTests: XCTestCase {
         // emergency 중 재시작 시도.
         session.start(.march)
 
-        // CRITICAL-1: 종전은 .noConnection ("드라이런 모드" 메시지, A03 전 문구 "시뮬 모드") → 사용자 mental model corruption.
+        // CRITICAL-1: 종전은 .noConnection 메시지("시뮬 모드" → A03 에서 "관절 버스 미연결") 를
+        // 재사용 → 사용자 mental model corruption.
         // 신규 (MEDIUM-3 payload): .emergencyActive(trigger:) 의 명확 메시지 + trigger 추적.
         XCTAssertEqual(session.lastPreflightFailure?.cause,
                        .emergencyActive(trigger: .externalEStop),
                        "전용 cause case + trigger payload")
         XCTAssertEqual(session.startBlockedReason, "emergencyActive_externalEStop",
                        "diagnosticCode = emergencyActive_<trigger> (telemetry 정확성)")
-        XCTAssertFalse(session.lastRobotEvent?.contains("드라이런 모드") ?? true,
-                       "사용자 안내가 '드라이런 모드'(.noConnection) 가 아닌 emergency 안내")
+        // 문구를 리터럴로 고정하면 .noConnection 문구가 바뀔 때 이 부정 단언이 조용히
+        // 무의미해진다 (A03 에서 두 번 겪음) — 실제 메시지에서 가져온다.
+        let noConnectionMessage = WalkLabSession.WalkPreflightFailure(cause: .noConnection).userMessage
+        XCTAssertFalse(session.lastRobotEvent?.hasPrefix(noConnectionMessage) ?? true,
+                       "사용자 안내가 .noConnection 문구가 아닌 emergency 안내")
         XCTAssertTrue(session.lastRobotEvent?.contains("긴급 정지") ?? false,
                       "사용자 안내가 '긴급 정지' 명시")
     }

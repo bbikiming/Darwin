@@ -79,6 +79,10 @@ public enum KoreanUX {
         public static let simulation = "드라이런 · 기구학 미리보기"
         public static let hardware = "실기"
         public static let offline = "오프라인"
+        // SSH 온보드 보행 모드 — 관절 버스는 없지만 로봇은 연결돼 있고 보행·정지 명령이
+        // 실제로 나간다. 여기에 "드라이런" 을 붙이면 걷는 로봇 옆에서 "명령이 안 나간다"
+        // 고 말하게 된다 (리뷰 지적, A03).
+        public static let onboardWalk = "보행(온보드) · 로봇 연결됨"
 
         /// 대화 응답 앞에 붙는 표식 — 실 로봇으로 나간 명령이 아님을 표시.
         public static let dryRunTag = "[드라이런]"
@@ -86,6 +90,8 @@ public enum KoreanUX {
         public static let simulationDescription =
             "드라이런 — 명령이 실 로봇으로 전송되지 않아요. 화면은 물리 계산 없이 관절 각도만 그리는 기구학 미리보기예요"
         public static let hardwareDescription = "실 로봇 모드 — 명령이 그대로 USB로 전송돼요"
+        public static let onboardWalkDescription =
+            "보행(SSH 온보드) 모드 — 로봇이 연결돼 있고 움직일 수 있어요. 대화의 관절·자세 명령만 전송되지 않아요 (보행·긴급 정지는 별도 경로로 전송)"
         public static let offlineDescription = "USB 케이블이 연결되지 않았어요"
     }
 

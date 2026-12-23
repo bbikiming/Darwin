@@ -1208,7 +1208,9 @@ public final class ConnectionStore: ObservableObject {
             case .partialFailure(let p, let s, let t, let sample):
                 let suffix = sample.map { " · 예: \($0)" } ?? ""
                 return "상체 부분 실패 — 위치 \(p)개·속도 \(s)개 (관절 총 \(t))\(suffix)"
-            case .notConnected:                    return "실 로봇 미연결 — 명령 미전송, 기구학 미리보기만 실행됨"
+            // 이 값은 `bus == nil` 이면 나온다 — SSH 온보드 보행 모드(로봇 연결됨)도 포함이라
+            // "실 로봇 미연결" 이라고 쓰지 않는다. 두 상태 모두에서 참인 말만.
+            case .notConnected:                    return "관절 버스 미연결 — 자세 명령 미전송, 기구학 미리보기만 실행됨"
             case .rejected(let reason):            return reason
             case .cancelled:                       return "동작이 중단됐어요"
             case .writeFailed(let p, let s, let t, let sample):

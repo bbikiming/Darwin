@@ -995,13 +995,15 @@ public final class WalkLabSession {
     /// 종합 안전 체크리스트 — UI 가 시작 전 표시.
     /// 6 layer 안전 시스템 + 신규 추가 layer (L0 voltage) 종합.
     public var preflightStatus: PreflightStatus {
+        // 버스 없음 = 미연결 또는 SSH 온보드 보행(로봇 연결됨). 문구만 갈리고 판정은 그대로.
+        let noBusState = store?.noBusState ?? .notConnected
         var checks: [PreflightStatus.Check] = []
 
         // L0 — 연결 / Cradle
         if store?.bus == nil {
             checks.append(.init(label: "로봇 연결",
                                 state: .info,
-                                detail: "드라이런 모드 — 실 로봇 미연결, 명령 미전송"))
+                                detail: KoreanUX.NoBus.walkPreflightLink(noBusState)))
         } else {
             checks.append(.init(label: "로봇 연결", state: .pass,
                                 detail: "USB / 네트워크 연결됨"))
@@ -1015,7 +1017,7 @@ public final class WalkLabSession {
                                 detail: "정비 스탠드 거치 후 '거치됨' 체크 필요"))
         } else {
             checks.append(.init(label: "L1 거치", state: .info,
-                                detail: "드라이런 모드 — 거치 확인 불필요"))
+                                detail: KoreanUX.NoBus.walkPreflightCradle(noBusState)))
         }
 
         // L0 — 배터리 voltage (실 로봇 연결 시만)
@@ -1681,7 +1683,8 @@ public final class WalkLabSession {
     /// extension 의 idle branch helper 가 본 method 호출 필요.
     internal func sendRobotPose(_ pose: RobotPose, eventLabel: String) {
         guard let store = store, store.bus != nil else {
-            lastRobotEvent = "ℹ️ 드라이런 모드 — 로봇 미연결, 명령 미전송 (\(eventLabel))"
+            let noBusState = self.store?.noBusState ?? .notConnected
+            lastRobotEvent = KoreanUX.NoBus.walkPoseNotSent(eventLabel, noBusState)
             return
         }
         guard cradleConfirmed else {

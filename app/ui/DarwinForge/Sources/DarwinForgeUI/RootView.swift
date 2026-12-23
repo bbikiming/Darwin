@@ -156,7 +156,9 @@ public struct RootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             dispatcher.connectionStore = store
-            dispatcher.mode = store.bus != nil ? .hardware : .simulation
+            // 배지 모드는 연결 모드(오프라인/보행/관절편집)를 따른다 — `bus != nil` 만 보면
+            // SSH 온보드 보행(버스 없음·로봇 연결됨)이 "드라이런" 으로 표시된다.
+            dispatcher.followConnectionMode(of: store)
             store.refreshPorts()
             // **v1.11.14.3 (2026-05-19) — 진단 cold #E fix**: 종전 별도 onAppear 에서
             // setExperimentLoop 호출 — 첫 body render 전 session end 발생 시 nil race.
@@ -200,9 +202,6 @@ public struct RootView: View {
                     mobileRelayFirstRunPopover = true
                 }
             }
-        }
-        .onReceive(store.$bus) { bus in
-            dispatcher.mode = bus != nil ? .hardware : .simulation
         }
         // P0-G: macOS Menu (DarwinForgeApp.commands) → RootView 액션 분배.
         .onReceive(NotificationCenter.default.publisher(for: .dfSwitchSection)) { note in

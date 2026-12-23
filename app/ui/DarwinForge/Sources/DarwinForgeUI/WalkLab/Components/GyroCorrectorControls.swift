@@ -216,7 +216,9 @@ public struct AutoTunerCard: View {
                         .foregroundStyle(DFColor.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text("SIM 모드 — 다음 보행 cycle 에 자동 적용됨.")
+                    // 이 분기는 off / observeOnly / simOnly 전부다 — "SIM 모드" 가 아니라
+                    // "보정 출력이 실 로봇 모터로 나가지 않는 설정" 이 공통점이다.
+                    Text(GyroCorrectorCopy.autoApplyWhenNotOnRobot)
                         .font(DFFont.label)
                         .foregroundStyle(DFColor.success)
                 }
@@ -242,4 +244,12 @@ public struct AutoTunerCard: View {
             Text(value).font(DFFont.monoLabel).foregroundStyle(DFColor.info)
         }
     }
+}
+
+/// 자동 튜닝 안내 문구 — 문자열 테스트가 고정한다.
+enum GyroCorrectorCopy {
+    /// 권고값(D항·baseline)은 Mac 쪽 보정기 파라미터에만 반영된다. 온보드 브리지로는
+    /// 전달되지 않으므로 "시뮬레이션에서 적용" 이 아니라 "실 로봇 미송출" 이라고 쓴다.
+    static let autoApplyWhenNotOnRobot =
+        "보정을 실 로봇에 송출하지 않는 설정 — 권고값은 다음 보행 cycle 에 Mac 보정기에 자동 반영됨."
 }

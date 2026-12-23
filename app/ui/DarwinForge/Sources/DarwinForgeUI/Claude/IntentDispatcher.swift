@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import ForgeCore
 import os.log
@@ -54,18 +55,49 @@ public final class IntentDispatcher: ObservableObject {
 
     /// 현재 활성화된 모드 — UI 인디케이터에 노출.
     public enum Mode: String, Sendable {
-        case simulation     // dry-run only
-        case hardware       // 실 로봇 (USB 연결됨)
+        case simulation     // dry-run only — 라이브 연결 없음
+        case hardware       // 실 로봇 (관절 버스 연결됨)
         case offline        // USB 미연결
+        /// SSH 온보드 보행 — 관절 버스는 없지만 로봇은 연결돼 있다.
+        /// `.simulation` 으로 뭉치면 걷는 로봇을 "드라이런" 이라 표시하게 된다.
+        case onboardWalk
+
+        /// 연결 모드 → 배지 모드. `bus != nil` 만 보지 않는다 (보행 모드도 버스가 없다).
+        public static func from(_ connection: ConnectionMode) -> Mode {
+            switch connection {
+            case .jointEdit: return .hardware
+            case .walk:      return .onboardWalk
+            case .offline:   return .simulation
+            }
+        }
     }
 
     /// **사이클 125 (audit #16, P1)**: 기본값 `.simulation` — 처음 앱 실행 시 사용자가 명시
     /// 연결하기 전까지 dry-run only. UI 가 본 mode 를 명시 표시해야 사용자 오해 차단.
-    /// ConnectionStore 가 bus 연결 감지 시 IntentDispatcher.mode 를 `.hardware` 로 갱신.
+    /// `followConnectionMode(of:)` 가 ConnectionStore 의 연결 모드를 따라 갱신한다.
     @Published public var mode: Mode = .simulation
 
     /// `ConnectionStore`가 보유한 Bus를 받아서 사용 — DI.
     public weak var connectionStore: ConnectionStore?
+
+    private var connectionModeSubscription: AnyCancellable?
+
+    /// `store` 의 연결 모드(오프라인 / 보행 / 관절편집)를 따라 `mode` 를 갱신한다.
+    ///
+    /// 종전엔 RootView 가 `bus != nil ? .hardware : .simulation` 으로 직접 썼다 — SSH 온보드
+    /// 보행 모드(버스 없음·로봇 연결됨)가 "드라이런" 으로 표시됐다. 구독 즉시 현재 값이
+    /// 한 번 반영되고, 다시 불러도 이전 구독을 대체할 뿐이다.
+    public func followConnectionMode(of store: ConnectionStore) {
+        connectionModeSubscription = store.connectionModePublisher.sink { [weak self] connection in
+            // ConnectionStore 는 @MainActor — 발행도 main actor 에서 일어난다.
+            MainActor.assumeIsolated {
+                self?.mode = Mode.from(connection)
+            }
+        }
+    }
+
+    /// 버스 없는 분기의 문구 선택용 — store 가 없으면 연결도 없다.
+    private var noBusState: NoBusState { connectionStore?.noBusState ?? .notConnected }
 
     /// **V288-3 idempotent guard** — `fireEmergencyStop()` 첫 호출만 chain 실행.
     /// 두 번째 이상 호출은 no-op + log. MainActor 보호로 별도 lock 불필요.
@@ -189,7 +221,7 @@ public final class IntentDispatcher: ObservableObject {
         case .partialFailure:
             return "\(prefix)⚠ '\(displayName)' 부분 완료 — \(r.userMessage)"
         case .notConnected:
-            return "\(prefix)ℹ '\(displayName)' 기구학 미리보기만 진행 (실 로봇 미연결 — 명령 미전송)"
+            return prefix + KoreanUX.NoBus.posePreviewOnly(displayName, noBusState)
         case .rejected, .cancelled, .writeFailed, .criticalLoad:
             return "\(prefix)✗ '\(displayName)' 실패 — \(r.userMessage)"
         }
@@ -345,7 +377,7 @@ public final class IntentDispatcher: ObservableObject {
     private func runPing(args: [String: ArgValue]) async throws -> ExecutionResult {
         let id = args["id"]?.intValue ?? 200
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요. 드라이런 모드에서는 ping을 보낼 수 없어요.")
+            return ExecutionResult(speak: KoreanUX.NoBus.busOnlyQueryUnavailable("ping을 보낼", noBusState))
         }
         do {
             try bus.ping(id: UInt8(clamping: id))
@@ -360,7 +392,7 @@ public final class IntentDispatcher: ObservableObject {
         let lo = UInt8(clamping: args["lo"]?.intValue ?? 1)
         let hi = UInt8(clamping: args["hi"]?.intValue ?? 20)
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요. 드라이런 모드에서는 스캔할 수 없어요.")
+            return ExecutionResult(speak: KoreanUX.NoBus.busOnlyQueryUnavailable("스캔할", noBusState))
         }
         do {
             let ids = try bus.scan(lo: lo, hi: hi).map(Int.init)
@@ -378,7 +410,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runBoardSnapshot() async throws -> ExecutionResult {
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요.")
+            return ExecutionResult(speak: KoreanUX.NoBus.busOnlyReadUnavailable(noBusState))
         }
         do {
             let snap = try bus.boardSnapshot()
@@ -395,7 +427,7 @@ public final class IntentDispatcher: ObservableObject {
     private func runJointState(args: [String: ArgValue]) async throws -> ExecutionResult {
         let id = args["id"]?.intValue ?? 19
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아요.")
+            return ExecutionResult(speak: KoreanUX.NoBus.busOnlyReadUnavailable(noBusState))
         }
         guard let jid = JointID(rawValue: UInt8(clamping: id)) else {
             return ExecutionResult(speak: "그 관절은 사용하지 않는 번호예요 (\(id))")
@@ -456,7 +488,8 @@ public final class IntentDispatcher: ObservableObject {
         let (clipped, wasClipped) = SafetyLimits.clipJointPosition(rawPos)
         guard let bus = connectionStore?.bus else {
             return ExecutionResult(
-                speak: "\(KoreanUX.Mode.dryRunTag) \(KoreanUX.JointName.from(rawId: id))을(를) \(clipped)으로 보낼 거예요. 실 로봇 연결 후 진행돼요.",
+                speak: KoreanUX.NoBus.jointMoveNotSent(
+                    joint: KoreanUX.JointName.from(rawId: id), position: clipped, noBusState),
                 wasClipped: wasClipped
             )
         }
@@ -477,7 +510,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runJointTorque(args: [String: ArgValue]) async throws -> ExecutionResult {
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: "로봇이 연결되어 있지 않아 토크 명령을 보내지 않았어요.")
+            return ExecutionResult(speak: KoreanUX.NoBus.torqueNotSent(noBusState))
         }
         let enable = args["enable"]?.boolValue ?? true
         if let target = args["id"]?.stringValue, target.lowercased() == "all" {
@@ -496,7 +529,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runWakeUp() async throws -> ExecutionResult {
         guard let bus = connectionStore?.bus else {
-            return ExecutionResult(speak: KoreanUX.Mode.dryRunTag + " " + KoreanUX.Motion.wakeUpStart)
+            return ExecutionResult(speak: KoreanUX.NoBus.wakeUpNotSent(noBusState))
         }
         try setTorqueAll(bus: bus, enable: true)
         return ExecutionResult(speak: KoreanUX.Motion.wakeUpDone)
@@ -504,7 +537,7 @@ public final class IntentDispatcher: ObservableObject {
 
     private func runSleep() async throws -> ExecutionResult {
         guard connectionStore?.bus != nil else {
-            return ExecutionResult(speak: KoreanUX.Mode.dryRunTag + " " + KoreanUX.Motion.sleepStart)
+            return ExecutionResult(speak: KoreanUX.NoBus.sleepNotSent(noBusState))
         }
         // V288-3: fireEmergencyStop SSoT 경유 (walk cancel + torque OFF + dxlPower=false chain).
         _ = await fireEmergencyStop()

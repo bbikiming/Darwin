@@ -326,7 +326,9 @@ extension WalkLabSession {
         public var userMessage: String {
             switch cause {
             case .noConnection:
-                return "ℹ️ 드라이런 모드 — 로봇 미연결 (보행 cycle 미실행)"
+                // `bus == nil` 에서 나온다 — SSH 온보드 보행(로봇 연결됨)일 수도 있어
+                // "로봇 미연결" 이라고 단정하지 않는다.
+                return "ℹ️ 관절 버스 미연결 — Mac 보행 cycle 미실행 (명령 미전송)"
             case .cradleNotConfirmed:
                 return "⚠️ cradle 미확인 — 정비 스탠드 거치 후 다시 시도"
             case .dxlPowerFailed(let e):
