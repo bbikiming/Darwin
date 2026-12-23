@@ -434,7 +434,9 @@ extension WalkLabSession {
                 requestedPreset: requestedPreset?.rawValue,
                 startBlockedReason: startBlockedReason,
                 walkCycleTaskActiveAtStart: walkCycleTask != nil,
-                lastRobotEventAtStart: lastRobotEvent
+                lastRobotEventAtStart: lastRobotEvent,
+                // A01 — 주입된 저장 루트(nil = 기본 루트). 테스트 격리용.
+                storageRoot: recorder.storageRoot
             )
             // v1.9.2: Logger 의 startedAt 과 sync — summary.id 와 jsonl filename
             // 일치 보장. 종전: 별도 Date() → 3ms drift → matching 실패.

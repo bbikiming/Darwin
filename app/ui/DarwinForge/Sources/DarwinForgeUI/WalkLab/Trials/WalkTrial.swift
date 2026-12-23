@@ -36,6 +36,14 @@ public struct WalkTrial: Codable, Sendable, Identifiable, Equatable, Hashable {
         lhs.id == rhs.id
     }
 
+    /// **A01 (Phase 0)** — trial 파일 형식 버전.
+    /// - 1: 버전 필드가 없던 종전 형식(디코딩 시 `schemaVersion == nil`).
+    /// - 2: `schemaVersion` + `config.robotLink` 추가.
+    public static let currentSchemaVersion: Int = 2
+
+    /// 파일 형식 버전. nil = 버전 필드 도입 전 파일(= 1 로 취급).
+    public let schemaVersion: Int?
+
     /// trial 고유 ID. WalkSessionLogger 의 sessionId 와 동일 (1:1 매핑).
     public let id: String
     /// trial 시작 시각 (ISO 8601).
@@ -72,8 +80,10 @@ public struct WalkTrial: Codable, Sendable, Identifiable, Equatable, Hashable {
         outcome: TrialOutcome,
         label: UserLabel? = nil,
         timeseries: TimeseriesRef? = nil,
-        operatorNote: String? = nil
+        operatorNote: String? = nil,
+        schemaVersion: Int? = WalkTrial.currentSchemaVersion
     ) {
+        self.schemaVersion = schemaVersion
         self.id = id
         self.startedAtIso = startedAtIso
         self.endedAtIso = endedAtIso
@@ -89,12 +99,15 @@ public struct WalkTrial: Codable, Sendable, Identifiable, Equatable, Hashable {
     // MARK: - Backward-compat 위한 decode (미래 필드 추가 대비)
 
     private enum CodingKeys: String, CodingKey {
+        case schemaVersion
         case id, startedAtIso, endedAtIso, durationSec, endReason
         case config, outcome, label, timeseries, operatorNote
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        // A01 — 버전 필드 도입 전 파일은 nil 로 남긴다(= v1).
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
         self.id = try c.decode(String.self, forKey: .id)
         self.startedAtIso = try c.decode(String.self, forKey: .startedAtIso)
         self.endedAtIso = try c.decodeIfPresent(String.self, forKey: .endedAtIso)
@@ -106,6 +119,19 @@ public struct WalkTrial: Codable, Sendable, Identifiable, Equatable, Hashable {
         self.timeseries = try c.decodeIfPresent(TimeseriesRef.self, forKey: .timeseries)
         // V285: backward-compat — 기존 trial json 에 없으면 nil.
         self.operatorNote = try c.decodeIfPresent(String.self, forKey: .operatorNote)
+    }
+
+    /// label 만 바꾼 사본. 나머지 필드(메모·형식 버전 포함)는 그대로 둔다.
+    /// 종전 `WalkTrialStore.updateLabel` 은 필드를 손으로 다시 나열해, 나중에 추가된
+    /// `operatorNote` 가 라벨 저장 때 사라졌다 — 필드가 늘어도 빠뜨리지 않게 여기 한 곳에 둔다.
+    public func withLabel(_ newLabel: UserLabel?) -> WalkTrial {
+        WalkTrial(
+            id: id, startedAtIso: startedAtIso, endedAtIso: endedAtIso,
+            durationSec: durationSec, endReason: endReason,
+            config: config, outcome: outcome, label: newLabel,
+            timeseries: timeseries, operatorNote: operatorNote,
+            schemaVersion: schemaVersion
+        )
     }
 }
 
@@ -174,8 +200,14 @@ public struct TrialConfig: Codable, Sendable, Equatable {
     public let customGain: CustomGainSnapshot?
     /// `walkingEngine` rawValue (macSparseKeyframe / robotisOnboard).
     public let walkingEngine: String
-    /// 실 robot 송출 여부.
+    /// 실 robot 송출 여부 — **Mac 이 bus 로 모터를 직접 구동**한 trial 만 true.
+    /// 추천기·자동 튜너의 "실기 데이터" 판정은 이 값을 쓴다(측정 timeseries 가 따라온다).
     public let isRealRobot: Bool
+    /// **A01 (Phase 0)** — trial 시작 시점의 로봇 연결 경로.
+    /// 온보드(SSH) 보행은 bus 가 없어 `isRealRobot == false` 로 남지만, 로봇은 실제로
+    /// 걷는다 — 종전에는 그런 trial 이 로봇 없는 기구학 시뮬과 구분되지 않았다.
+    /// nil = 이 필드 도입 전 trial (구분 불가).
+    public let robotLink: TrialRobotLink?
     /// **v1.17.0 (2026-05-21) Phase 4**: 본 trial 의 pilot 입력 통계.
     /// nil = pilot bridge 미연결 (UI preset 만 사용한 trial).
     /// Recommender 가 "사용자 선호 amplitude" 학습 신호로 활용 + Codable backward-compat.
@@ -197,7 +229,8 @@ public struct TrialConfig: Codable, Sendable, Equatable {
         walkingEngine: String,
         isRealRobot: Bool,
         pilotInputs: PilotInputSummary? = nil,
-        wasAdvancedMode: Bool = false
+        wasAdvancedMode: Bool = false,
+        robotLink: TrialRobotLink? = nil
     ) {
         self.preset = preset
         self.presetSafety = presetSafety
@@ -210,13 +243,26 @@ public struct TrialConfig: Codable, Sendable, Equatable {
         self.isRealRobot = isRealRobot
         self.pilotInputs = pilotInputs
         self.wasAdvancedMode = wasAdvancedMode
+        self.robotLink = robotLink
+    }
+
+    /// pilot 입력 통계만 바꾼 사본(종료 시점에 첨부). 필드가 늘어도 빠뜨리지 않게 한 곳에 둔다.
+    public func withPilotInputs(_ summary: PilotInputSummary?) -> TrialConfig {
+        TrialConfig(
+            preset: preset, presetSafety: presetSafety, intensityLevel: intensityLevel,
+            balanceConfig: balanceConfig, enableBalanceCorrection: enableBalanceCorrection,
+            tuning: tuning, customGain: customGain, walkingEngine: walkingEngine,
+            isRealRobot: isRealRobot, pilotInputs: summary,
+            wasAdvancedMode: wasAdvancedMode, robotLink: robotLink
+        )
     }
 
     // **v1.20.10 사이클 16-fix CRITICAL** — Codable backward-compat: 기존 trial json
     // (wasAdvancedMode 필드 없음) 디코딩 시 false 로 fallback.
     enum CodingKeys: String, CodingKey {
         case preset, presetSafety, intensityLevel, balanceConfig, enableBalanceCorrection,
-             tuning, customGain, walkingEngine, isRealRobot, pilotInputs, wasAdvancedMode
+             tuning, customGain, walkingEngine, isRealRobot, pilotInputs, wasAdvancedMode,
+             robotLink
     }
 
     public init(from decoder: Decoder) throws {
@@ -232,7 +278,21 @@ public struct TrialConfig: Codable, Sendable, Equatable {
         isRealRobot = try c.decode(Bool.self, forKey: .isRealRobot)
         pilotInputs = try c.decodeIfPresent(PilotInputSummary.self, forKey: .pilotInputs)
         wasAdvancedMode = try c.decodeIfPresent(Bool.self, forKey: .wasAdvancedMode) ?? false
+        // A01 — 모르는 값(미래 버전)은 nil 로 내려 trial 전체 디코딩이 실패하지 않게 한다.
+        let rawLink = try c.decodeIfPresent(String.self, forKey: .robotLink)
+        robotLink = rawLink.flatMap(TrialRobotLink.init(rawValue:))
     }
+}
+
+/// **A01 (Phase 0)** — trial 시작 시점에 Mac 이 로봇과 어떻게 연결돼 있었는가.
+public enum TrialRobotLink: String, Codable, Sendable, Equatable, CaseIterable {
+    /// Mac bus 가 모터를 직접 구동(USB/LAN 브리지). `isRealRobot == true` 와 짝.
+    case directBus
+    /// 온보드(SSH) — 로봇 demo 가 걷고 Mac 은 명령만 보낸다. 로봇은 실제로 움직였지만
+    /// 이 trial 에는 측정 timeseries 가 없다(세션 로거가 이 경로에서는 만들어지지 않는다).
+    case onboard
+    /// 로봇 미연결 — 기구학 시뮬.
+    case none
 }
 
 /// 6 advanced slider 값. tick rate 와 무관 (start 시점 snapshot).

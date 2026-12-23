@@ -38,11 +38,34 @@ public final class WalkTrialRecommender {
 
     // MARK: - Public entry — 통합 추천
 
-    /// 현재 시도 중인 preset 에 대해 N개 strategy 의 추천을 모두 받고 voting (가중치 기반).
-    /// 기본은 realRobotOnly: false (sim 포함) — legacy 호환. 호출자가 robot 연결 알면
-    /// `realRobotOnly: true` 로 안전 모드.
+    /// 현재 시도 중인 preset 에 대해 N개 strategy 의 추천을 모두 받는다.
+    ///
+    /// **A01 (Phase 0) — 기본값 뒤집힘**: 기본은 `realRobotOnly: true`. 로봇 없는 기구학
+    /// 시뮬 trial 은 물리가 없어(낙상·미끄러짐·서보 한계가 나타나지 않는다) 그 점수로
+    /// 고른 config 는 실기에서의 좋고 나쁨을 말해 주지 않는다. 종전 기본값(sim 포함)은
+    /// 그런 trial 로 만든 추천을 실기에 적용할 수 있게 했다. sim 을 섞으려면 호출부가
+    /// `realRobotOnly: false` 를 **명시**한다.
     public func recommend(for preset: String) -> [WalkTrialRecommendation] {
-        return recommend(for: preset, realRobotOnly: false)
+        return recommend(for: preset, realRobotOnly: true)
+    }
+
+    /// **A01 (Phase 0)** — 추천 또는 "왜 추천이 없는지"를 함께 돌려준다.
+    ///
+    /// 빈 배열만 돌려주면 UI 는 "추천 없음"과 "실기 데이터가 모자라서 안 냄"을 구분할 수
+    /// 없다. 실기 trial 이 모자라 추천이 안 나온 경우 `.insufficientRealRobotData` 로
+    /// 실기/시뮬 trial 수를 알려 준다 — 시뮬만 쌓인 저장소에서는 항상 이 결과다.
+    ///
+    /// - Parameter includeSimulated: true 면 sim trial 도 근거로 쓴다(명시적 선택).
+    public func recommendOutcome(for preset: String,
+                                 includeSimulated: Bool = false) -> WalkTrialRecommendationOutcome {
+        let recs = recommend(for: preset, realRobotOnly: !includeSimulated)
+        if !recs.isEmpty { return .recommendations(recs) }
+        let all = store.query(filter: TrialFilter(preset: preset))
+        let realCount = all.filter { $0.isRealRobot }.count
+        let simCount = all.count - realCount
+        return includeSimulated
+            ? .insufficientData(trialCount: all.count)
+            : .insufficientRealRobotData(realTrialCount: realCount, simTrialCount: simCount)
     }
 
     /// 사이클 149 (codex MAJOR #1 fix): realRobotOnly 명시 overload.
@@ -74,8 +97,9 @@ public final class WalkTrialRecommender {
     /// 라 자동 제외) 인데, 실제로는 stabilityScore=0.5 + smoothness=1.0 + energy=0.95
     /// 같은 case 도 overall=0.755 라 제외 → OK 이지만, 가중치 (0.5/0.3/0.2) 로 stability
     /// 절반 가중이 약함. **명시 minStabilityScore=0.7 추가** — 실 robot fall 차단.
+    /// **A01**: 기본은 실기 trial 만(`recommend(for:)` 문서 참조).
     public func ruleBased(for preset: String) -> WalkTrialRecommendation? {
-        return ruleBased(for: preset, realRobotOnly: false)
+        return ruleBased(for: preset, realRobotOnly: true)
     }
 
     /// **사이클 119 (audit #31, P0)**: realRobotOnly 명시 overload.
@@ -130,8 +154,9 @@ public final class WalkTrialRecommender {
 
     /// 4-D config space (period × stride × intensity × balanceGain) 의 한 axis 를 +10% 또는 -10%
     /// 탐색. baseline = 같은 preset 의 best trial. trial < 5 일 때 nil.
+    /// **A01**: 기본은 실기 trial 만(`recommend(for:)` 문서 참조).
     public func coordinateDescent(for preset: String) -> WalkTrialRecommendation? {
-        return coordinateDescent(for: preset, realRobotOnly: false)
+        return coordinateDescent(for: preset, realRobotOnly: true)
     }
 
     /// **사이클 129 (codex MAJOR fix — audit #31 partial)**: realRobotOnly overload.
@@ -251,8 +276,9 @@ public final class WalkTrialRecommender {
     /// - falls == 0
     ///
     /// trial 부족 (< 3 개) 시 nil (상향 — 2 → 3).
+    /// **A01**: 기본은 실기 trial 만(`recommend(for:)` 문서 참조).
     public func pilotBiased(for preset: String) -> WalkTrialRecommendation? {
-        return pilotBiased(for: preset, realRobotOnly: false)
+        return pilotBiased(for: preset, realRobotOnly: true)
     }
 
     /// 사이클 144 (IMPLEMENTATION audit #6): realRobotOnly 명시 overload.
@@ -329,6 +355,37 @@ public final class WalkTrialRecommender {
             footHeightMm: tunings.map { $0.footHeightMm }.reduce(0, +) / n,
             balanceGain: tunings.map { $0.balanceGain }.reduce(0, +) / n
         )
+    }
+}
+
+// MARK: - Recommendation 결과 (A01)
+
+/// `recommendOutcome(for:)` 의 결과 — 추천이 있거나, 없는 이유가 있다.
+public enum WalkTrialRecommendationOutcome: Equatable, Sendable {
+    /// 추천 1건 이상.
+    case recommendations([WalkTrialRecommendation])
+    /// 실기 trial 이 모자라 추천을 내지 않음(시뮬 trial 은 근거에서 제외됨).
+    case insufficientRealRobotData(realTrialCount: Int, simTrialCount: Int)
+    /// 시뮬 포함으로 물었는데도 trial 이 모자람.
+    case insufficientData(trialCount: Int)
+
+    /// 추천 목록(없으면 빈 배열).
+    public var recommendations: [WalkTrialRecommendation] {
+        if case .recommendations(let recs) = self { return recs }
+        return []
+    }
+
+    /// 추천이 없을 때 사용자에게 보여 줄 한 줄. 추천이 있으면 nil.
+    public var emptyStateMessage: String? {
+        switch self {
+        case .recommendations:
+            return nil
+        case .insufficientRealRobotData(let real, let sim):
+            return "실기 데이터 부족 — 이 preset 의 실 로봇 trial \(real)개 (시뮬 \(sim)개는 "
+                + "추천 근거에서 제외). 실 로봇으로 걸은 trial 이 더 쌓이면 추천이 나옵니다."
+        case .insufficientData(let count):
+            return "데이터 부족 — 이 preset 의 trial \(count)개."
+        }
     }
 }
 

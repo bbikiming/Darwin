@@ -97,6 +97,22 @@ public final class WalkLabRecorder {
     /// **이전 from WalkLabSession.lastLoggedJointFailures** (V281-3).
     var lastLoggedJointFailures: [JointID: Int] = [:]
 
+    // MARK: - 저장 위치 주입 (A01, Phase 0)
+
+    /// 세션 jsonl 저장 루트. nil = `DarwinForgeDataRoot.defaultRoot()`.
+    /// 테스트가 임시 디렉터리를 꽂아 세션 종료 경로 전체(jsonl → trial)를 격리 검증한다.
+    var storageRoot: URL?
+
+    /// 세션 종료 시 trial 을 쓰는 저장소. 종전에는 종료 경로가 `WalkTrialStore.shared` 를
+    /// 직접 불러 주입할 길이 없었다 — 테스트가 세션을 한 번 돌릴 때마다 운영 저장소에
+    /// trial 이 쌓였다. 주입 시에는 `storageRoot` 도 같은 루트로 맞춘다(trial 의
+    /// timeseries 참조가 그 저장소의 `sessions/` 를 가리키므로).
+    var trialStore: WalkTrialStore = .shared
+
+    /// 마지막 trial 저장 Task. 저장은 비동기(파일 I/O)라, 테스트가 고정 sleep 대신 이
+    /// Task 를 기다려 "저장이 끝났다"를 결정적으로 확인한다.
+    var lastTrialFinalizeTask: Task<Void, Never>?
+
     // MARK: - init
 
     /// 기본 init — 모든 state nil/empty 로 시작. WalkLabSession init 에서

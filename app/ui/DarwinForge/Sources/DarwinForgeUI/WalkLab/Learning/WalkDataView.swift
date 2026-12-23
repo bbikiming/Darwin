@@ -504,7 +504,8 @@ public struct WalkDataView: View {
     // MARK: - Helpers
 
     private func reload() {
-        summaries = WalkSessionStore.loadAllSummaries()
+        // 데이터 브라우저는 실기·시뮬 세션을 모두 보여 준다(로봇에 값을 적용하는 경로가 아님).
+        summaries = WalkSessionStore.loadAllSummaries(realRobotOnly: false)
         if let id = selectedId, !summaries.contains(where: { $0.id == id }) {
             selectedId = nil
         }
@@ -553,11 +554,8 @@ public struct WalkDataView: View {
     }
 
     static func sessionFileURL(for sessionId: String) -> URL? {
-        guard let dir = WalkSessionStore.sessionsDir else { return nil }
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(at: dir,
-                                                          includingPropertiesForKeys: nil) else { return nil }
-        let jsonlFiles = contents.filter { $0.pathExtension == "jsonl" }
+        // A01 — 실기(`sessions/real`)와 평면 디렉터리 둘 다 본다.
+        let jsonlFiles = WalkSessionStore.listSessionFiles().filter { $0.pathExtension == "jsonl" }
         // 1) 정확 매칭 시도 (v1.9.2 fix 후 새 session).
         if let exact = jsonlFiles.first(where: { $0.lastPathComponent.contains(sessionId) }) {
             return exact
@@ -578,6 +576,12 @@ public struct WalkDataView: View {
             data: ["session_id_hash": AnyCodable(Harness.shortHash(id))]
         )
         guard let url = sessionFileURL(for: id) else { return }
+        // A01 — 실기 세션은 앱이 지우지 않는다(확인 절차 없는 컨텍스트 메뉴 한 번에
+        // 되돌릴 수 없는 데이터가 사라진다). 파일 위치를 Finder 로 보여 주고 끝낸다.
+        guard WalkSessionStore.isAppDeletable(sessionFile: url) else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
         let summaryURL = url.deletingPathExtension().appendingPathExtension("summary.json")
         try? FileManager.default.removeItem(at: url)
         try? FileManager.default.removeItem(at: summaryURL)

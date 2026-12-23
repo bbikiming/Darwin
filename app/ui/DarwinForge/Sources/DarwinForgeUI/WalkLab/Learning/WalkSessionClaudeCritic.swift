@@ -106,13 +106,9 @@ public final class WalkSessionClaudeCritic: ObservableObject {
     // MARK: - Disk persistence (P2-3)
 
     /// `~/Library/Application Support/DarwinForge/analyses/`
+    /// A01 — 기본 루트 경유(XCTest 아래에서는 임시 디렉터리).
     public static var analysesDir: URL? {
-        let fm = FileManager.default
-        return try? fm.url(for: .applicationSupportDirectory,
-                           in: .userDomainMask,
-                           appropriateFor: nil,
-                           create: true)
-            .appendingPathComponent("DarwinForge", isDirectory: true)
+        DarwinForgeDataRoot.defaultRoot()
             .appendingPathComponent("analyses", isDirectory: true)
     }
 

@@ -102,7 +102,10 @@ extension WalkLabSession {
                     perJointTemp: nil,
                     cmdStrideMm: nil,
                     cmdSideMm: nil,
-                    cmdTurnDeg: nil
+                    cmdTurnDeg: nil,
+                    // A01 — 로봇 시계 + Mac 벽시계.
+                    robotTsMs: store?.lastOnboardSample?.tsMs,
+                    macEpochMs: Int64(Date().timeIntervalSince1970 * 1000)
                 )
                 fallTelemetryRecorder.appendLiveSample(ringSample)
             }
@@ -295,16 +298,7 @@ extension WalkLabSession {
         // FallTelemetryRecorder — start capturing (dumps ring + live samples).
         let sessionId = recorder.sessionLogger?.header.sessionId
             ?? "walklab-\(ISO8601DateFormatter().string(from: Date()))"
-        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let manifest = FallTelemetryManifest(
-            sessionId: sessionId,
-            startedAtISO: ISO8601DateFormatter().string(from: Date()),
-            appVersion: appVersion,
-            thresholds: FallTelemetryManifest.FallThresholds(
-                fallenThresholdDeg: AutoFallRecovery.fallenThresholdDeg,
-                settleGyroDps: AutoFallRecovery.settleGyroDps
-            )
-        )
+        let manifest = makeFallTelemetryManifest(sessionId: sessionId)
         fallTelemetryRecorder.startCapture(manifest: manifest, sessionId: sessionId)
 
         spawnRecoveryTask(direction: direction)

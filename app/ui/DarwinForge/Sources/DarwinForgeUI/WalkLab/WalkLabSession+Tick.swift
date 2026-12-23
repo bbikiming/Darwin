@@ -216,7 +216,11 @@ extension WalkLabSession {
             perJointTemp: jTemp,
             cmdStrideMm: current != .idle ? strideMm : nil,
             cmdSideMm: current != .idle ? sideMm : nil,
-            cmdTurnDeg: current != .idle ? turnDeg : nil
+            cmdTurnDeg: current != .idle ? turnDeg : nil,
+            // A01 — 로봇 시계(온보드 텔레메트리 ts_ms) + Mac 벽시계. tMs 는 세션 로거가
+            // 없으면 0 이라(온보드 경로) 이 둘이 없으면 낙상 창의 시간 축을 복원할 수 없다.
+            robotTsMs: store?.lastOnboardSample?.tsMs,
+            macEpochMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
         fallTelemetryRecorder.pushSample(ringSample)
         // During an active recovery, also append live samples for real-time capture.

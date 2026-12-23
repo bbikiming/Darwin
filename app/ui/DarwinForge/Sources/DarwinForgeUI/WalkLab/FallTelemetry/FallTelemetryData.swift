@@ -4,11 +4,32 @@ import Foundation
 //
 // JSONL format mirroring CockpitPilotRecorder / WalkSessionLogger patterns.
 // All fields are backward-compatible optional where applicable.
-// Directory: ~/Library/Application Support/DarwinForge/FallEvents/<sessionId>/
+// Directory: <root>/FallEvents/<sessionId>/  (root = DarwinForgeDataRoot.defaultRoot())
+
+/// **A01 (Phase 0)** — 낙상 기록의 출처. 실기 낙상과 시뮬(로봇 미연결) 낙상은 분석에서
+/// 섞이면 안 된다 — 종전 manifest 에는 구분 필드가 없었다.
+public enum FallDataProvenance: String, Codable, Sendable, Equatable {
+    /// 로봇이 연결된 상태(직결 bus 또는 온보드)에서 기록.
+    case real
+    /// 로봇 미연결 — 시뮬 IMU.
+    case sim
+}
 
 /// Manifest written as the first line in fall-<ISO>.jsonl.
 /// Identifies the session, thresholds, and app context for post-analysis.
 public struct FallTelemetryManifest: Codable, Sendable {
+    /// **A01** — 낙상 파일 형식 버전.
+    /// - 1: 버전 필드가 없던 종전 형식(디코딩 시 `schemaVersion == nil`).
+    /// - 2: manifest `schemaVersion`/`provenance`/`robotLink`, sample `robotTsMs`/`macEpochMs` 추가.
+    public static let currentSchemaVersion: Int = 2
+
+    /// 파일 형식 버전. nil = 버전 필드 도입 전 파일(= 1 로 취급).
+    public let schemaVersion: Int?
+    /// 실기/시뮬 출처. nil = 이 필드 도입 전 파일(구분 불가).
+    public let provenance: FallDataProvenance?
+    /// 기록 시점 연결 경로(`TrialRobotLink.rawValue`: directBus / onboard / none). nil = legacy.
+    public let robotLink: String?
+
     public let sessionId: String
     /// ISO 8601 wall-clock at the moment of fall detection.
     public let startedAtISO: String
@@ -28,13 +49,39 @@ public struct FallTelemetryManifest: Codable, Sendable {
         startedAtISO: String,
         appVersion: String,
         robotModel: String? = nil,
-        thresholds: FallThresholds
+        thresholds: FallThresholds,
+        provenance: FallDataProvenance? = nil,
+        robotLink: String? = nil,
+        schemaVersion: Int? = FallTelemetryManifest.currentSchemaVersion
     ) {
+        self.schemaVersion = schemaVersion
+        self.provenance = provenance
+        self.robotLink = robotLink
         self.sessionId = sessionId
         self.startedAtISO = startedAtISO
         self.appVersion = appVersion
         self.robotModel = robotModel
         self.thresholds = thresholds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, provenance, robotLink
+        case sessionId, startedAtISO, appVersion, robotModel, thresholds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // A01 — 종전 파일에는 아래 세 필드가 없다. 값을 지어내지 않고 nil 로 둔다.
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
+        // 모르는 값(미래 버전)은 nil — manifest 전체 디코딩을 실패시키지 않는다.
+        let rawProvenance = try c.decodeIfPresent(String.self, forKey: .provenance)
+        self.provenance = rawProvenance.flatMap(FallDataProvenance.init(rawValue:))
+        self.robotLink = try c.decodeIfPresent(String.self, forKey: .robotLink)
+        self.sessionId = try c.decode(String.self, forKey: .sessionId)
+        self.startedAtISO = try c.decode(String.self, forKey: .startedAtISO)
+        self.appVersion = try c.decode(String.self, forKey: .appVersion)
+        self.robotModel = try c.decodeIfPresent(String.self, forKey: .robotModel)
+        self.thresholds = try c.decode(FallThresholds.self, forKey: .thresholds)
     }
 }
 
@@ -79,6 +126,12 @@ public struct FallTelemetrySample: Codable, Sendable {
     public let headPanDeg: Double?
     /// Head tilt servo position (deg).
     public let headTiltDeg: Double?
+    /// **A01** — 로봇 시계 타임스탬프(ms, 온보드 텔레메트리 `ts_ms`). nil = 온보드
+    /// 텔레메트리 없음(직결 bus 경로) 또는 legacy 파일.
+    public let robotTsMs: Int64?
+    /// **A01** — Mac 벽시계(epoch ms). `tMs` 는 세션 로거가 없으면 0 으로 고정되므로
+    /// (온보드 경로가 그렇다) 샘플 간 시간 축을 복원할 독립 기준이 필요하다. nil = legacy 파일.
+    public let macEpochMs: Int64?
 
     public init(
         tMs: Double,
@@ -98,7 +151,9 @@ public struct FallTelemetrySample: Codable, Sendable {
         cmdSideMm: Double? = nil,
         cmdTurnDeg: Double? = nil,
         headPanDeg: Double? = nil,
-        headTiltDeg: Double? = nil
+        headTiltDeg: Double? = nil,
+        robotTsMs: Int64? = nil,
+        macEpochMs: Int64? = nil
     ) {
         self.tMs = tMs
         self.imuRollDeg = imuRollDeg
@@ -118,6 +173,8 @@ public struct FallTelemetrySample: Codable, Sendable {
         self.cmdTurnDeg = cmdTurnDeg
         self.headPanDeg = headPanDeg
         self.headTiltDeg = headTiltDeg
+        self.robotTsMs = robotTsMs
+        self.macEpochMs = macEpochMs
     }
 }
 

@@ -35,6 +35,13 @@ extension WalkLabSession {
     @MainActor
     func captureTrialStart(preset: WalkLabPreset) {
         let isReal = (store?.bus != nil)
+        // A01 — 온보드(SSH)는 bus 가 없어 isReal=false 지만 로봇은 실제로 걷는다.
+        // 기구학 시뮬과 구분되도록 연결 경로를 따로 남긴다(판정은 `trialRobotLink`).
+        let link = Self.trialRobotLink(
+            busActive: isReal,
+            walkingEngine: walkingEngine,
+            telemetryMode: store?.telemetryMode ?? .offline
+        )
         let tuning = TuningSnapshot(
             strideMm: strideMm,
             sideMm: sideMm,
@@ -67,7 +74,8 @@ extension WalkLabSession {
             // **v1.20.10 사이클 16-fix CRITICAL (코덱스)** — advanced 여부 capture.
             // false 면 pilot/slider 가 walking 출력에 영향 안 줌 (preset default 만 사용) →
             // Recommender 가 본 trial 의 pilot.peak 를 comfort signal 로 신뢰 못 함.
-            wasAdvancedMode: advanced
+            wasAdvancedMode: advanced,
+            robotLink: link
         )
         // pilot bridge 의 누적 통계 reset — 신규 trial 의 깨끗한 시작.
         pilotBridge?.accumulator.reset()
@@ -92,12 +100,13 @@ extension WalkLabSession {
         let endedAt = Date()
         let duration = endedAt.timeIntervalSince(cap.startedAt)
 
-        // logger 가 살아있다면 file path + sessionId 가져옴 (start 시점엔 미생성).
-        let loggerPath: URL? = (sessionLogger as Any as? WalkSessionLoggerProtocolMirror)?.filePath
-        let loggerSessionId: String? = (sessionLogger as Any as? WalkSessionLoggerProtocolMirror)?.sessionId
-        // ↑ Mirror protocol 트릭: WalkSessionLogger 의 sessionId/filePath 가 public 이지만 직접 접근
-        //   하면 sessionLogger 가 private 이라 extension 에서 못 봄. 같은 module 이라 internal
-        //   접근 가능 — protocol mirror 불필요. 단순 cast 시도.
+        // logger 가 살아있다면 file path 를 가져온다 (start 시점엔 미생성).
+        //
+        // **A01 (Phase 0) 버그 수정**: 종전에는 `sessionLogger as? WalkSessionLoggerProtocolMirror`
+        // 로 꺼냈는데 `WalkSessionLogger` 는 그 프로토콜을 채택한 적이 없다 — 캐스트가 항상
+        // nil 이라 **모든 trial 이 timeseries 참조 없이** 저장됐고, outcome 은 sample 0개로
+        // 계산됐다(stability 0 / overall 0.35 고정). 실기 trial 도 측정값이 반영되지 않았다.
+        let loggerPath: URL? = sessionLogger?.filePath
 
         // timeseries 정보 — logger 가 있고 sample count > 0 이면 ref.
         let timeseries: TimeseriesRef? = makeTimeseriesRef(
@@ -119,11 +128,14 @@ extension WalkLabSession {
         // **v1.20.1 (사이클 7)** — pilot bridge 의 누적 통계 snapshot + reset.
         // bridge / finalize 모두 @MainActor 라 hop 불필요. nil = pilot 미연결 (UI preset 전용 trial).
         let pilotSummary = pilotBridge?.snapshotAndReset()
-        Task { [weak self, cap, endedAt, duration, timeseries, endReason, stepsExec, busFails, trialId, pilotSummary] in
+        // A01 — 주입된 저장소를 지금(main) 잡아 둔다. 종전에는 아래 Task 가 `.shared` 를
+        // 직접 불러, 테스트가 세션을 돌릴 때마다 운영 저장소에 trial 이 쌓였다.
+        let trialStore = recorder.trialStore
+        recorder.lastTrialFinalizeTask = Task { [weak self, cap, endedAt, duration, timeseries, endReason, stepsExec, busFails, trialId, pilotSummary, trialStore] in
             // file I/O — background hop. WalkTrialStore 는 nonisolated 라 안전.
             let samples: [WalkSessionSample] = await Task.detached(priority: .utility) {
                 guard let ref = timeseries else { return [] }
-                return WalkTrialStore.shared.loadTimeseriesSamples(ref: ref) ?? []
+                return trialStore.loadTimeseriesSamples(ref: ref) ?? []
             }.value
 
             let outcome = WalkTrialAnalyzer.analyze(
@@ -135,19 +147,7 @@ extension WalkLabSession {
             )
             // **v1.20.1 (사이클 7)** — capture 시점 nil 이던 pilotInputs 를 종료 시 첨부.
             // 불변성 규칙 준수: `cap.config` 는 수정 안 하고 새 TrialConfig 생성.
-            let finalConfig = TrialConfig(
-                preset: cap.config.preset,
-                presetSafety: cap.config.presetSafety,
-                intensityLevel: cap.config.intensityLevel,
-                balanceConfig: cap.config.balanceConfig,
-                enableBalanceCorrection: cap.config.enableBalanceCorrection,
-                tuning: cap.config.tuning,
-                customGain: cap.config.customGain,
-                walkingEngine: cap.config.walkingEngine,
-                isRealRobot: cap.config.isRealRobot,
-                pilotInputs: pilotSummary,
-                wasAdvancedMode: cap.config.wasAdvancedMode
-            )
+            let finalConfig = cap.config.withPilotInputs(pilotSummary)
             let trial = WalkTrial(
                 id: trialId,
                 startedAtIso: cap.startedAt.iso8601,
@@ -163,7 +163,7 @@ extension WalkLabSession {
                 operatorNote: cap.operatorNote
             )
             // append 는 nonisolated → 어디서나 OK.
-            WalkTrialStore.shared.append(trial)
+            trialStore.append(trial)
             // 라벨 sheet 트리거는 main isolated (UI mutation).
             await MainActor.run {
                 self?.pendingLabelTrial = trial
@@ -174,24 +174,43 @@ extension WalkLabSession {
     @MainActor
     private func makeTimeseriesRef(loggerPath: URL?) -> TimeseriesRef? {
         guard let path = loggerPath else { return nil }
-        // 상대 경로 = "sessions/<filename>".
-        let filename = path.lastPathComponent
+        // `sessions/` 기준 상대 경로. 실기 세션은 `real/<filename>` (A01).
         return TimeseriesRef(
-            jsonlRelativePath: filename,
+            jsonlRelativePath: WalkTrialStore.timeseriesRelativePath(forSessionFile: path),
             sampleCount: (sessionLogger?.sampleCount) ?? 0,
             sampleRateHz: 10.0  // v1.14.8: tickDtSec 0.1 = 10Hz.
         )
     }
 }
 
-// MARK: - Mirror protocol — extension 의 cast 헬퍼
+// MARK: - A01 — 저장소 주입 + 연결 경로 판정
 
-/// `sessionLogger` 가 `WalkSessionLogger?` 인데 extension 에선 private 접근 가능 (same module
-/// rule). 직접 sessionLogger?.sessionId 사용해도 되지만, 명시적 protocol cast 로 의도 표시.
-protocol WalkSessionLoggerProtocolMirror {
-    var sessionId: String { get }
-    var filePath: URL { get }
-    var sampleCount: Int { get }
+extension WalkLabSession {
+
+    /// 세션 종료 시 trial 을 쓰는 저장소(기본 `.shared`). 테스트는 임시 저장소를 꽂는다.
+    /// 세션 jsonl 저장 루트도 같은 루트로 맞춘다 — trial 의 timeseries 참조가 그 저장소의
+    /// `sessions/` 를 가리키므로 둘이 어긋나면 trial 이 자기 timeseries 를 못 찾는다.
+    @MainActor
+    public var trialStore: WalkTrialStore {
+        get { recorder.trialStore }
+        set {
+            recorder.trialStore = newValue
+            recorder.storageRoot = newValue.storageRoot
+        }
+    }
+
+    /// trial 시작 시점의 로봇 연결 경로(순수 함수).
+    /// - bus 가 살아 있으면 직결.
+    /// - bus 없이 온보드 엔진 + 온보드 텔레메트리(라이브든 stale 이든 그 경로가 선택된
+    ///   상태)면 온보드. 텔레메트리 경로가 아예 없으면(.offline) 로봇이 없는 것으로 본다.
+    nonisolated static func trialRobotLink(busActive: Bool,
+                                           walkingEngine: WalkingEngine,
+                                           telemetryMode: TelemetryMode) -> TrialRobotLink {
+        if busActive { return .directBus }
+        let onboardPath = (telemetryMode == .onboard || telemetryMode == .onboardStale)
+        if walkingEngine == .robotisOnboard && onboardPath { return .onboard }
+        return .none
+    }
 }
 
 // MARK: - Date ISO 8601 helper

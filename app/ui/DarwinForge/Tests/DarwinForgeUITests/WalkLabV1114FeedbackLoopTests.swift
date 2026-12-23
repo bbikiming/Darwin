@@ -1004,17 +1004,12 @@ final class WalkLabV1114FeedbackLoopTests: XCTestCase {
     /// finalize 가 shared file 에 write 하므로, 본 test 의 영향이 다른 test 에 누적
     /// 되지 않도록 backup/restore. ExperimentLoopController 의 actor private path
     /// 와 동일 로직.
+    ///
+    /// **A01 (Phase 0)**: 종전에는 여기서 Application Support 경로를 직접 계산해, 이
+    /// backup/restore 가 **운영 저장소**의 실험 history 를 덮어쓰거나 지웠다. 이제 actor 가
+    /// 쓰는 바로 그 경로(테스트에서는 프로세스별 임시 루트)를 그대로 받는다.
     private func sharedHistoryFileURL() -> URL? {
-        let fm = FileManager.default
-        guard let appSup = try? fm.url(for: .applicationSupportDirectory,
-                                       in: .userDomainMask,
-                                       appropriateFor: nil, create: false) else {
-            return nil
-        }
-        return appSup
-            .appendingPathComponent("DarwinForge", isDirectory: true)
-            .appendingPathComponent("analyses", isDirectory: true)
-            .appendingPathComponent("experiment-loop-history.json")
+        WalkLabExperimentLoop.resolveHistoryFileURL()
     }
 
     private func readSharedHistoryFile() async -> Data? {

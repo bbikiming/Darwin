@@ -53,16 +53,10 @@ public struct PilotLatencyJSONSink: Sendable {
         self.now = now
     }
 
-    /// 기본 저장 디렉터리: Application Support/DarwinForge/latency.
-    /// 항상 주입 가능(테스트는 temp/UUID 사용). 도메인 조회 실패 시 nil.
+    /// 기본 저장 디렉터리: `<기본 루트>/latency` (앱에서는 Application Support/DarwinForge/latency).
+    /// 항상 주입 가능(테스트는 temp/UUID 사용). A01 — 기본 루트 경유.
     public static func defaultDirectory() -> URL? {
-        guard let base = try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false) else { return nil }
-        return base
-            .appendingPathComponent("DarwinForge", isDirectory: true)
+        DarwinForgeDataRoot.defaultRoot()
             .appendingPathComponent("latency", isDirectory: true)
     }
 

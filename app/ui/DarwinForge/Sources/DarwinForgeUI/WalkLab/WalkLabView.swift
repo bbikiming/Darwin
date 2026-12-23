@@ -111,7 +111,8 @@ public struct WalkLabView: View {
             WalkTrialLabelSheet(
                 trial: trial,
                 onSave: { label in
-                    WalkTrialStore.shared.updateLabel(id: trial.id, label: label)
+                    // A01 — trial 을 쓴 바로 그 저장소(세션에 주입된 것)에 라벨을 쓴다.
+                    session.trialStore.updateLabel(id: trial.id, label: label)
                 },
                 onSkip: nil
             )

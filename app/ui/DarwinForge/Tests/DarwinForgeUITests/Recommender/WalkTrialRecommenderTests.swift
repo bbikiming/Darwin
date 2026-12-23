@@ -237,13 +237,17 @@ final class WalkTrialRecommenderTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    /// **A01 (Phase 0)**: 픽스처 기본값을 실기(`isRealRobot: true`)로 바꿨다. 추천기의
+    /// 인자 없는 호출(`ruleBased(for:)` 등)이 이제 실기 trial 만 근거로 삼으므로, 전략
+    /// 로직(임계·평균·축 순환)을 보는 테스트는 실기 픽스처여야 같은 것을 검증한다.
+    /// sim 을 다루는 테스트는 종전처럼 `isRealRobot: false` 를 명시한다.
     private func makeTrial(
         id: String, preset: String, score: Double, falls: Int,
         stride: Double = 20, periodMs: Double = 600,
         pilotPeakStride: Double? = nil, pilotPeakNegStride: Double = 0,
         pilotEvents: Int = 0,
         advanced: Bool = false, emergency: Bool = false,
-        isRealRobot: Bool = false
+        isRealRobot: Bool = true
     ) -> WalkTrial {
         let pilotInputs: PilotInputSummary? = {
             guard let peak = pilotPeakStride else { return nil }
@@ -265,7 +269,7 @@ final class WalkTrialRecommenderTests: XCTestCase {
     private func _makeTrialCore(
         id: String, preset: String, score: Double, falls: Int,
         stride: Double, periodMs: Double, pilotInputs: PilotInputSummary?,
-        advanced: Bool = false, isRealRobot: Bool = false
+        advanced: Bool = false, isRealRobot: Bool = true
     ) -> WalkTrial {
         WalkTrial(
             id: id,
@@ -329,11 +333,15 @@ final class WalkTrialRecommenderTests: XCTestCase {
     }
 
     /// ruleBased 가 sourceBreakdown 을 populate 하는지 검증.
+    /// **A01 (Phase 0)**: 실기 2 + sim 1 혼합 비율을 보는 테스트라 sim 포함을 명시한다
+    /// (인자 없는 호출은 이제 실기만 — 실기 2개로는 임계 3개에 못 미쳐 nil).
     func testRuleBasedPopulatesSourceBreakdown() {
         store.append(makeTrial(id: "r1", preset: "march", score: 0.9, falls: 0, isRealRobot: true))
         store.append(makeTrial(id: "r2", preset: "march", score: 0.9, falls: 0, isRealRobot: true))
         store.append(makeTrial(id: "s1", preset: "march", score: 0.9, falls: 0, isRealRobot: false))
-        let rec = recommender.ruleBased(for: "march")
+        XCTAssertNil(recommender.ruleBased(for: "march"),
+                     "기본 호출은 sim 을 세지 않는다 — 실기 2개는 임계 미달")
+        let rec = recommender.ruleBased(for: "march", realRobotOnly: false)
         XCTAssertNotNil(rec?.sourceBreakdown)
         XCTAssertEqual(rec?.sourceBreakdown?.realRobotCount, 2)
         XCTAssertEqual(rec?.sourceBreakdown?.simCount, 1)

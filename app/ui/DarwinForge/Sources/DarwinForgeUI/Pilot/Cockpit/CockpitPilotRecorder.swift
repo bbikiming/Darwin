@@ -33,13 +33,10 @@ public final class CockpitPilotRecorder {
     private var events: [CockpitPilotEvent] = []
     private var finalized = false
 
-    /// `~/Library/Application Support/DarwinForge/CockpitPilot/`
+    /// `<기본 루트>/CockpitPilot/` — 앱에서는 `~/Library/Application Support/DarwinForge/CockpitPilot/`.
+    /// A01 — 기본 루트 경유(`rootOverride` 주입을 잊은 테스트도 운영 저장소에 닿지 않는다).
     public static func rootDirectory() -> URL {
-        let support = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? FileManager.default.temporaryDirectory
-        return support
-            .appendingPathComponent("DarwinForge", isDirectory: true)
+        DarwinForgeDataRoot.defaultRoot()
             .appendingPathComponent("CockpitPilot", isDirectory: true)
     }
 

@@ -203,6 +203,12 @@ public struct WalkSessionSample: Codable, Sendable {
     /// 낙하 직전 하체 부하 특성 분석. nil = joint telemetry 미수신 또는 기록 없음.
     public let peakLegLoad: Double?
 
+    // MARK: - A01 (Phase 0) — 온보드 텔레메트리(로봇 시계·적용 상태)
+
+    /// 이 tick 시점의 최신 온보드 텔레메트리(`ts_ms`·`seq_applied`·위상·래치 진폭).
+    /// nil = 온보드 텔레메트리 없음(직결 bus 경로) 또는 legacy log(schemaVersion < 2).
+    public let onboard: WalkSessionOnboardSnapshot?
+
     public init(
         t: Double,
         preset: String,
@@ -256,7 +262,9 @@ public struct WalkSessionSample: Codable, Sendable {
         autoRecoveryPhase: String? = nil,
         fallDirection: String? = nil,
         recentlyPiloting: Bool? = nil,
-        peakLegLoad: Double? = nil
+        peakLegLoad: Double? = nil,
+        // A01 — 온보드 텔레메트리
+        onboard: WalkSessionOnboardSnapshot? = nil
     ) {
         self.t = t
         self.preset = preset
@@ -311,6 +319,7 @@ public struct WalkSessionSample: Codable, Sendable {
         self.fallDirection = fallDirection
         self.recentlyPiloting = recentlyPiloting
         self.peakLegLoad = peakLegLoad
+        self.onboard = onboard
     }
 }
 
@@ -323,6 +332,15 @@ public struct WalkSessionSample: Codable, Sendable {
 /// quality analyzer 가 header 만 보고 정확한 algorithm/sign/gain context 인식.
 /// 모든 신규 필드는 Optional (v1 backward-compat).
 public struct WalkSessionHeader: Codable, Sendable {
+    /// **A01 (Phase 0)** — 이 로거가 쓰는 세션 파일 형식 버전.
+    /// - 1: 버전 필드가 없던 종전 형식(디코딩 시 `schemaVersion == nil`).
+    /// - 2: 헤더 `schemaVersion` + sample `onboard`(로봇 시계·TEL2 래치) 추가.
+    /// 필드를 지우거나 의미를 바꿀 때만 올린다(Optional 필드 추가는 같은 버전에서 가능).
+    public static let currentSchemaVersion: Int = 2
+
+    /// 파일 형식 버전. nil = 버전 필드 도입 전 파일(= 1 로 취급).
+    public let schemaVersion: Int?
+
     public let sessionId: String
     public let startTimeIso: String
     public let preset: String
@@ -413,6 +431,7 @@ public struct WalkSessionHeader: Codable, Sendable {
     public let lastRobotEventAtStart: String?
 
     public init(
+        schemaVersion: Int? = WalkSessionHeader.currentSchemaVersion,
         sessionId: String,
         startTimeIso: String,
         preset: String,
@@ -457,6 +476,7 @@ public struct WalkSessionHeader: Codable, Sendable {
         onboardAckStatus: String? = nil,
         lastRobotEventAtStart: String? = nil
     ) {
+        self.schemaVersion = schemaVersion
         self.sessionId = sessionId
         self.startTimeIso = startTimeIso
         self.preset = preset
@@ -503,6 +523,7 @@ public struct WalkSessionHeader: Codable, Sendable {
 
     // MARK: - Backward-compat decode (v1.11.9 이전 jsonl 호환)
     private enum CodingKeys: String, CodingKey {
+        case schemaVersion
         case sessionId, startTimeIso, preset, intensityLevelAtStart, appVersion, isRealRobot
         case balanceAlgorithmMode, balanceSignConvention, balanceGainProfile, correctionApplyMode
         case imuSourceAtStart, imuScaleSuspicionAtStart, operatorNoteAtStart, comparisonTag
@@ -520,6 +541,8 @@ public struct WalkSessionHeader: Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        // A01 — 버전 필드 도입 전 파일은 nil 로 남긴다(= v1). 값을 지어내지 않는다.
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion)
         self.sessionId = try c.decode(String.self, forKey: .sessionId)
         self.startTimeIso = try c.decode(String.self, forKey: .startTimeIso)
         self.preset = try c.decode(String.self, forKey: .preset)

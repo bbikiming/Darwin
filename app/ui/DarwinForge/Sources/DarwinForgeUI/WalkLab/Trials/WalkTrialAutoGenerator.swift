@@ -15,9 +15,21 @@ import ForgeCore
 /// 3. WalkLabSession.stop() — trial finalize hook (Phase 1 의 +Trials extension)
 /// 4. WalkTrialStore 에 자동 저장
 ///
-/// **주의**: 본 도구는 sim 모드 전용 — 실 robot 송출 X (start 가 bus.bus==nil 일 때만 진행).
+/// **주의**: 본 도구는 sim 모드 전용 — 로봇이 어떤 경로로도 연결되지 않았을 때만 진행한다
+/// (`isSimulationOnly`).
 @MainActor
 public final class WalkTrialAutoGenerator {
+
+    /// 자동 생성을 돌려도 되는가 — 로봇이 **어떤 경로로도** 연결돼 있지 않을 때만 true.
+    ///
+    /// **A01 (Phase 0) 안전 수정**: 종전 가드는 `store.bus == nil` 이었다. 온보드(SSH)
+    /// 연결은 bus 가 없으므로 그 가드를 통과했고, 이 도구가 부르는 `session.start(preset)`
+    /// 는 온보드에서 브리지를 통해 **실 로봇을 걷게 한다** — "sim 전용" 도구가 사람 없이
+    /// preset × 강도 조합을 실기에서 돌릴 수 있었고, 그 결과는 sim trial 로 기록됐다.
+    /// 직결 bus 든 온보드 텔레메트리든 로봇 링크가 살아 있으면 거부한다.
+    public static func isSimulationOnly(_ session: WalkLabSession) -> Bool {
+        session.store?.isRobotConnected != true
+    }
 
     /// 진행 중 상태 — view binding.
     public private(set) var progress: Progress?
@@ -40,8 +52,8 @@ public final class WalkTrialAutoGenerator {
         durationSec: Double = 5.0,
         onProgress: ((Progress) -> Void)? = nil
     ) async {
-        // sim 모드 검증 — bus 가 nil 이어야.
-        guard session.store?.bus == nil else {
+        // sim 모드 검증 — 로봇 링크(직결·온보드)가 하나도 없어야 한다.
+        guard Self.isSimulationOnly(session) else {
             return  // 실 robot 연결 시 거부 (사용자 보호).
         }
 
@@ -115,7 +127,7 @@ public final class WalkTrialAutoGenerator {
         intensity: Int,
         durationSec: Double = 5.0
     ) async {
-        guard session.store?.bus == nil else { return }
+        guard Self.isSimulationOnly(session) else { return }
         // 사이클 66 + 사이클 71 — emergency silent breakage 차단 + facade 일관성.
         // 사이클 67 — trigger payload 전달 (session.lastEmergencyTrigger source-of-truth).
         if session.emergencyStopActive {

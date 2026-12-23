@@ -5,8 +5,13 @@ import Foundation
 /// 매 tick (50ms) `WalkSessionSample` 을 JSONL 한 줄로 append. session 종료 시 close
 /// 호출 → header / 마지막 줄 flush + 종료 시간 기록.
 ///
-/// **파일 위치**:
-/// `~/Library/Application Support/DarwinForge/sessions/{ISO timestamp}-{preset}.jsonl`
+/// **파일 위치** (A01, Phase 0 — 루트는 `DarwinForgeDataRoot.defaultRoot()` 또는 주입값):
+/// - 실기(`isRealRobot == true`): `<root>/sessions/real/{ISO timestamp}-{preset}.jsonl`
+///   — 개수 기반 보존(`WalkSessionStore.maxRetainedSessions`)에서 제외. 앱이 지우지 않는다.
+/// - 그 외(시뮬·테스트): `<root>/sessions/{ISO timestamp}-{preset}.jsonl` — 30개 보존.
+///
+/// 테스트는 `storageRoot` 를 주입한다. 주입을 잊어도 XCTest 프로세스의 기본 루트는
+/// 프로세스별 임시 디렉터리라 운영 저장소에 닿지 않는다.
 ///
 /// **파일 포맷**:
 /// - 첫 줄: `WalkSessionHeader` JSON
@@ -71,28 +76,38 @@ public final class WalkSessionLogger {
                 requestedPreset: String? = nil,
                 startBlockedReason: String? = nil,
                 walkCycleTaskActiveAtStart: Bool? = nil,
-                lastRobotEventAtStart: String? = nil) throws {
+                lastRobotEventAtStart: String? = nil,
+                // A01 — 저장 루트 주입(nil = 기본 루트). 테스트는 임시 디렉터리를 넘긴다.
+                storageRoot: URL? = nil,
+                // A01 — 세션 시작 시각(파일 이름·sessionId 의 근거). 테스트 주입용.
+                now: Date = Date()) throws {
         let fm = FileManager.default
-        let baseDir = try fm.url(for: .applicationSupportDirectory,
-                                 in: .userDomainMask,
-                                 appropriateFor: nil,
-                                 create: true)
-            .appendingPathComponent("DarwinForge", isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
+        // A01 — 실기 세션은 보존 한도 밖의 `sessions/real/` 로 간다. 시뮬·테스트 세션이
+        // 아무리 쌓여도 실기 기록을 밀어내지 못하게 디렉터리 자체를 가른다.
+        let root = storageRoot ?? DarwinForgeDataRoot.defaultRoot()
+        let baseDir = isRealRobot
+            ? WalkSessionStore.realDirectory(root: root)
+            : WalkSessionStore.directory(root: root)
         try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
 
-        let now = Date()
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let iso = isoFormatter.string(from: now)
         let safeStamp = iso.replacingOccurrences(of: ":", with: "-")
         let fileName = "\(safeStamp)-\(preset).jsonl"
         let url = baseDir.appendingPathComponent(fileName)
+        // A01 — 실기 영역은 추가만 된다. 아래 `createFile` 은 같은 이름이 있으면 내용을
+        // 비우므로, 이미 있는 실기 세션과 이름이 겹치면 덮어쓰지 않고 실패한다
+        // (호출부는 로깅 없이 보행을 계속한다 — 기존 기록을 잃는 것보다 낫다).
+        if isRealRobot && fm.fileExists(atPath: url.path) {
+            throw CocoaError(.fileWriteFileExists)
+        }
 
         self.sessionId = safeStamp
         self.filePath = url
         self.startedAt = now
         self.header = WalkSessionHeader(
+            schemaVersion: WalkSessionHeader.currentSchemaVersion,
             sessionId: safeStamp,
             startTimeIso: iso,
             preset: preset,
@@ -220,63 +235,5 @@ public final class WalkSessionLogger {
         let data = try encoder.encode(value)
         try fileHandle.write(contentsOf: data)
         try fileHandle.write(contentsOf: Data("\n".utf8))
-    }
-}
-
-/// 디스크 cleanup — N개 이상 session 시 가장 오래된 것 삭제.
-public enum WalkSessionStore {
-    /// 보관 최대 session 수. 30개 = 약 ~1GB (1시간 session × 30).
-    public static let maxRetainedSessions: Int = 30
-
-    /// 모든 session 디렉토리 path.
-    public static var sessionsDir: URL? {
-        let fm = FileManager.default
-        return try? fm.url(for: .applicationSupportDirectory,
-                           in: .userDomainMask,
-                           appropriateFor: nil,
-                           create: true)
-            .appendingPathComponent("DarwinForge", isDirectory: true)
-            .appendingPathComponent("sessions", isDirectory: true)
-    }
-
-    /// 디스크의 모든 summary 파일 load (최신 순).
-    public static func loadAllSummaries() -> [WalkSessionSummary] {
-        guard let dir = sessionsDir else { return [] }
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(at: dir,
-                                                          includingPropertiesForKeys: nil) else {
-            return []
-        }
-        let summaryFiles = contents.filter { $0.pathExtension == "json" && $0.lastPathComponent.hasSuffix(".summary.json") }
-        let decoder = JSONDecoder()
-        let summaries = summaryFiles.compactMap { url -> WalkSessionSummary? in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? decoder.decode(WalkSessionSummary.self, from: data)
-        }
-        return summaries.sorted { $0.startTimeIso > $1.startTimeIso }
-    }
-
-    /// 오래된 session 정리 — 보관 한도 초과 분 삭제.
-    public static func cleanupOldSessions() {
-        guard let dir = sessionsDir else { return }
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(at: dir,
-                                                          includingPropertiesForKeys: [.contentModificationDateKey]) else {
-            return
-        }
-        // jsonl 기준 정렬 (각 session 은 .jsonl + .summary.json 2 파일).
-        let jsonlFiles = contents.filter { $0.pathExtension == "jsonl" }
-            .sorted { a, b in
-                let aDate = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let bDate = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return aDate > bDate
-            }
-        guard jsonlFiles.count > maxRetainedSessions else { return }
-        for old in jsonlFiles.dropFirst(maxRetainedSessions) {
-            try? fm.removeItem(at: old)
-            // summary 도 함께.
-            let summaryURL = old.deletingPathExtension().appendingPathExtension("summary.json")
-            try? fm.removeItem(at: summaryURL)
-        }
     }
 }

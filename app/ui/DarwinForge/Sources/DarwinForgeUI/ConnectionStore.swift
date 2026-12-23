@@ -208,6 +208,12 @@ public final class ConnectionStore: ObservableObject {
     /// 미갱신(nil 유지). 셰이핑(거버너→슬루→게이트) 후 **실제 모터에 간 값** — "화면=게이지=실모터".
     @Published public private(set) var onboardLatch: OnboardLatchSnapshot?
 
+    /// **A01 (Phase 0)** — 마지막 *신선* 온보드 샘플 원본(로봇 시계 `ts_ms` 포함). 세션·낙상
+    /// 로거가 로봇 타임스탬프와 TEL2 적용 상태를 디스크에 남길 때 읽는다. `onboardLatch` 는
+    /// 값이 바뀔 때만 갱신되고 `ts_ms` 를 담지 않아 로깅 출처로 쓸 수 없다.
+    /// 로깅 전용이라 @Published 가 아니다(30Hz 스트림에서 뷰 재평가를 일으키지 않는다).
+    public private(set) var lastOnboardSample: OnboardTelemetry?
+
     /// onboard e-stop / telemetry 송수신용 RemoteShell 핸들 (wiring 시점에 외부가 set).
     /// SSH e-stop 은 bus 가 아닌 SSH 측이므로 store 가 RemoteShell 에 도달할 seam 이 필요.
     /// RootView 가 strong 보유하는 `RemoteShell` 을 weak 으로 참조 (retain cycle 회피).
@@ -2158,6 +2164,7 @@ public final class ConnectionStore: ObservableObject {
         // (재)연결마다 신선도 앵커 리셋 — frozen-from-start 가 live 로 오인되지 않도록,
         // robot 재부팅으로 ts_ms 가 되감겨도 이 start 에서 재앵커되도록.
         lastOnboardFreshTsMs = nil
+        lastOnboardSample = nil   // A01 — 재연결 시 옛 샘플이 로그에 붙지 않게.
         lastOnboardFreshAt = nil
         // shell 이 교체됐으면(또는 최초) poller 재생성 — 기존 poller 는 old shell 을 계속
         // 폴링하므로 표시 host 와 실제 source 가 갈라진다(codex). 동일 shell 이면 idempotent 재사용.
@@ -2241,6 +2248,7 @@ public final class ConnectionStore: ObservableObject {
         lastOnboardFreshAt = nil
         lastOnboardUdpAt = nil     // O4 — J6 UDP 신선 앵커 리셋.
         onboardLatch = nil         // O4 — 래치/위상 표시 초기화(다음 세션 stale 표시 방지).
+        lastOnboardSample = nil    // A01 — 경로 종료 후 옛 로봇 시계가 로그에 붙지 않게.
         onboardActiveHost = nil   // codex HIGH fix: 경로 종료 시 host 표기도 비움.
         if telemetryMode == .onboard || telemetryMode == .onboardStale {
             telemetryMode = .offline
@@ -2291,6 +2299,7 @@ public final class ConnectionStore: ObservableObject {
         }
         lastOnboardFreshTsMs = sample.tsMs
         lastOnboardFreshAt = Date()
+        lastOnboardSample = sample                // A01 — 로깅용 원본(로봇 ts_ms 보존).
         // 신선(ts 전진) — IMU/health/telemetry 갱신 + connected.
         let imu = sample.toImuRaw()
         health.recordImuSuccess(raw: imu)         // lastImuRaw set + IMU stale 카운터 clear.
