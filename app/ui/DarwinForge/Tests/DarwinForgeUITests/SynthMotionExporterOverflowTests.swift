@@ -28,6 +28,22 @@ final class SynthMotionExporterOverflowTests: XCTestCase {
         XCTAssertEqual(reassigned.last?.id, 100)
     }
 
+    /// ID 를 다시 매겨도 ID·이름 외의 필드는 그대로다 — 특히 안전 분류.
+    /// 종전에는 필드를 하나씩 옮겨 적다가 `safetyClass` 가 빠져 HighRisk 가 Safe 가 됐다.
+    func testReassignKeepsEveryOtherFieldIncludingSafetyClass() {
+        let source = MotionPage(id: 9, name: "kick", compliance: Array(repeating: 6, count: 31),
+                                nextPage: 4, exitPage: 5, repeat: 2, speed: 48, accel: 3,
+                                steps: [.from(pose: .walkReady, playMs: 128)],
+                                safetyClass: .highRisk)
+        guard case .success(let out) = SynthMotionExporter.reassignPageIds(
+            existingMaxId: 20, importPages: [source]) else { return XCTFail("success expected") }
+        var expected = source
+        expected.id = 21
+        expected.name = "Synth · kick"
+        XCTAssertEqual(out, [expected])
+        XCTAssertEqual(out.first?.safetyClass, .highRisk)
+    }
+
     /// **검증 #2 (regression)**: existingMaxId=250 + 5 pages → success (251..255).
     func testMaxBoundaryFiveSuccess() {
         let imports = makePages(count: 5)

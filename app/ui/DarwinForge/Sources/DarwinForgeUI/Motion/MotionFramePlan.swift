@@ -24,12 +24,20 @@ public struct MotionFramePlan: Sendable, Equatable {
         /// 이 프레임에서 쓰는 목표 — 관절 ID 오름차순. 마스크된 관절과, 아직 한 번도
         /// 유효한 목표를 받지 않은 관절은 들어 있지 않다.
         public let targets: [JointTarget]
-        /// 이 프레임을 쓴 뒤 다음 프레임까지 기다릴 시간 (ms). step 의 마지막
-        /// 프레임에는 pause_time 이 더해진다.
-        public let dwellMs: Double
+        /// 이 프레임을 **쓰기 전에** 기다릴 시간 (ms). step 의 첫 프레임에는 직전
+        /// step 의 pause_time 이 더해진다.
+        ///
+        /// 기다린 뒤에 쓴다 — 순서가 중요하다. 종전에는 먼저 쓰고 기다렸는데, 그러면
+        /// N 프레임짜리 step 이 (N−1) 간격 만에 목표에 닿고, 16 ms 이하의 step 은
+        /// 프레임 하나가 t=0 에 변화량 전부를 써 버린다 (play_time 0 과 같은 명령).
+        /// 게이트는 `변화량 / play_time` 을 검사하므로, 목표에 닿는 시각이 정확히
+        /// play_time 이어야 검사한 속도와 보내는 속도가 같다.
+        public let waitBeforeMs: Double
     }
 
     public let frames: [Frame]
+    /// 마지막 프레임을 쓴 뒤 머무는 시간 (ms) — 마지막 step 의 pause_time.
+    public let tailPauseMs: Double
 
     /// 프레임 간격 (ms). 종전 경로의 60 Hz UI 타이머(≈16.7 ms)와 같은 밀도.
     public static let frameIntervalMs: Double = 16
@@ -41,7 +49,16 @@ public struct MotionFramePlan: Sendable, Equatable {
 
     /// 계획의 총 길이 (ms) — 페이지의 play + pause 합과 같다.
     public var totalDurationMs: Double {
-        frames.reduce(0) { $0 + $1.dwellMs }
+        frames.reduce(0) { $0 + $1.waitBeforeMs } + tailPauseMs
+    }
+
+    /// 각 프레임이 쓰이는 시각 (ms, 실행 시작 기준) — 프레임 순서대로.
+    public var writeTimesMs: [Double] {
+        var t = 0.0
+        return frames.map { frame in
+            t += frame.waitBeforeMs
+            return t
+        }
     }
 
     // MARK: - 슬롯 해석
@@ -110,6 +127,8 @@ public struct MotionFramePlan: Sendable, Equatable {
         // 한 번이라도 유효한 목표를 받은 관절 — 이후 프레임마다 (유지 중이어도) 쓴다.
         var active: [JointID] = []
         var frames: [Frame] = []
+        // 직전 step 의 pause — 다음 step 의 첫 프레임 앞으로 넘긴다.
+        var carriedPauseMs = 0.0
 
         for (k, step) in page.steps.enumerated() {
             var from: [JointID: Double] = [:]
@@ -140,12 +159,13 @@ public struct MotionFramePlan: Sendable, Equatable {
                     }
                     targets.append(JointTarget(joint: j, raw: UInt16(clamping: Int(value.rounded()))))
                 }
-                let dwell = frameDwell + (i == count ? Double(step.pauseMs) : 0)
-                frames.append(Frame(stepIndex: k, targets: targets, dwellMs: dwell))
+                let wait = frameDwell + (i == 1 ? carriedPauseMs : 0)
+                frames.append(Frame(stepIndex: k, targets: targets, waitBeforeMs: wait))
             }
+            carriedPauseMs = Double(step.pauseMs)
             for (j, target) in to { current[j] = target }
         }
-        return MotionFramePlan(frames: frames)
+        return MotionFramePlan(frames: frames, tailPauseMs: carriedPauseMs)
     }
 
     /// in-out cubic — `MotionPlayer.cubicEase` 와 같은 식.

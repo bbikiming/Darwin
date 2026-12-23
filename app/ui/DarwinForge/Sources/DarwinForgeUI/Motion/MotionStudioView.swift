@@ -31,9 +31,10 @@ public struct MotionStudioView: View {
     @EnvironmentObject var store: ConnectionStore
     @StateObject private var player = MotionPlayer()
     @StateObject private var camera = CameraController()
-    /// 저작 모션을 로봇으로 보내는 유일한 경로 (게이트 → 확인 → 마스크 → SYNC_WRITE).
-    /// 이 view 는 `bus.setPosition*` 을 직접 부르지 않는다.
-    @StateObject private var executor = MotionExecutor()
+    /// 저작 모션을 로봇으로 보내는 유일한 경로 (게이트 → 확인 → 마스크 → SYNC_WRITE)와
+    /// 그 흐름(실행 Task 수명 · 정지 · 확인 · 거부 표시). 이 view 는 `bus.setPosition*`
+    /// 을 직접 부르지 않고, 실행 Task 도 직접 만들지 않는다.
+    @StateObject private var send = MotionSendController()
 
     /// 사이클 250-251 (Wave 4.3.2) — document 라이프사이클 state 12개 (`motion` /
     /// `selectedPageIdx` / `selectedStep` / `isDirty` / `renamingPageIdx` /
@@ -56,10 +57,6 @@ public struct MotionStudioView: View {
     @State private var torqueSidebarOpen: Bool = true
     /// 사이클 193 — Teach → Motion transfer 토스트.
     @State private var transferToast: String?
-    /// 송신이 거부됐을 때 보여 줄 안전 검사 결과. nil = sheet 닫힘.
-    @State private var sendRefusal: MotionSendRefusal?
-    /// HighRisk 확인 대기 중인 요청. nil = 확인 dialog 닫힘.
-    @State private var pendingHighRisk: MotionExecutor.RunRequest?
     /// 다리 관절(ID 7...18)을 송신에서 제외. 크래들에서 다리 토크를 끈 채 상체만
     /// 움직일 때 — goal position 쓰기가 토크를 다시 켤 수 있어 아예 쓰지 않는다.
     @State private var excludeLegs: Bool = false
@@ -127,19 +124,26 @@ public struct MotionStudioView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let toast = transferToast {
+            if let toast = transferToast ?? send.notice {
                 Text(toast)
                     .font(.system(size: DFFontSize.s11, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, DFSpace.md)
                     .padding(.vertical, DFSpace.xs)
-                    .background(DFColor.success.opacity(0.92))
+                    .background((transferToast == nil ? DFColor.warning : DFColor.success).opacity(0.92))
                     .clipShape(Capsule())
                     .padding(.bottom, DFSpace.lg)
                     .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: transferToast)
+        .animation(.easeInOut(duration: 0.25), value: send.notice)
+        // 보낸 뒤의 권고 소견은 잠깐 보여 주고 내린다.
+        .task(id: send.notice) {
+            guard send.notice != nil else { return }
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled { send.dismissNotice() }
+        }
         .alert(
             "동작 처리 중 문제가 생겼어요",
             isPresented: Binding(get: { lastError != nil }, set: { if !$0 { lastError = nil } }),
@@ -154,31 +158,39 @@ public struct MotionStudioView: View {
                                   data: ["view": AnyCodable("motion_studio")])
             applySelectedStepToPose()
         }
+        // 화면을 떠나면 로봇 송신을 멈춘다. 종전(게이트 이전)에는 송신이 이 view 의
+        // onChange 에 매여 있어 저절로 멈췄지만, 실행 Task 로 옮기면서 view 보다 오래
+        // 살게 됐었다 — 정지 버튼이 없는 화면에서 로봇이 계속 움직였다.
+        .onDisappear { send.viewDisappeared() }
+        .onChange(of: send.busError) { _, message in
+            if let message {
+                lastError = message
+                send.busError = nil
+            }
+        }
+        .onChange(of: send.isSending) { _, sending in doc.executingOnRobot = sending }
         .onChange(of: player.pose) { _, newPose in
             // 미리보기 player 의 자세는 **화면에만** 반영한다. 종전에는 LIVE 가 켜져
             // 있으면 이 변화(재생 프레임, 스크럽, 정지 시 리셋, 배속·루프 포함)를 그대로
             // 로봇에 흘려보냈다 — 게이트가 검사한 적 없는 프레임들이다. 지금 LIVE 가
-            // 로봇으로 보내는 것은 둘뿐이다: ▶ 재생(`startPlayback` → executor.run)과
-            // 인스펙터 자세 편집(`applyToHardware` → executor.applyPose).
+            // 로봇으로 보내는 것은 둘뿐이다: ▶ 재생(`startPlayback` → send.runPage)과
+            // 인스펙터 자세 편집(`applyToHardware` → send.applyPose).
             stagedPose = newPose
         }
-        .sheet(item: $sendRefusal) { refusal in
-            MotionGateReportView(refusal: refusal, onClose: { sendRefusal = nil })
+        .sheet(item: $send.sheet) { sheet in
+            MotionGateReportView(refusal: sheet, onClose: { send.sheet = nil })
         }
         .confirmationDialog(
             "위험 동작을 로봇에 실행할까요?",
-            isPresented: Binding(get: { pendingHighRisk != nil },
-                                 set: { if !$0 { pendingHighRisk = nil } }),
+            isPresented: Binding(get: { send.pendingConfirmation != nil },
+                                 set: { if !$0 { send.cancelPending() } }),
             titleVisibility: .visible
         ) {
             Button("확인했어요 — 실행", role: .destructive) {
-                if var request = pendingHighRisk {
-                    pendingHighRisk = nil
-                    request.confirmHighRisk = true
-                    runOnRobot(request)
-                }
+                guard let bus = store.bus else { return send.cancelPending() }
+                send.confirmPending(on: bus, interlock: interlock(for: bus), onFrame: followFrame)
             }
-            Button("취소", role: .cancel) { pendingHighRisk = nil }
+            Button("취소", role: .cancel) { send.cancelPending() }
         } message: {
             Text("이 동작은 낙상·충돌 위험(HighRisk)으로 분류돼 있어요. 정비 스탠드에 거치했는지, 배터리 차단 스위치가 손에 닿는지 확인하세요. 실행 방식: \(MotionExecutor.targetLabel).")
         }
@@ -327,13 +339,15 @@ public struct MotionStudioView: View {
                 excludeLegs: $excludeLegs,
                 currentPage: currentPage,
                 hasBus: store.bus != nil,
+                robotRunActive: send.isSending,
                 canUndo: canUndo,
                 canRedo: canRedo,
                 onPlay: { startPlayback() },
                 onAddStep: { addStepFromCurrentPose() },
                 onCapture: { captureFromTelemetry() },
                 onRunOnRobot: { runCurrentPageOnRobot() },
-                onStop: { executor.cancel() },
+                onStop: { send.stop() },
+                onInspect: { if let page = currentPage { send.inspect(page, mask: sendMask) } },
                 onSave: { saveDocAs() },
                 onUndo: { undo() },
                 onRedo: { redo() },
@@ -365,7 +379,7 @@ public struct MotionStudioView: View {
         let live = sendToHardware && store.bus != nil
         // "송출 중" 은 실행기가 실제로 프레임을 쓰고 있을 때만 — 미리보기 재생은
         // LIVE 가 켜져 있어도 로봇으로 가지 않는다.
-        if executor.isRunning          { return .broadcasting }
+        if send.isSending              { return .broadcasting }
         if player.mode == .playing     { return .previewing }
         if live                        { return .liveEditing }
         return .editing
@@ -380,12 +394,18 @@ public struct MotionStudioView: View {
         $0.bodyPart == .rightLeg || $0.bodyPart == .leftLeg
     })
 
-    /// 텔레메트리가 아는 현재 자세 (일부 관절만 있을 수 있다 — 나머지는 실행기가
-    /// 버스에서 읽는다).
-    private var knownPresentPose: [JointID: Int] {
-        var states = store.jointStates
-        for (j, s) in store.lastTelemetry?.joints ?? [:] { states[j] = s }
-        return states.mapValues { Int($0.presentPosition) }
+    /// 표준 인터록 — E-STOP 래치, 버스 교체(재연결), 보행 중이면 보내지 않는다.
+    private func interlock(for bus: any BusInterface) -> MotionSendController.Interlock {
+        MotionSendController.interlock(for: store, bus: bus)
+    }
+
+    /// 보낸 프레임을 3D 미리보기에 따라 그린다.
+    private var followFrame: MotionSendController.FrameHandler {
+        { frame in
+            var shown = stagedPose
+            for t in frame.targets { shown = shown.with(t.joint, raw: Int(t.raw)) }
+            stagedPose = shown
+        }
     }
 
     /// "로봇에 실행" — 현재 페이지를 처음부터 끝까지 1회, 1배속으로 보낸다.
@@ -393,51 +413,12 @@ public struct MotionStudioView: View {
     /// 종전: `sendToHardware` 를 잠깐 켜고 미리보기 player 를 돌려, 60 Hz 로 바뀌는
     /// `player.pose` 를 관절마다 `setPosition` 20번씩 보냈다 — 검사 없음, 출발 자세는
     /// 항상 `.walkReady` 가정. 지금: `MotionExecutor` 가 게이트·확인·현재 자세·마스크를
-    /// 거쳐 프레임당 SYNC_WRITE 한 번으로 보낸다.
+    /// 거쳐 프레임당 SYNC_WRITE 한 번으로 보낸다. 현재 자세는 실행기가 시작 직전에
+    /// 버스에서 읽는다 — 이 view 가 가진 텔레메트리 캐시는 넘기지 않는다.
     private func runCurrentPageOnRobot() {
-        guard store.bus != nil, let page = currentPage else { return }
-        // 현재 자세는 넘기지 않는다 — 실행기가 시작 직전에 버스에서 새로 읽는다
-        // (텔레메트리는 최대 1초 묵었을 수 있다).
-        runOnRobot(MotionExecutor.RunRequest(page: page, mask: sendMask))
-    }
-
-    private func runOnRobot(_ request: MotionExecutor.RunRequest) {
-        guard let bus = store.bus, !executor.isRunning, !doc.executingOnRobot else { return }
-        doc.executingOnRobot = true
+        guard let bus = store.bus, let page = currentPage, !send.isSending else { return }
         player.stop()   // 미리보기와 실제 송출이 동시에 화면을 움직이지 않게.
-        Task { @MainActor in
-            let outcome = await executor.run(
-                request, on: bus,
-                // E-STOP 이 걸리거나 버스가 바뀌면(재연결) 다음 프레임 전에 멈춘다.
-                shouldAbort: { store.emergencyStopActive || store.bus !== bus },
-                onFrame: { frame in
-                    var shown = stagedPose
-                    for t in frame.targets { shown = shown.with(t.joint, raw: Int(t.raw)) }
-                    stagedPose = shown
-                }
-            )
-            doc.executingOnRobot = false
-            handleSendOutcome(outcome, request: request)
-        }
-    }
-
-    /// 송신 결과 → 사용자 피드백. 거부는 조용히 넘기지 않고 이유를 보여 준다.
-    private func handleSendOutcome(_ outcome: MotionExecutor.Outcome,
-                                   request: MotionExecutor.RunRequest?) {
-        switch outcome {
-        case .completed, .cancelled:
-            break
-        case .needsConfirmation:
-            if let request { pendingHighRisk = request }
-        case .refused(let refusal):
-            // 슬라이더를 끄는 동안 거부가 연달아 나도 sheet 를 다시 띄우지 않는다 —
-            // 이미 보여 주고 있는 이유를 사용자가 읽고 닫을 때까지 둔다.
-            if sendRefusal == nil {
-                sendRefusal = MotionSendRefusal(summary: refusal.koreanSummary, report: refusal.report)
-            }
-        case .busError(_, let message):
-            lastError = "로봇으로 보내는 중 오류가 났어요: \(message)"
-        }
+        send.runPage(page, mask: sendMask, on: bus, interlock: interlock(for: bus), onFrame: followFrame)
     }
 
     // MARK: - Right inspector toggle
@@ -477,12 +458,16 @@ public struct MotionStudioView: View {
         guard let page = currentPage else { return }
         // LIVE 가 켜져 있으면 "재생" 은 곧 로봇 실행이다 — 같은 실행기, 같은 게이트.
         // 미리보기 player 를 돌리면서 그 프레임을 흘려보내는 경로는 없앴다.
-        if sendToHardware, store.bus != nil {
-            runCurrentPageOnRobot()
+        // 로봇으로 보내는 중에는 미리보기도 시작하지 않는다 (`.none`).
+        switch send.playbackRoute(live: sendToHardware, hasBus: store.bus != nil) {
+        case .none:
             return
+        case .robot:
+            runCurrentPageOnRobot()
+        case .preview:
+            player.load(page, from: stagedPose)
+            player.play()
         }
-        player.load(page, from: stagedPose)
-        player.play()
     }
 
     private func applySelectedStepToPose() {
@@ -662,18 +647,14 @@ public struct MotionStudioView: View {
     /// 자세 하나를 로봇에 적용 — 인스펙터 "로봇에 적용" 버튼과 LIVE 자세 편집.
     ///
     /// 종전에는 20 관절에 `setPosition` 을 그대로 썼다. 지금은 실행기가 관절 한계·
-    /// 자기충돌·현재 자세에서의 변화량(60° 상한)을 본 뒤 SYNC_WRITE 한 번으로 보낸다.
-    /// 편집 중인 step 에서 INVALID / TORQUE_OFF 로 표시된 관절은 보내지 않는다 —
-    /// 화면의 자세(`toPose()`)는 그런 관절을 2048 로 채워 보여 주지만 그것은 표시용이다.
+    /// 자기충돌·현재 자세(그때 버스에서 읽은 값)에서의 변화량(60° 상한)을 본 뒤
+    /// SYNC_WRITE 한 번으로 보낸다. E-STOP 래치 중에는 보내지 않고, HighRisk 페이지의
+    /// 키프레임은 확인을 거친다. 편집 중인 step 에서 INVALID / TORQUE_OFF 인 관절은
+    /// 보내지 않는다 (`MotionSendController.applyPose`).
     private func applyToHardware(_ pose: RobotPose) {
         guard let bus = store.bus else { return }
-        var mask = sendMask
-        if let page = currentPage, doc.selectedStep >= 0, doc.selectedStep < page.steps.count {
-            mask.formUnion(MotionFramePlan.flaggedJoints(in: page.steps[doc.selectedStep]))
-        }
-        let outcome = executor.applyPose(pose, mask: mask, knownPose: knownPresentPose, on: bus)
-        if case .refused(.busy) = outcome { return }   // 실행 중 — 조용히 무시.
-        handleSendOutcome(outcome, request: nil)
+        send.applyPose(pose, of: currentPage, stepIndex: doc.selectedStep,
+                       mask: sendMask, on: bus, interlock: interlock(for: bus))
     }
 
     // 사이클 258-259 (W4.3.5/6) — RenameTarget / Array safe subscript helper 는

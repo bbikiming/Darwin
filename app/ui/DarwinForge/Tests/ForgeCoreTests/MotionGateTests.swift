@@ -30,8 +30,9 @@ final class MotionGateTests: XCTestCase {
         let report = try JSONDecoder().decode(MotionGateReport.self, from: data)
         XCTAssertEqual(report.schema, MotionGateReport.supportedSchema)
         XCTAssertEqual(report.verdict, .blocked)
-        XCTAssertEqual(report.hardCount, 5)
-        XCTAssertEqual(report.advisoryCount, 3)
+        // 진입 소견은 권고 구간이 없다 — 픽스처의 6.25 raw/ms 진입도 하드 (종전 5 / 3).
+        XCTAssertEqual(report.hardCount, 6)
+        XCTAssertEqual(report.advisoryCount, 2)
         XCTAssertTrue(report.entryChecked)
         XCTAssertEqual(report.pages.map(\.pageId), [100, 101, 102])
         XCTAssertEqual(report.pages.map(\.safetyClass), [.caution, .highRisk, .safe])
@@ -44,7 +45,8 @@ final class MotionGateTests: XCTestCase {
         XCTAssertEqual(entry.step, 0)
         XCTAssertEqual(entry.joint, 2)
         XCTAssertEqual(entry.value, 15.625)
-        XCTAssertEqual(entry.limit, 11.3)
+        XCTAssertEqual(entry.limit, 5.2)
+        XCTAssertTrue(report.findings.filter { $0.rule == .entryJump }.allSatisfy(\.isHard))
         XCTAssertFalse(report.isBlockedOnlyByHighRiskConfirmation)
     }
 

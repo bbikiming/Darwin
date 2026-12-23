@@ -20,8 +20,41 @@ final class MotionFramePlanTests: XCTestCase {
         XCTAssertEqual(plan.frames.map(\.stepIndex), [0, 0, 0, 0, 1, 2, 2, 2])
         XCTAssertEqual(plan.totalDurationMs, Double(p.totalDurationMs), accuracy: 1e-9,
                        "총 길이는 페이지의 play + pause 합")
-        XCTAssertEqual(plan.frames[3].dwellMs, 16 + 40, accuracy: 1e-9, "pause 는 step 의 마지막 프레임에")
-        XCTAssertEqual(plan.frames[4].dwellMs, 8, accuracy: 1e-9)
+        // pause 는 "목표에 닿은 뒤 머무는 시간" 이다 — 다음 step 의 첫 프레임 앞에 붙는다.
+        XCTAssertEqual(plan.frames[3].waitBeforeMs, 16, accuracy: 1e-9)
+        XCTAssertEqual(plan.frames[4].waitBeforeMs, 40 + 8, accuracy: 1e-9, "step 0 의 pause + step 1 의 play")
+        XCTAssertEqual(plan.tailPauseMs, 0, accuracy: 1e-9)
+    }
+
+    /// 목표에 닿는 시각이 정확히 play_time 이다 — 게이트가 검사한 `변화량 / play_time`
+    /// 과 실제로 나가는 명령의 평균 속도가 같다.
+    ///
+    /// 종전에는 먼저 쓰고 기다려서 64 ms step 이 48 ms 에 목표에 닿았고, 16 ms 이하의
+    /// step 은 t=0 에 변화량 전부를 한 번에 썼다 (play_time 0 과 같은 명령).
+    func testEachStepReachesItsTargetExactlyAtItsPlayTime() {
+        let p = page([
+            .from(pose: RobotPose.center.with(.headPan, raw: 2200), playMs: 64, pauseMs: 24),
+            .from(pose: RobotPose.center.with(.headPan, raw: 2370), playMs: 16),
+            .from(pose: RobotPose.center.with(.headPan, raw: 2300), playMs: 8, pauseMs: 80),
+        ])
+        let plan = MotionFramePlan.build(page: p, startPose: RobotPose.center.positions)
+        let times = plan.writeTimesMs
+        func arrival(of raw: UInt16) -> Double? {
+            zip(plan.frames, times).first { frame, _ in
+                frame.targets.contains { $0.joint == .headPan && $0.raw == raw }
+            }?.1
+        }
+        XCTAssertEqual(times.first ?? -1, 16, accuracy: 1e-9, "t=0 에는 아무것도 쓰지 않는다")
+        XCTAssertEqual(arrival(of: 2200) ?? -1, 64, accuracy: 1e-9, "step 0: play 64 ms")
+        // step 1 은 프레임 하나 (16 ms): step 0 의 pause(24) 뒤 16 ms 에 쓴다.
+        XCTAssertEqual(arrival(of: 2370) ?? -1, 64 + 24 + 16, accuracy: 1e-9)
+        XCTAssertEqual(arrival(of: 2300) ?? -1, 64 + 24 + 16 + 8, accuracy: 1e-9)
+        XCTAssertEqual(plan.tailPauseMs, 80, accuracy: 1e-9, "마지막 pause 는 꼬리에")
+        XCTAssertEqual(plan.totalDurationMs, Double(p.totalDurationMs), accuracy: 1e-9)
+
+        // 한 프레임짜리 step 도 자기 play_time 만큼 기다린 뒤에 쓴다.
+        let single = plan.frames.first { $0.stepIndex == 1 }
+        XCTAssertEqual(single?.waitBeforeMs ?? 0, 24 + 16, accuracy: 1e-9)
     }
 
     func testEachStepEndsExactlyOnItsTargetAndNeverOvershoots() {
@@ -85,7 +118,7 @@ final class MotionFramePlanTests: XCTestCase {
         XCTAssertEqual(MotionFramePlan.masking(p, mask: []), p)
     }
 
-    /// 0 ms step (게이트가 "아무 관절도 안 움직일 때만" 허용) 도 프레임 하나로 pause 를 지킨다.
+    /// 0 ms step (게이트가 "아무 관절도 안 움직일 때만" 허용) 도 프레임 하나를 내고 pause 를 지킨다.
     func testZeroPlayTimeStepStillYieldsOneFrameCarryingItsPause() {
         let p = page([
             .from(pose: .center, playMs: 16),
@@ -93,7 +126,9 @@ final class MotionFramePlanTests: XCTestCase {
         ])
         let plan = MotionFramePlan.build(page: p, startPose: RobotPose.center.positions)
         XCTAssertEqual(plan.frames.count, 2)
-        XCTAssertEqual(plan.frames[1].dwellMs, 40, accuracy: 1e-9)
+        XCTAssertEqual(plan.frames[1].waitBeforeMs, 0, accuracy: 1e-9, "0 ms step — 바로 쓴다 (같은 자세)")
+        XCTAssertEqual(plan.tailPauseMs, 40, accuracy: 1e-9)
+        XCTAssertEqual(plan.totalDurationMs, 16 + 40, accuracy: 1e-9)
     }
 
     /// 프레임 계획과 Rust 게이트가 같은 슬롯을 "송출" 로 본다.

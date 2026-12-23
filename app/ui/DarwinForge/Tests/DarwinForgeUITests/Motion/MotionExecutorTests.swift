@@ -129,6 +129,66 @@ final class MotionExecutorTests: XCTestCase {
         assertNoWrites(bus)
     }
 
+    /// 위 픽스처는 첫 step 이 32 ms 로 짧다. 새 step 의 **기본 길이(256 ms)** 에서도
+    /// 2000 카운트 진입은 거부돼야 한다 — 종전 규칙(11.3 raw/ms)은 177 ms 이상이면
+    /// 통과시켜, 팔이 반 바퀴를 서보 최고 속도로 도는 진입이 "권고" 로만 남았다.
+    func test2000CountEntryOverADefaultLengthFirstStepIsRefused() async {
+        let bus = MockBus()
+        bus.seedPosition(.rShoulderPitch, raw: 60)
+        let page = MotionPage(id: 1, name: "default step", steps: [
+            .from(pose: RobotPose.center.with(.rShoulderPitch, raw: 2060), playMs: 256)
+        ])
+        let outcome = await MotionExecutor().run(.init(page: page), on: bus)
+        XCTAssertEqual(hardRules(outcome), [.entryJump], "\(outcome)")
+        assertNoWrites(bus)
+
+        // 같은 진입을 2 s 에 걸쳐 하면 (1 raw/ms) 보낸다 — 막는 것은 거리가 아니라 속도다.
+        let slow = MotionPage(id: 1, name: "slow", steps: [
+            .from(pose: RobotPose.center.with(.rShoulderPitch, raw: 2060), playMs: 2000)
+        ])
+        let executor = MotionExecutor()
+        var frames = 0
+        let sent = await executor.run(.init(page: slow), on: bus, onFrame: { _ in
+            frames += 1
+            if frames == 2 { executor.cancel() }   // 통과만 확인하고 끝까지 기다리지 않는다.
+        })
+        XCTAssertEqual(sent, .cancelled(framesSent: 2))
+    }
+
+    /// 명령할 관절이 지금 소프트웨어 한계 밖에 있으면 보내지 않는다. 송신 계층이
+    /// 보간 프레임을 한계로 당겨 첫 프레임이 점프가 되기 때문이다.
+    func testPresentPositionOutsideTheLimitsIsRefusedWithZeroBusWrites() async {
+        let bus = MockBus()
+        bus.seedPosition(.headTilt, raw: 2800)   // 한계 [1536, 2560]
+        var raw = RobotPose.center.positions
+        raw[.headTilt] = 2500
+        let page = MotionPage(id: 1, name: "head", steps: [
+            .from(pose: RobotPose(positions: raw), playMs: 256)
+        ])
+        let outcome = await MotionExecutor().run(.init(page: page), on: bus)
+        XCTAssertEqual(hardRules(outcome), [.entryJump], "\(outcome)")
+        assertNoWrites(bus)
+        // 그 관절을 보내지 않으면(마스크) 나머지는 보낼 수 있다.
+        let masked = await MotionExecutor().run(.init(page: page, mask: [.headTilt]), on: bus)
+        guard case .completed = masked else { return XCTFail("\(masked)") }
+        XCTAssertFalse(bus.positionWrites.contains { $0.joint == .headTilt })
+    }
+
+    /// 0...4095 밖의 present position (멀티턴 모드, 깨진 읽기)은 "모르는 자세" 다.
+    /// 종전에는 아는 값으로 받아서, 게이트는 그 관절의 진입을 못 봤는데 보간은 그
+    /// 값에서 출발했다.
+    func testOutOfRangePresentPositionIsTreatedAsUnreadable() async {
+        let bus = MockBus()
+        bus.seedPosition(.headPan, raw: 65535)
+        let outcome = await MotionExecutor().run(.init(page: shortPage()), on: bus)
+        XCTAssertEqual(outcome, .refused(.currentPoseUnknown([.headPan])))
+        assertNoWrites(bus)
+
+        let pose = MotionExecutor().applyPose(.center, on: bus)
+        XCTAssertEqual(pose, .refused(.currentPoseUnknown([.headPan])))
+        assertNoWrites(bus)
+    }
+
     /// 같은 페이지가 로봇이 출발 자세 근처에 있으면 통과한다 — 위 거부가 진입 검사
     /// 때문이지 페이지 자체 때문이 아님을 고정.
     func testSamePageIsSentWhenTheRobotIsNearTheStart() async {
@@ -306,11 +366,56 @@ final class MotionExecutorTests: XCTestCase {
         XCTAssertFalse(executor.isRunning)
     }
 
-    func testShouldAbortStopsBeforeTheFirstWrite() async {
+    /// 인터록이 이미 걸려 있으면 시작하지 않는다 (E-STOP 래치 중 등).
+    /// (종전 기대값은 `.cancelled(framesSent: 0)` 였다 — 쓰기 0회는 같지만, 시작도
+    /// 하지 않은 것을 "취소" 가 아니라 "거부" 로 알려 사용자에게 이유를 보여 준다.)
+    func testInterlockAtStartRefusesWithZeroBusWrites() async {
         let bus = MockBus()
         let outcome = await MotionExecutor().run(.init(page: shortPage()), on: bus, shouldAbort: { true })
+        XCTAssertEqual(outcome, .refused(.interlocked))
+        assertNoWrites(bus)
+    }
+
+    /// 실행 도중 인터록이 걸리면 다음 쓰기부터 나가지 않는다.
+    func testInterlockDuringTheRunStopsFurtherWrites() async {
+        let bus = MockBus()
+        var eStop = false
+        let outcome = await MotionExecutor().run(
+            .init(page: shortPage()), on: bus,
+            shouldAbort: { eStop },
+            onFrame: { _ in if bus.batchPositionCalls.count == 2 { eStop = true } })
+        XCTAssertEqual(outcome, .cancelled(framesSent: 2))
+        XCTAssertEqual(bus.batchPositionCalls.count, 2)
+    }
+
+    /// 시작 전에 취소된 Task (화면을 떠난 직후 등) 는 버스에 아무것도 쓰지 않는다.
+    func testRunInsideAnAlreadyCancelledTaskWritesNothing() async {
+        let bus = MockBus()
+        let executor = MotionExecutor()
+        let page = shortPage()
+        let task = Task { @MainActor in await executor.run(.init(page: page), on: bus) }
+        task.cancel()   // 이 테스트가 MainActor 를 쥐고 있어 Task 본문은 아직 시작 전이다.
+        let outcome = await task.value
         XCTAssertEqual(outcome, .cancelled(framesSent: 0))
         assertNoWrites(bus)
+    }
+
+    /// 각 프레임은 자기 몫의 시간을 **기다린 뒤에** 나간다. 종전에는 먼저 쓰고
+    /// 기다려서 첫 프레임이 t=0 에 나갔고, 16 ms 이하의 step 은 변화량 전부를 즉시 썼다.
+    func testFirstFrameIsNotWrittenBeforeItsInterval() async {
+        let bus = MockBus()
+        let page = MotionPage(id: 1, name: "one frame", steps: [
+            .from(pose: RobotPose.center.with(.headPan, raw: 2120), playMs: 16)
+        ])
+        var firstWrite: Date?
+        let started = Date()
+        let outcome = await MotionExecutor().run(.init(page: page), on: bus, onFrame: { _ in
+            if firstWrite == nil { firstWrite = Date() }
+        })
+        guard case .completed(1, _) = outcome else { return XCTFail("\(outcome)") }
+        let elapsedMs = (firstWrite ?? started).timeIntervalSince(started) * 1000
+        // sleep 은 일찍 깨지 않는다 — 하한만 본다 (부하가 걸려도 실패하지 않는다).
+        XCTAssertGreaterThanOrEqual(elapsedMs, 15.0, "72 raw 를 16 ms 뒤에 써야 한다, 실제 \(elapsedMs) ms")
     }
 
     func testBusErrorStopsTheRun() async {
@@ -368,13 +473,80 @@ final class MotionExecutorTests: XCTestCase {
         assertNoWrites(bus)
     }
 
-    /// 텔레메트리가 아는 자세를 쓰고, 모르는 관절만 버스에서 읽는다.
-    func testApplyPoseUsesKnownPoseForTheEntryCheck() {
-        let bus = MockBus()   // 버스는 2048 이라고 답하지만 …
-        let known: [JointID: Int] = [.headPan: 1000]   // … 텔레메트리는 1000 이라고 안다.
-        let outcome = MotionExecutor().applyPose(.center, knownPose: known, on: bus)
-        XCTAssertEqual(hardRules(outcome), [.entryJump], "1000 → 2048 은 60° 를 넘는다")
+    /// 60° 검사의 기준은 **그 순간 버스에서 읽은 자세** 다.
+    ///
+    /// (종전 테스트 `testApplyPoseUsesKnownPoseForTheEntryCheck` 는 호출자가 넘긴
+    /// 캐시가 버스보다 우선함을 고정했다. 그 캐시(`ConnectionStore.jointStates`)는
+    /// 기본 cadence 에서 4 관절만 갱신되고 16 관절은 재연결 때까지 묵는다 — 묵은
+    /// 2048 과 비교해 79° 점프를 통과시키거나, 로봇이 이미 그 자리에 있는데도
+    /// 거부했다. 캐시 인자를 없앴고 이 테스트로 바꿨다.)
+    func testApplyPoseChecksTheEntryAgainstTheBusEveryTime() {
+        let bus = MockBus()
+        let executor = MotionExecutor()
+        // 로봇의 왼 팔꿈치가 실제로는 3000 에 있다 (직전 페이지 실행이 거기 두고 끝남).
+        bus.seedPosition(.lElbow, raw: 3000)
+
+        // 2100 으로 보내라 — 실제 변화는 900 raw (79°). 거부.
+        let far = executor.applyPose(.center.with(.lElbow, raw: 2100), on: bus)
+        XCTAssertEqual(hardRules(far), [.entryJump], "\(far)")
         assertNoWrites(bus)
+
+        // 이미 있는 자리 근처(3010)로는 보낸다.
+        let near = executor.applyPose(.center.with(.lElbow, raw: 3010), on: bus)
+        guard case .completed = near else { return XCTFail("\(near)") }
+
+        // 로봇이 움직인 뒤에는 새 자세가 기준이다 (읽은 값을 붙들고 있지 않는다).
+        bus.resetRecordedWrites()
+        bus.seedPosition(.lElbow, raw: 2048)
+        let again = executor.applyPose(.center.with(.lElbow, raw: 3010), on: bus)
+        XCTAssertEqual(hardRules(again), [.entryJump], "\(again)")
+        assertNoWrites(bus)
+    }
+
+    /// E-STOP 래치 중에는 자세 한 장도 보내지 않는다 — goal position 쓰기가 서보
+    /// 토크를 다시 켤 수 있다.
+    func testApplyPoseIsRefusedWhileInterlocked() {
+        let bus = MockBus()
+        let outcome = MotionExecutor().applyPose(.center.with(.headPan, raw: 2100),
+                                                 on: bus, shouldAbort: { true })
+        XCTAssertEqual(outcome, .refused(.interlocked))
+        assertNoWrites(bus)
+    }
+
+    /// HighRisk 페이지의 키프레임은 한 장씩 보내도 확인이 필요하다.
+    func testApplyPoseOfAHighRiskPageNeedsConfirmation() {
+        let bus = MockBus()
+        let pose = RobotPose.center.with(.rHipPitch, raw: 2300)
+        let unconfirmed = MotionExecutor().applyPose(pose, safetyClass: .highRisk,
+                                                     on: bus, shouldAbort: { false })
+        guard case .needsConfirmation = unconfirmed else { return XCTFail("\(unconfirmed)") }
+        assertNoWrites(bus)
+
+        let confirmed = MotionExecutor().applyPose(pose, safetyClass: .highRisk, confirmHighRisk: true,
+                                                   on: bus, shouldAbort: { false })
+        guard case .completed = confirmed else { return XCTFail("\(confirmed)") }
+        XCTAssertEqual(bus.batchPositionCalls.count, 1)
+    }
+
+    // MARK: - 보내지 않고 검사만
+
+    /// 로봇 없이 검사한다 — 버스가 아예 없다. 진입은 보지 못했다고 리포트가 말한다.
+    func testInspectValidatesWithoutABus() throws {
+        var bad = shortPage()
+        bad.steps[1].positions[Int(JointID.headTilt.rawValue)] = 3000
+        let executor = MotionExecutor()
+        let report = try executor.inspect(bad).get()
+        XCTAssertTrue(report.hardFindings.contains { $0.rule == .jointLimit })
+        XCTAssertFalse(report.entryChecked)
+        XCTAssertFalse(try executor.inspect(shortPage()).get().isBlocked)
+        // 마스크는 송신과 같은 의미 — 보내지 않을 관절의 소견은 빠진다.
+        XCTAssertFalse(try executor.inspect(bad, mask: [.headTilt]).get().isBlocked)
+
+        struct Boom: Error {}
+        let broken = MotionExecutor(gate: { _, _ in throw Boom() })
+        guard case .failure(.gateUnavailable) = broken.inspect(shortPage()) else {
+            return XCTFail("게이트 불능은 통과가 아니다")
+        }
     }
 
     func testApplyPoseHonoursTheMask() {
@@ -412,6 +584,21 @@ final class MotionExecutorTests: XCTestCase {
         XCTAssertEqual(report?.hardFindings.first?.koreanDescription.contains("관절 한계"), true)
         XCTAssertNil(MotionExecutor.Refusal.busy.report)
         XCTAssertEqual(MotionExecutor.targetLabel, "호스트 스트리밍")
+    }
+}
+
+/// 인터록이 걸리지 않은 상황의 단축 호출 (테스트 전용).
+///
+/// 본체의 `shouldAbort` 에는 일부러 기본값이 없다 — 제품 코드가 인터록을 빠뜨리면
+/// 컴파일이 안 되게 하려는 것이다. 테스트의 대부분은 인터록과 무관하므로 여기서만 생략한다.
+private extension MotionExecutor {
+    func run(_ request: RunRequest, on bus: any BusInterface,
+             onFrame: (@MainActor (MotionFramePlan.Frame) -> Void)? = nil) async -> Outcome {
+        await run(request, on: bus, shouldAbort: { false }, onFrame: onFrame)
+    }
+
+    func applyPose(_ pose: RobotPose, mask: Set<JointID> = [], on bus: any BusInterface) -> Outcome {
+        applyPose(pose, mask: mask, on: bus, shouldAbort: { false })
     }
 }
 

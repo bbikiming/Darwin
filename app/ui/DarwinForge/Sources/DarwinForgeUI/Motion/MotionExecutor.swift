@@ -16,18 +16,25 @@ import ForgeCore
 ///    게이트를 부를 수 없거나 리포트를 못 읽어도 쓰지 않는다 (fail-closed).
 /// 2. **HighRisk 는 명시적 확인.** 확인 없이는 `.needsConfirmation` 만 돌려준다.
 /// 3. **진입 전이.** 로봇의 지금 자세(present position)에서 첫 step 으로 가는
-///    전이를 검사하고, 보간도 거기서 출발한다. 지금 자세를 알 수 없으면 보내지 않는다.
+///    전이를 검사하고, 보간도 거기서 출발한다. 지금 자세는 **보내기 직전에 버스에서
+///    읽는다** — 호출자가 넘기는 캐시는 받지 않는다 (텔레메트리 캐시는 기본 cadence
+///    에서 20 관절 중 4개만 갱신되고 나머지는 재연결 때까지 묵는다). 읽지 못했거나
+///    0...4095 밖의 값이면 보내지 않는다.
 /// 4. **관절 마스크.** 마스크된 ID 에는 쓰지 않는다 (게이트도 보낼 것만 본다).
 /// 5. **프레임당 쓰기 1회.** `bus.setPositions` (SYNC_WRITE 1패킷) 한 번.
 ///    단일 관절 `setPosition` 은 부르지 않는다.
+/// 6. **인터록.** `shouldAbort` (E-STOP 래치·버스 교체 등)가 true 면 시작하지 않고,
+///    실행 중이면 다음 쓰기 전에 멈춘다. 기본값이 없다 — 호출자가 빠뜨릴 수 없다.
 ///
 /// # 보장하지 않는 것 (실기 확인 필요)
 ///
 /// - SYNC_WRITE 는 status 응답이 없다. 20회 개별 쓰기와 달리 관절별 실패를 알 수
 ///   없고, 관절이 목표를 받는 시점도 달라진다 (20개가 한 패킷으로 동시에). 실제
 ///   동작 차이는 로봇 없이는 측정할 수 없다.
-/// - 프레임 간격은 `Task.sleep` 이다. 쓰기에 걸린 시간만큼 재생이 **느려질** 수는
-///   있어도 검사한 것보다 빨라지지는 않는다.
+/// - 프레임 간격은 `Task.sleep` 이다. 각 프레임은 자기 몫의 시간을 **기다린 뒤에**
+///   쓰므로 step 의 목표에 닿는 시각은 play_time 보다 이를 수 없다 (늦을 수는 있다).
+///   다만 게이트가 보는 것은 step 평균 속도고, step 안의 cubic ease 는 순간 최대가
+///   평균의 3배다.
 ///
 /// 실행 대상은 항상 호스트 스트리밍이다 — 로봇의 `Action::Start` 로 bin 페이지를
 /// 재생하는 경로와 다르다. UI 는 `targetLabel` 로 이를 밝힌다.
@@ -52,22 +59,18 @@ public final class MotionExecutor: ObservableObject {
         public var mask: Set<JointID>
         /// 사용자가 HighRisk 실행을 **이 요청에 대해** 확인했다.
         public var confirmHighRisk: Bool
-        /// 호출자가 이미 아는 현재 자세. nil 이면 버스에서 새로 읽는다 (권장).
-        public var knownPose: [JointID: Int]?
 
         public init(page: MotionPage,
                     mask: Set<JointID> = [],
-                    confirmHighRisk: Bool = false,
-                    knownPose: [JointID: Int]? = nil) {
+                    confirmHighRisk: Bool = false) {
             self.page = page
             self.mask = mask
             self.confirmHighRisk = confirmHighRisk
-            self.knownPose = knownPose
         }
     }
 
     /// 보내지 않은 이유.
-    public enum Refusal: Equatable, Sendable {
+    public enum Refusal: Error, Equatable, Sendable {
         /// 게이트에 하드 소견이 있다 — 리포트를 사용자에게 보여 준다.
         case hardFindings(MotionGateReport)
         /// 게이트를 부르지 못했거나 리포트를 믿을 수 없다.
@@ -78,6 +81,8 @@ public final class MotionExecutor: ObservableObject {
         case busy
         /// 마스크를 적용하면 보낼 관절이 없다.
         case nothingToSend
+        /// 인터록이 걸려 있다 — E-STOP 래치, 버스 교체, 보행 중 등.
+        case interlocked
     }
 
     /// 송신 결과.
@@ -124,13 +129,18 @@ public final class MotionExecutor: ObservableObject {
 
     /// 페이지를 처음부터 끝까지 1회 보낸다.
     ///
-    /// - `shouldAbort`: 프레임마다 확인 — true 면 즉시 멈춘다 (E-STOP, 버스 교체 등).
+    /// - `shouldAbort`: 인터록. 시작할 때와 쓰기 직전마다 확인한다 — true 면 시작하지
+    ///   않거나 즉시 멈춘다 (E-STOP, 버스 교체 등). 기본값을 두지 않았다: 빠뜨리면
+    ///   컴파일이 안 된다.
     /// - `onFrame`: 프레임을 쓴 직후 호출 — 3D 미리보기를 따라 움직이는 용도.
     public func run(_ request: RunRequest,
                     on bus: any BusInterface,
-                    shouldAbort: @MainActor () -> Bool = { false },
+                    shouldAbort: @MainActor () -> Bool,
                     onFrame: (@MainActor (MotionFramePlan.Frame) -> Void)? = nil) async -> Outcome {
         guard !isRunning else { return .refused(.busy) }
+        guard !shouldAbort() else { return .refused(.interlocked) }
+        // 시작도 하기 전에 취소된 Task (화면을 떠남 등) — 버스를 읽지도 않는다.
+        guard !Task.isCancelled else { return .cancelled(framesSent: 0) }
         isRunning = true
         cancelRequested = false
         defer {
@@ -144,7 +154,7 @@ public final class MotionExecutor: ObservableObject {
         guard !commanded.isEmpty else { return .refused(.nothingToSend) }
 
         // 현재 자세 — 읽기만 한다. 모르는 관절이 하나라도 남으면 보내지 않는다.
-        let pose = await Self.resolvePose(known: request.knownPose ?? [:], needed: commanded, bus: bus)
+        let pose = await Self.readPose(of: commanded, bus: bus)
         let missing = commanded.filter { pose[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
         guard missing.isEmpty else { return .refused(.currentPoseUnknown(missing)) }
 
@@ -160,6 +170,13 @@ public final class MotionExecutor: ObservableObject {
 
         var sent = 0
         for frame in plan.frames {
+            if frame.waitBeforeMs > 0 {
+                // 먼저 기다리고 쓴다 — 프레임 i 는 i × 간격에 나간다. 쓰기가 늦어지면
+                // 재생이 늘어질 뿐, 밀린 프레임을 몰아 보내는 일은 없다.
+                // (취소되면 sleep 이 바로 돌아오고 아래 검사에서 멈춘다.)
+                try? await Task.sleep(nanoseconds: UInt64(frame.waitBeforeMs * 1_000_000))
+            }
+            // 쓰기 직전 — 여기서 걸리면 이 프레임부터는 나가지 않는다.
             if cancelRequested || Task.isCancelled || shouldAbort() {
                 return .cancelled(framesSent: sent)
             }
@@ -174,11 +191,9 @@ public final class MotionExecutor: ObservableObject {
             }
             currentStepIndex = frame.stepIndex
             onFrame?(frame)
-            if frame.dwellMs > 0 {
-                // 고정 간격으로 쉰다. 쓰기가 늦어지면 재생이 늘어질 뿐, 밀린 프레임을
-                // 몰아 보내 검사한 속도보다 빨라지는 일은 없다.
-                try? await Task.sleep(nanoseconds: UInt64(frame.dwellMs * 1_000_000))
-            }
+        }
+        if plan.tailPauseMs > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(plan.tailPauseMs * 1_000_000))
         }
         return .completed(framesSent: sent, report: report)
     }
@@ -191,31 +206,44 @@ public final class MotionExecutor: ObservableObject {
     /// 으로 막는다: 어느 관절이든 지금 자세에서 `singlePoseMaxDeltaRaw` (60°) 넘게
     /// 떨어져 있으면 보내지 않는다. 관절 한계·자기충돌도 같은 게이트로 본다.
     ///
-    /// 동기 함수다 — 슬라이더를 끄는 동안 연달아 불려도 호출 순서대로 나간다.
+    /// - `safetyClass`: 이 자세가 속한 **페이지의** 안전 분류. HighRisk 페이지의
+    ///   키프레임은 한 장씩 보내도 HighRisk 다 — `confirmHighRisk` 없이는
+    ///   `.needsConfirmation` 만 돌려준다. (종전에는 자세를 Safe 페이지로 감싸서
+    ///   킥 페이지의 키프레임을 확인 없이 하나씩 보낼 수 있었다.)
+    /// - `shouldAbort`: 인터록 (E-STOP 래치 등). true 면 쓰지 않는다. E-STOP 뒤에
+    ///   goal position 을 쓰면 서보 토크가 다시 켜질 수 있다 — 기본값이 없다.
+    ///
+    /// 현재 자세는 매번 버스에서 읽는다. 동기 함수다 — 슬라이더를 끄는 동안 연달아
+    /// 불려도 호출 순서대로 나간다 (읽기 최대 20회 + 쓰기 1회. 종전의 status 응답
+    /// 있는 개별 쓰기 20회와 같은 규모의 왕복이다).
     public func applyPose(_ pose: RobotPose,
                           mask: Set<JointID> = [],
-                          knownPose: [JointID: Int] = [:],
-                          on bus: any BusInterface) -> Outcome {
+                          safetyClass: MotionSafetyClass = .safe,
+                          confirmHighRisk: Bool = false,
+                          on bus: any BusInterface,
+                          shouldAbort: @MainActor () -> Bool) -> Outcome {
         guard !isRunning else { return .refused(.busy) }
+        guard !shouldAbort() else { return .refused(.interlocked) }
 
         // play_time 255 (2040 ms) 는 "시간은 모른다" 는 자리표시다. 속도 규칙이
         // 끼어들지 않게 길게 두고, 판정은 entry_max_delta_raw 가 한다.
         let step = MotionStep.from(pose: pose, playMs: 255 * 8, pauseMs: 0)
         let sendPage = MotionFramePlan.masking(
-            MotionPage(id: 1, name: "single pose", steps: [step]), mask: mask)
+            MotionPage(id: 1, name: "single pose", steps: [step], safetyClass: safetyClass),
+            mask: mask)
         let commanded = MotionFramePlan.commandedJoints(in: sendPage)
         guard !commanded.isEmpty else { return .refused(.nothingToSend) }
 
-        var current = knownPose.filter { commanded.contains($0.key) }
-        for j in commanded where current[j] == nil {
-            if let state = try? bus.readState(j) { current[j] = Int(state.presentPosition) }
+        var current: [JointID: Int] = [:]
+        for j in commanded {
+            if let raw = Self.presentPosition(of: j, bus: bus) { current[j] = raw }
         }
         let missing = commanded.filter { current[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
         guard missing.isEmpty else { return .refused(.currentPoseUnknown(missing)) }
 
         let report: MotionGateReport
         switch evaluate(page: sendPage,
-                        options: MotionGateOptions(confirmRisk: false,
+                        options: MotionGateOptions(confirmRisk: confirmHighRisk,
                                                    currentPose: current,
                                                    entryMaxDeltaRaw: Self.singlePoseMaxDeltaRaw)) {
         case .proceed(let r): report = r
@@ -233,6 +261,23 @@ public final class MotionExecutor: ObservableObject {
             return .busError(framesSent: 0, message: Self.describe(error))
         }
         return .completed(framesSent: 1, report: report)
+    }
+
+    // MARK: - 보내지 않고 검사만
+
+    /// 로봇 없이 페이지를 게이트에 통과시킨다 — 버스를 읽지도 쓰지도 않는다.
+    ///
+    /// 종전에는 검사 결과를 보려면 로봇을 연결하고 실제로 보내 봐야 했다 (연결이
+    /// 없으면 터미널의 `cargo run … synth validate` 가 유일한 길). 현재 자세가
+    /// 없으므로 진입 전이는 보지 못한다 — 리포트의 `entryChecked` 가 false 다.
+    /// `mask` 는 송신과 같은 의미: 보낼 관절만 검사한다.
+    public func inspect(_ page: MotionPage, mask: Set<JointID> = []) -> Result<MotionGateReport, Refusal> {
+        do {
+            return .success(try gate(MotionDoc(pages: [MotionFramePlan.masking(page, mask: mask)]),
+                                     MotionGateOptions()))
+        } catch {
+            return .failure(.gateUnavailable(Self.describe(error)))
+        }
     }
 
     // MARK: - 내부
@@ -265,23 +310,29 @@ public final class MotionExecutor: ObservableObject {
         return .proceed(report)
     }
 
-    /// 아는 자세에, 모르는 관절만 버스에서 읽어 채운다. 쓰기는 없다.
+    /// 관절 하나의 present position. 읽기 실패 **또는 0...4095 밖의 값** 이면 nil.
+    ///
+    /// 범위 밖 값(멀티턴 모드, 깨진 읽기)을 "아는 자세" 로 받으면, 게이트는 그 관절의
+    /// 진입을 보지 못하는데 프레임 계획은 그 값에서 보간을 시작한다 — 첫 프레임부터
+    /// 한계로 clamp 된 목표가 나간다. 모르는 것으로 치고 보내지 않는다.
+    private nonisolated static func presentPosition(of joint: JointID, bus: any BusInterface) -> Int? {
+        guard let state = try? bus.readState(joint) else { return nil }
+        let raw = Int(state.presentPosition)
+        return (0...4095).contains(raw) ? raw : nil
+    }
+
+    /// 필요한 관절의 현재 자세를 버스에서 읽는다. 쓰기는 없다.
     /// 읽기는 관절당 왕복이라 느릴 수 있어 MainActor 밖에서 한다.
-    private nonisolated static func resolvePose(known: [JointID: Int],
-                                                needed: Set<JointID>,
-                                                bus: any BusInterface) async -> [JointID: Int] {
-        var pose = known.filter { needed.contains($0.key) }
-        let toRead = needed.filter { pose[$0] == nil }.sorted { $0.rawValue < $1.rawValue }
-        guard !toRead.isEmpty else { return pose }
-        let read: [JointID: Int] = await Task.detached(priority: .userInitiated) {
+    private nonisolated static func readPose(of needed: Set<JointID>,
+                                             bus: any BusInterface) async -> [JointID: Int] {
+        let toRead = needed.sorted { $0.rawValue < $1.rawValue }
+        return await Task.detached(priority: .userInitiated) {
             var out: [JointID: Int] = [:]
             for j in toRead {
-                if let state = try? bus.readState(j) { out[j] = Int(state.presentPosition) }
+                if let raw = presentPosition(of: j, bus: bus) { out[j] = raw }
             }
             return out
         }.value
-        pose.merge(read) { old, _ in old }
-        return pose
     }
 
     private nonisolated static func describe(_ error: Error) -> String {
@@ -308,6 +359,8 @@ extension MotionExecutor.Refusal {
             return "이미 다른 동작을 보내는 중입니다."
         case .nothingToSend:
             return "보낼 관절이 없습니다 (모두 제외됐거나 비어 있는 동작)."
+        case .interlocked:
+            return "비상정지(E-STOP) 상태이거나, 연결이 바뀌었거나, 보행 중이라 로봇으로 보내지 않았습니다."
         }
     }
 

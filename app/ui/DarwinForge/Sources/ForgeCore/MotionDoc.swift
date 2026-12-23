@@ -53,6 +53,15 @@ public enum MotionSafetyClass: String, Codable, Sendable, Equatable, CaseIterabl
     case caution = "Caution"
     /// 낙상·신체 충돌 위험 — 송신 전 사용자 확인 필수.
     case highRisk = "HighRisk"
+
+    /// 위험 순서 (Safe 0 < Caution 1 < HighRisk 2). 두 분류 중 더 엄한 쪽을 고를 때 쓴다.
+    public var riskRank: Int {
+        switch self {
+        case .safe: return 0
+        case .caution: return 1
+        case .highRisk: return 2
+        }
+    }
 }
 
 /// 한 페이지 — 의미 있는 모션 단위 ("인사", "기본자세" 등).
