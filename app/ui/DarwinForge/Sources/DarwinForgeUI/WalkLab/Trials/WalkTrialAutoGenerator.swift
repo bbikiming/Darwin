@@ -15,20 +15,42 @@ import ForgeCore
 /// 3. WalkLabSession.stop() — trial finalize hook (Phase 1 의 +Trials extension)
 /// 4. WalkTrialStore 에 자동 저장
 ///
-/// **주의**: 본 도구는 sim 모드 전용 — 로봇이 어떤 경로로도 연결되지 않았을 때만 진행한다
-/// (`isSimulationOnly`).
+/// **주의**: 본 도구는 sim 모드 전용 — 로봇에 보행 명령이 나갈 경로가 하나도 없을 때만
+/// 진행한다(`isSimulationOnly`). 배치 도중에도 매 조합 직전에 다시 확인한다.
 @MainActor
 public final class WalkTrialAutoGenerator {
 
-    /// 자동 생성을 돌려도 되는가 — 로봇이 **어떤 경로로도** 연결돼 있지 않을 때만 true.
+    /// 자동 생성을 돌려도 되는가 — 실 로봇에 보행 명령이 나갈 **길이 하나도 없을 때만** true.
     ///
     /// **A01 (Phase 0) 안전 수정**: 종전 가드는 `store.bus == nil` 이었다. 온보드(SSH)
     /// 연결은 bus 가 없으므로 그 가드를 통과했고, 이 도구가 부르는 `session.start(preset)`
     /// 는 온보드에서 브리지를 통해 **실 로봇을 걷게 한다** — "sim 전용" 도구가 사람 없이
     /// preset × 강도 조합을 실기에서 돌릴 수 있었고, 그 결과는 sim trial 로 기록됐다.
-    /// 직결 bus 든 온보드 텔레메트리든 로봇 링크가 살아 있으면 거부한다.
+    ///
+    /// **A01 리뷰 수정**: "연결돼 보이는가"(`isRobotConnected` — 온보드는 텔레메트리가
+    /// 라이브/stale 일 때만 true)로 판정하면 아직 열려 있다. 브리지의 송신 조건은 엔진·
+    /// 브로커링·SSH host 뿐이라, 연결 시퀀스가 엔진을 온보드로 바꾼 직후(첫 샘플 2개 전)
+    /// 나 텔레메트리 업링크만 끊긴 동안에는 "미연결"로 보이는데도 명령이 나간다.
+    /// 판정은 `WalkLabSession.mayCommandRealRobot`(명령 경로 기준) 한 곳에 둔다.
     public static func isSimulationOnly(_ session: WalkLabSession) -> Bool {
-        session.store?.isRobotConnected != true
+        !session.mayCommandRealRobot
+    }
+
+    /// 배치 도중 로봇 명령 경로가 열리면(연결 시퀀스 시작·엔진 전환) 남은 조합을 버린다.
+    /// 시작할 때 한 번만 보면, 로봇 없이 시작한 배치가 연결 뒤에도 `start()` 를 계속 부른다.
+    private func abortIfRobotCommandPathOpened(
+        _ session: WalkLabSession, current: Int, total: Int,
+        onProgress: ((Progress) -> Void)?
+    ) -> Bool {
+        guard !Self.isSimulationOnly(session) else { return false }
+        session.pilotPostEvent(
+            "Auto Trial 생성 중단 — 로봇 명령 경로가 열렸습니다 (시뮬 전용 도구)",
+            source: .ui
+        )
+        let p = Progress(current: current, total: total, lastTrial: "로봇 연결 감지 — 중단됨")
+        progress = p
+        onProgress?(p)
+        return true
     }
 
     /// 진행 중 상태 — view binding.
@@ -52,7 +74,7 @@ public final class WalkTrialAutoGenerator {
         durationSec: Double = 5.0,
         onProgress: ((Progress) -> Void)? = nil
     ) async {
-        // sim 모드 검증 — 로봇 링크(직결·온보드)가 하나도 없어야 한다.
+        // sim 모드 검증 — 로봇에 명령이 나갈 경로(직결·온보드 엔진)가 하나도 없어야 한다.
         guard Self.isSimulationOnly(session) else {
             return  // 실 robot 연결 시 거부 (사용자 보호).
         }
@@ -93,6 +115,10 @@ public final class WalkTrialAutoGenerator {
         for preset in presetSet {
             for intensity in intensityRange {
                 for _ in 0..<trialsPerCombo {
+                    // 매 조합 직전에 다시 확인 — 로봇 명령 경로가 열렸으면 start 를 부르지 않는다.
+                    if abortIfRobotCommandPathOpened(
+                        session, current: current, total: total, onProgress: onProgress
+                    ) { return }
                     current += 1
                     let p = Progress(
                         current: current, total: total,

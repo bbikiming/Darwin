@@ -240,7 +240,9 @@ public final class WalkTrialStore: @unchecked Sendable {
             let parsed = iso.date(from: entry.startedAtIso) ?? isoFallback.date(from: entry.startedAtIso)
             // A01 — 실기 trial 은 기간과 무관하게 보존. 로봇을 다시 걷게 해도 같은 데이터는
             // 나오지 않는다. 지우는 것은 사용자가 Library 에서 명시적으로 할 때뿐이다.
-            if entry.isRealRobot {
+            // 온보드(SSH)로 걸은 trial 도 지우지 않는다 — `isRealRobot` 은 false 지만 로봇이
+            // 실제로 걸었고 사용자의 라벨이 붙어 있을 수 있다(A01 리뷰 수정).
+            if entry.isRealRobot || entry.isOnboardLinked {
                 kept.append(entry)
             } else if let date = parsed, date >= cutoff {
                 kept.append(entry)

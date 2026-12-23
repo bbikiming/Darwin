@@ -43,7 +43,8 @@ final class RealRobotOnlyDefaultsTests: XCTestCase {
 
         let outcome = recommender.recommendOutcome(for: "march")
 
-        XCTAssertEqual(outcome, .insufficientRealRobotData(realTrialCount: 0, simTrialCount: 8))
+        XCTAssertEqual(outcome, .insufficientRealRobotData(
+            realTrialCount: 0, onboardTrialCount: 0, simTrialCount: 8))
         XCTAssertTrue(outcome.recommendations.isEmpty)
         XCTAssertEqual(recommender.recommend(for: "march"), [], "기본 aggregator 도 sim 을 근거로 쓰면 안 된다")
         XCTAssertNil(recommender.ruleBased(for: "march"))
@@ -76,7 +77,72 @@ final class RealRobotOnlyDefaultsTests: XCTestCase {
         seed(count: 8, isRealRobot: false, prefix: "sim")
 
         XCTAssertEqual(recommender.recommendOutcome(for: "march"),
-                       .insufficientRealRobotData(realTrialCount: 2, simTrialCount: 8))
+                       .insufficientRealRobotData(realTrialCount: 2, onboardTrialCount: 0,
+                                                  simTrialCount: 8))
+    }
+
+    /// 온보드(SSH)로 걸은 trial 은 실기(직결)는 아니지만 시뮬도 아니다 — "시뮬 N개"에 섞어
+    /// 세면 로봇을 스무 번 걷게 한 사람에게 "실 로봇 0개, 시뮬 20개"라고 말하게 된다.
+    func testOnboardWalksAreCountedSeparatelyFromKinematicSim() {
+        for i in 0..<3 {
+            store.append(DataProtectionFixtures.makeTrial(
+                id: "onboard\(i)", isRealRobot: false, robotLink: .onboard))
+        }
+        store.append(DataProtectionFixtures.makeTrial(
+            id: "unconfirmed", isRealRobot: false, robotLink: .onboardUnconfirmed))
+        seed(count: 2, isRealRobot: false, prefix: "sim")
+        seed(count: 1, isRealRobot: true, prefix: "real")
+
+        let outcome = recommender.recommendOutcome(for: "march")
+
+        XCTAssertEqual(outcome, .insufficientRealRobotData(
+            realTrialCount: 1, onboardTrialCount: 4, simTrialCount: 2))
+        let message = try? XCTUnwrap(outcome.emptyStateMessage)
+        XCTAssertEqual(message?.contains("온보드(SSH) 보행 4개"), true, message ?? "")
+        XCTAssertEqual(message?.contains("시뮬 2개"), true, message ?? "")
+        XCTAssertEqual(message?.contains("시뮬 6개"), false, "온보드 보행을 시뮬로 셌다")
+        // 온보드 trial 은 측정값이 없어 여전히 추천 근거가 아니다.
+        XCTAssertTrue(outcome.recommendations.isEmpty)
+    }
+
+    /// 실기 trial 이 충분한데 추천을 못 만든 경우는 "부족"이 아니다 — "더 걸으면 나온다"는
+    /// 안내가 거짓이 된다. (기준이 될 best trial 의 파일이 사라진 index 로 재현.)
+    func testEnoughRealTrialsButNoRecommendationIsNotReportedAsInsufficient() throws {
+        // 품질 기준(규칙 기반)에는 못 미치는 실기 trial 6개 — 좌표 하강만 가능한 상태.
+        for i in 0..<6 {
+            store.append(DataProtectionFixtures.makeTrial(
+                id: "real\(i)", isRealRobot: true, score: 0.30 + Double(i) * 0.01,
+                endReason: .emergencyStop))
+        }
+        // 양성 대조: 이 상태에서는 좌표 하강 추천이 나온다(품질 하한이 없다).
+        XCTAssertEqual(recommender.recommendOutcome(for: "march").recommendations.map(\.strategy),
+                       [.coordinateDescent])
+
+        // best trial(real5)의 파일만 지운다 — index 항목은 남는다.
+        try FileManager.default.removeItem(
+            at: root.appendingPathComponent("trials/real5.trial.json"))
+
+        let outcome = recommender.recommendOutcome(for: "march")
+        XCTAssertEqual(outcome, .noUsableRealTrials(realTrialCount: 6))
+        let message = try XCTUnwrap(outcome.emptyStateMessage)
+        XCTAssertFalse(message.contains("실기 데이터 부족"), message)
+        XCTAssertTrue(message.contains("6개"), message)
+    }
+
+    /// "부족" 안내의 기준선은 좌표 하강이 켜지는 개수와 같아야 한다(안내와 동작이 어긋나지 않게).
+    func testInsufficientThresholdMatchesCoordinateDescentActivation() {
+        let minimum = WalkTrialRecommender.coordinateDescentMinTrials
+        for i in 0..<(minimum - 1) {
+            store.append(DataProtectionFixtures.makeTrial(
+                id: "low\(i)", isRealRobot: true, score: 0.3, endReason: .emergencyStop))
+        }
+        XCTAssertEqual(recommender.recommendOutcome(for: "march"), .insufficientRealRobotData(
+            realTrialCount: minimum - 1, onboardTrialCount: 0, simTrialCount: 0))
+
+        store.append(DataProtectionFixtures.makeTrial(
+            id: "low-last", isRealRobot: true, score: 0.3, endReason: .emergencyStop))
+        XCTAssertFalse(recommender.recommendOutcome(for: "march").recommendations.isEmpty,
+                       "실기 trial 이 \(minimum)개면 추천이 나와야 한다")
     }
 
     /// sim 을 근거로 쓰려면 호출부가 명시해야 한다.

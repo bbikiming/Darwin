@@ -46,14 +46,17 @@ enum DataProtectionFixtures {
         startedAtIso: String = DataProtectionFixtures.nowIso(),
         score: Double = 0.9,
         operatorNote: String? = nil,
-        timeseries: TimeseriesRef? = nil
+        timeseries: TimeseriesRef? = nil,
+        // nil = 출처에서 유도(실기 → 직결, 아니면 미연결). 온보드 trial 은 명시한다.
+        robotLink: TrialRobotLink? = nil,
+        endReason: EndReason = .userStop
     ) -> WalkTrial {
         WalkTrial(
             id: id,
             startedAtIso: startedAtIso,
             endedAtIso: nil,
             durationSec: 10,
-            endReason: .userStop,
+            endReason: endReason,
             config: TrialConfig(
                 preset: preset, presetSafety: "safe", intensityLevel: 2,
                 balanceConfig: .defaultRobotis,
@@ -62,7 +65,7 @@ enum DataProtectionFixtures {
                                        periodMs: 600, footHeightMm: 40, balanceGain: 1.0),
                 walkingEngine: "macSparseKeyframe",
                 isRealRobot: isRealRobot,
-                robotLink: isRealRobot ? .directBus : TrialRobotLink.none
+                robotLink: robotLink ?? (isRealRobot ? .directBus : TrialRobotLink.none)
             ),
             outcome: TrialOutcome(
                 stabilityScore: score, smoothnessScore: score, energyScore: score,

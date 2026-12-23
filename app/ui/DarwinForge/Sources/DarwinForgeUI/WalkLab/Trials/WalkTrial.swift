@@ -291,8 +291,22 @@ public enum TrialRobotLink: String, Codable, Sendable, Equatable, CaseIterable {
     /// 온보드(SSH) — 로봇 demo 가 걷고 Mac 은 명령만 보낸다. 로봇은 실제로 움직였지만
     /// 이 trial 에는 측정 timeseries 가 없다(세션 로거가 이 경로에서는 만들어지지 않는다).
     case onboard
+    /// 온보드 엔진 + 자동 브로커링이 켜져 있어 **명령이 로봇에 나갈 수 있었지만**, 온보드
+    /// 텔레메트리로 로봇이 확인되지 않은 상태. 브리지는 텔레메트리와 무관하게 명령을
+    /// 보내므로(엔진·브로커링·SSH host 만 본다) 이 trial 을 "기구학 시뮬"로 단정할 수 없다.
+    /// SSH host 가 비어 있었다면 실제로는 시뮬이다 — 어느 쪽인지 이 값만으로는 모른다.
+    case onboardUnconfirmed
     /// 로봇 미연결 — 기구학 시뮬.
     case none
+
+    /// 이 trial 동안 로봇이 실제로 움직였을 **가능성**이 있는가(직결·온보드·미확인 온보드).
+    /// 보존 정리처럼 "지워도 되는가"를 묻는 쪽은 이 값이 true 면 지우지 않는다.
+    public var mayHaveMovedRobot: Bool {
+        switch self {
+        case .directBus, .onboard, .onboardUnconfirmed: return true
+        case .none: return false
+        }
+    }
 }
 
 /// 6 advanced slider 값. tick rate 와 무관 (start 시점 snapshot).
@@ -550,14 +564,35 @@ public struct TrialIndexEntry: Codable, Sendable, Identifiable, Equatable {
     public let rating: Int  // 0 = unrated
     public let tagsCount: Int
     public let isRealRobot: Bool
+    /// **A01** — `TrialConfig.robotLink` 의 rawValue 사본. 종전 index 에는 없다(nil).
+    ///
+    /// 문자열로 두는 이유: index 는 배열 전체를 한 번에 디코딩한다. enum 으로 두면 모르는
+    /// 값 하나가 index 전체 로드를 실패시키고, 그 상태에서 저장하면 index 가 비워진다.
+    public let robotLinkRaw: String?
+
+    /// 연결 경로. 종전 index 항목이거나 모르는 값이면 nil.
+    public var robotLink: TrialRobotLink? { robotLinkRaw.flatMap(TrialRobotLink.init(rawValue:)) }
+
+    /// 실기(직결)는 아니지만 로봇이 움직였을 수 있는 trial(온보드·미확인 온보드).
+    /// 기구학 시뮬과 한데 "시뮬 N개"로 세면 안 된다.
+    public var isOnboardLinked: Bool {
+        !isRealRobot && (robotLink?.mayHaveMovedRobot ?? false)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, startedAtIso, preset, durationSec, endReason, overallScore, stabilityScore
+        case fallEventCount, rating, tagsCount, isRealRobot
+        case robotLinkRaw = "robotLink"
+    }
 
     public init(
         id: String, startedAtIso: String, preset: String,
         durationSec: Double, endReason: EndReason,
         overallScore: Double, stabilityScore: Double,
         fallEventCount: Int, rating: Int, tagsCount: Int,
-        isRealRobot: Bool
+        isRealRobot: Bool, robotLink: TrialRobotLink? = nil
     ) {
+        self.robotLinkRaw = robotLink?.rawValue
         self.id = id
         self.startedAtIso = startedAtIso
         self.preset = preset
@@ -584,7 +619,8 @@ public struct TrialIndexEntry: Codable, Sendable, Identifiable, Equatable {
             fallEventCount: trial.outcome.fallEventCount,
             rating: trial.label?.rating ?? 0,
             tagsCount: trial.label?.tags.count ?? 0,
-            isRealRobot: trial.config.isRealRobot
+            isRealRobot: trial.config.isRealRobot,
+            robotLink: trial.config.robotLink
         )
     }
 }

@@ -16,8 +16,18 @@ extension WalkLabSession {
         let link = Self.trialRobotLink(
             busActive: store?.bus != nil,
             walkingEngine: walkingEngine,
-            telemetryMode: store?.telemetryMode ?? .offline
+            telemetryMode: store?.telemetryMode ?? .offline,
+            onboardBrokering: autoOnboardBrokering
         )
+        // 미확인 온보드(명령 경로는 열려 있으나 텔레메트리로 로봇이 확인되지 않음)는
+        // 실기라고도 시뮬이라고도 적지 않는다 — 출처를 비워 "모름"으로 남긴다.
+        let provenance: FallDataProvenance? = {
+            switch link {
+            case .directBus, .onboard: return .real
+            case .none: return .sim
+            case .onboardUnconfirmed: return nil
+            }
+        }()
         return FallTelemetryManifest(
             sessionId: sessionId,
             startedAtISO: ISO8601DateFormatter().string(from: Date()),
@@ -26,7 +36,7 @@ extension WalkLabSession {
                 fallenThresholdDeg: AutoFallRecovery.fallenThresholdDeg,
                 settleGyroDps: AutoFallRecovery.settleGyroDps
             ),
-            provenance: link == .none ? .sim : .real,
+            provenance: provenance,
             robotLink: link.rawValue
         )
     }

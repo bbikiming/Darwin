@@ -206,19 +206,83 @@ final class WalkTrialDataProtectionTests: XCTestCase {
     // MARK: - 연결 경로 판정
 
     func testTrialRobotLinkClassification() {
+        typealias S = WalkLabSession
         // bus 가 있으면 엔진·텔레메트리와 무관하게 직결.
-        XCTAssertEqual(WalkLabSession.trialRobotLink(
-            busActive: true, walkingEngine: .macSparseKeyframe, telemetryMode: .lan), .directBus)
+        XCTAssertEqual(S.trialRobotLink(busActive: true, walkingEngine: .macSparseKeyframe,
+                                        telemetryMode: .lan, onboardBrokering: false), .directBus)
         // 온보드: bus 없음 + 온보드 엔진 + 온보드 텔레메트리 경로(라이브·stale 모두).
-        XCTAssertEqual(WalkLabSession.trialRobotLink(
-            busActive: false, walkingEngine: .robotisOnboard, telemetryMode: .onboard), .onboard)
-        XCTAssertEqual(WalkLabSession.trialRobotLink(
-            busActive: false, walkingEngine: .robotisOnboard, telemetryMode: .onboardStale), .onboard)
-        // 로봇 없음: 텔레메트리 경로가 없거나 엔진이 Mac 키프레임인데 bus 가 없다.
-        XCTAssertEqual(WalkLabSession.trialRobotLink(
-            busActive: false, walkingEngine: .robotisOnboard, telemetryMode: .offline), TrialRobotLink.none)
-        XCTAssertEqual(WalkLabSession.trialRobotLink(
-            busActive: false, walkingEngine: .macSparseKeyframe, telemetryMode: .onboard), TrialRobotLink.none)
+        XCTAssertEqual(S.trialRobotLink(busActive: false, walkingEngine: .robotisOnboard,
+                                        telemetryMode: .onboard, onboardBrokering: true), .onboard)
+        XCTAssertEqual(S.trialRobotLink(busActive: false, walkingEngine: .robotisOnboard,
+                                        telemetryMode: .onboardStale, onboardBrokering: false), .onboard)
+        // 미확인 온보드: 텔레메트리는 offline 인데 브리지가 명령을 보낼 수 있는 상태
+        // (온보드 엔진 + 브로커링 ON). 종전에는 이것을 기구학 시뮬(none)로 적었다.
+        XCTAssertEqual(S.trialRobotLink(busActive: false, walkingEngine: .robotisOnboard,
+                                        telemetryMode: .offline, onboardBrokering: true),
+                       .onboardUnconfirmed)
+        // 로봇 없음: 명령이 나갈 길이 없다 — 브로커링 OFF, 또는 Mac 키프레임 엔진인데 bus 없음.
+        XCTAssertEqual(S.trialRobotLink(busActive: false, walkingEngine: .robotisOnboard,
+                                        telemetryMode: .offline, onboardBrokering: false),
+                       TrialRobotLink.none)
+        XCTAssertEqual(S.trialRobotLink(busActive: false, walkingEngine: .macSparseKeyframe,
+                                        telemetryMode: .onboard, onboardBrokering: true),
+                       TrialRobotLink.none)
+        // "로봇이 움직였을 수 있는가" — 보존 정리가 이 값으로 지울지 말지를 정한다.
+        XCTAssertEqual(TrialRobotLink.allCases.filter(\.mayHaveMovedRobot),
+                       [.directBus, .onboard, .onboardUnconfirmed])
+    }
+
+    // MARK: - index 의 연결 경로 (A01 리뷰 수정)
+
+    /// index 항목이 연결 경로를 싣고 디스크를 왕복한다 — 온보드 trial 을 시뮬과 가를 근거.
+    func testIndexEntryCarriesRobotLinkThroughDisk() throws {
+        store.append(DataProtectionFixtures.makeTrial(id: "ob", isRealRobot: false, robotLink: .onboard))
+        store.append(DataProtectionFixtures.makeTrial(id: "sim", isRealRobot: false))
+        let entries = Dictionary(uniqueKeysWithValues: store.allIndex().map { ($0.id, $0) })
+        XCTAssertEqual(entries["ob"]?.robotLink, .onboard)
+        XCTAssertEqual(entries["ob"]?.isOnboardLinked, true)
+        XCTAssertEqual(entries["sim"]?.robotLink, TrialRobotLink.none)
+        XCTAssertEqual(entries["sim"]?.isOnboardLinked, false)
+        // 디스크의 키 이름은 trial 과 같은 "robotLink" 다.
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: root.appendingPathComponent("trials/index.json"))) as? [[String: Any]])
+        XCTAssertEqual(raw.first { $0["id"] as? String == "ob" }?["robotLink"] as? String, "onboard")
+    }
+
+    /// 종전 index(연결 경로 없음)와 모르는 값이 들어간 index 가 **전체 로드를 깨지 않는다**.
+    /// index 는 배열을 한 번에 디코딩하므로 항목 하나의 실패가 index 전체를 비운다.
+    func testLegacyAndUnknownRobotLinkIndexEntriesStillDecode() throws {
+        let json = """
+            [{"id":"old","startedAtIso":"2026-05-21T10:00:00.000Z","preset":"march","durationSec":10,\
+            "endReason":"userStop","overallScore":0.35,"stabilityScore":0,"fallEventCount":0,\
+            "rating":0,"tagsCount":0,"isRealRobot":false},\
+            {"id":"future","startedAtIso":"2026-05-21T10:00:00.000Z","preset":"march","durationSec":10,\
+            "endReason":"userStop","overallScore":0.35,"stabilityScore":0,"fallEventCount":0,\
+            "rating":0,"tagsCount":0,"isRealRobot":false,"robotLink":"teleported"}]
+            """
+        let entries = try JSONDecoder().decode([TrialIndexEntry].self, from: Data(json.utf8))
+        XCTAssertEqual(entries.map(\.id), ["old", "future"])
+        XCTAssertNil(entries[0].robotLink)
+        XCTAssertNil(entries[1].robotLink, "모르는 값은 nil 로 읽힌다")
+        XCTAssertFalse(entries[0].isOnboardLinked)
+        XCTAssertFalse(entries[1].isOnboardLinked)
+    }
+
+    /// 온보드(SSH)로 걸은 trial 은 `isRealRobot == false` 여도 기간 정리로 지워지지 않는다.
+    func testPruneKeepsOldOnboardLinkedTrials() {
+        let old = "2020-01-01T00:00:00.000Z"
+        store.append(DataProtectionFixtures.makeTrial(
+            id: "old-onboard", isRealRobot: false, startedAtIso: old, robotLink: .onboard))
+        store.append(DataProtectionFixtures.makeTrial(
+            id: "old-unconfirmed", isRealRobot: false, startedAtIso: old, robotLink: .onboardUnconfirmed))
+        store.append(DataProtectionFixtures.makeTrial(id: "old-sim", isRealRobot: false, startedAtIso: old))
+
+        XCTAssertEqual(store.pruneOlderThan(days: 90), 1, "기구학 시뮬 trial 하나만 지워져야 한다")
+
+        XCTAssertNotNil(store.load(id: "old-onboard"), "온보드 실기 보행 trial 이 기간 정리로 지워졌다")
+        XCTAssertNotNil(store.load(id: "old-unconfirmed"))
+        XCTAssertNil(store.load(id: "old-sim"))
+        XCTAssertEqual(Set(store.allIndex().map(\.id)), ["old-onboard", "old-unconfirmed"])
     }
 
     // MARK: - 종전 형식 픽스처 (A01 이전 인코더 출력 형태)

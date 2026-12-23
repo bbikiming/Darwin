@@ -53,7 +53,12 @@ public final class WalkTrialRecommender {
     ///
     /// 빈 배열만 돌려주면 UI 는 "추천 없음"과 "실기 데이터가 모자라서 안 냄"을 구분할 수
     /// 없다. 실기 trial 이 모자라 추천이 안 나온 경우 `.insufficientRealRobotData` 로
-    /// 실기/시뮬 trial 수를 알려 준다 — 시뮬만 쌓인 저장소에서는 항상 이 결과다.
+    /// 실기/온보드/시뮬 trial 수를 알려 준다 — 시뮬만 쌓인 저장소에서는 항상 이 결과다.
+    ///
+    /// **A01 리뷰 수정**: 빈 결과를 전부 "실기 데이터 부족"으로 돌려주지 않는다.
+    /// - 실기 trial 이 좌표 하강 최소 개수(`coordinateDescentMinTrials`) 이상인데도 추천이
+    ///   없으면 "더 걸으면 나온다"는 안내는 거짓이다 → `.noUsableRealTrials`.
+    /// - 온보드(SSH)로 걸은 trial 은 `isRealRobot == false` 지만 시뮬이 아니다 → 따로 센다.
     ///
     /// - Parameter includeSimulated: true 면 sim trial 도 근거로 쓴다(명시적 선택).
     public func recommendOutcome(for preset: String,
@@ -61,12 +66,21 @@ public final class WalkTrialRecommender {
         let recs = recommend(for: preset, realRobotOnly: !includeSimulated)
         if !recs.isEmpty { return .recommendations(recs) }
         let all = store.query(filter: TrialFilter(preset: preset))
+        if includeSimulated { return .insufficientData(trialCount: all.count) }
         let realCount = all.filter { $0.isRealRobot }.count
-        let simCount = all.count - realCount
-        return includeSimulated
-            ? .insufficientData(trialCount: all.count)
-            : .insufficientRealRobotData(realTrialCount: realCount, simTrialCount: simCount)
+        let onboardCount = all.filter { $0.isOnboardLinked }.count
+        let simCount = all.count - realCount - onboardCount
+        guard realCount < Self.coordinateDescentMinTrials else {
+            return .noUsableRealTrials(realTrialCount: realCount)
+        }
+        return .insufficientRealRobotData(realTrialCount: realCount,
+                                          onboardTrialCount: onboardCount,
+                                          simTrialCount: simCount)
     }
+
+    /// 좌표 하강이 추천을 내기 시작하는 trial 수. 실기 trial 이 이만큼 쌓이면 (품질과
+    /// 무관하게) 좌표 하강이 추천을 낸다 — "실기 데이터 부족" 안내의 기준선이기도 하다.
+    public nonisolated static let coordinateDescentMinTrials = 5
 
     /// 사이클 149 (codex MAJOR #1 fix): realRobotOnly 명시 overload.
     /// 종전 cycle 144 가 pilotBiased(for:realRobotOnly:) overload 만 추가 — recommend(for:)
@@ -166,7 +180,7 @@ public final class WalkTrialRecommender {
     public func coordinateDescent(for preset: String, realRobotOnly: Bool) -> WalkTrialRecommendation? {
         let filter = TrialFilter(preset: preset, realRobotOnly: realRobotOnly)
         let allEntries = store.query(filter: filter, sort: .overallDesc)
-        guard allEntries.count >= 5 else { return nil }
+        guard allEntries.count >= Self.coordinateDescentMinTrials else { return nil }
 
         // Baseline = best trial.
         guard let bestId = allEntries.first?.id,
@@ -364,8 +378,12 @@ public final class WalkTrialRecommender {
 public enum WalkTrialRecommendationOutcome: Equatable, Sendable {
     /// 추천 1건 이상.
     case recommendations([WalkTrialRecommendation])
-    /// 실기 trial 이 모자라 추천을 내지 않음(시뮬 trial 은 근거에서 제외됨).
-    case insufficientRealRobotData(realTrialCount: Int, simTrialCount: Int)
+    /// 실기(직결) trial 이 모자라 추천을 내지 않음. 온보드(SSH) 보행과 기구학 시뮬은
+    /// 근거에서 제외되며 서로 따로 센다 — 온보드는 로봇이 실제로 걸었지만 측정값이 없다.
+    case insufficientRealRobotData(realTrialCount: Int, onboardTrialCount: Int, simTrialCount: Int)
+    /// 실기 trial 은 충분한데 추천을 만들지 못함(기준 trial 파일을 읽지 못하는 등).
+    /// trial 을 더 쌓아도 해결되지 않으므로 "부족" 안내와 구분한다.
+    case noUsableRealTrials(realTrialCount: Int)
     /// 시뮬 포함으로 물었는데도 trial 이 모자람.
     case insufficientData(trialCount: Int)
 
@@ -380,9 +398,18 @@ public enum WalkTrialRecommendationOutcome: Equatable, Sendable {
         switch self {
         case .recommendations:
             return nil
-        case .insufficientRealRobotData(let real, let sim):
-            return "실기 데이터 부족 — 이 preset 의 실 로봇 trial \(real)개 (시뮬 \(sim)개는 "
-                + "추천 근거에서 제외). 실 로봇으로 걸은 trial 이 더 쌓이면 추천이 나옵니다."
+        case .insufficientRealRobotData(let real, let onboard, let sim):
+            var excluded: [String] = []
+            if onboard > 0 { excluded.append("온보드(SSH) 보행 \(onboard)개는 측정값이 없어") }
+            if sim > 0 { excluded.append("시뮬 \(sim)개는 물리가 없어") }
+            let excludedText = excluded.isEmpty
+                ? "" : " " + excluded.joined(separator: ", ") + " 추천 근거에서 제외."
+            return "실기 데이터 부족 — 이 preset 의 실 로봇(직결) trial \(real)개 "
+                + "(\(WalkTrialRecommender.coordinateDescentMinTrials)개부터 추천이 나옵니다)."
+                + excludedText
+        case .noUsableRealTrials(let real):
+            return "추천을 만들지 못했습니다 — 이 preset 의 실 로봇 trial 은 \(real)개 있지만 "
+                + "기준으로 삼을 trial 파일을 읽지 못했습니다. trial 을 더 쌓는 것으로는 해결되지 않습니다."
         case .insufficientData(let count):
             return "데이터 부족 — 이 preset 의 trial \(count)개."
         }

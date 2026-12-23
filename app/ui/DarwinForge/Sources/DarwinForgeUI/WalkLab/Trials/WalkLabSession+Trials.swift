@@ -49,7 +49,8 @@ extension WalkLabSession {
         let link = Self.trialRobotLink(
             busActive: isReal,
             walkingEngine: walkingEngine,
-            telemetryMode: store?.telemetryMode ?? .offline
+            telemetryMode: store?.telemetryMode ?? .offline,
+            onboardBrokering: autoOnboardBrokering
         )
         let tuning = TuningSnapshot(
             strideMm: strideMm,
@@ -281,14 +282,40 @@ extension WalkLabSession {
     /// trial 시작 시점의 로봇 연결 경로(순수 함수).
     /// - bus 가 살아 있으면 직결.
     /// - bus 없이 온보드 엔진 + 온보드 텔레메트리(라이브든 stale 이든 그 경로가 선택된
-    ///   상태)면 온보드. 텔레메트리 경로가 아예 없으면(.offline) 로봇이 없는 것으로 본다.
+    ///   상태)면 온보드.
+    /// - 온보드 엔진 + 자동 브로커링 ON 인데 텔레메트리가 offline 이면 **미확인 온보드**.
+    ///   브리지(`WalkLabOnboardBridge.shouldSend`)는 텔레메트리를 보지 않고 엔진·브로커링·
+    ///   SSH host 만으로 명령을 보낸다 — 연결 직후 첫 샘플 2개가 오기 전이나 텔레메트리
+    ///   업링크만 끊긴 동안에도 로봇은 걷는다. 그 trial 을 "기구학 시뮬(none)"로 적으면
+    ///   실기 보행이 시뮬 기록으로 둔갑한다. host 는 세션이 모르므로 단정하지 않고 따로 표시한다.
+    /// - 그 밖(Mac 키프레임 엔진인데 bus 없음, 또는 브로커링 OFF)은 명령이 나갈 길이 없다 — 시뮬.
     nonisolated static func trialRobotLink(busActive: Bool,
                                            walkingEngine: WalkingEngine,
-                                           telemetryMode: TelemetryMode) -> TrialRobotLink {
+                                           telemetryMode: TelemetryMode,
+                                           onboardBrokering: Bool) -> TrialRobotLink {
         if busActive { return .directBus }
+        guard walkingEngine == .robotisOnboard else { return .none }
         let onboardPath = (telemetryMode == .onboard || telemetryMode == .onboardStale)
-        if walkingEngine == .robotisOnboard && onboardPath { return .onboard }
-        return .none
+        if onboardPath { return .onboard }
+        return onboardBrokering ? .onboardUnconfirmed : .none
+    }
+
+    /// 지금 `start(_:)` 를 부르면 실 로봇에 보행 명령이 나갈 **수 있는가**.
+    ///
+    /// "로봇이 연결돼 보이는가"(`ConnectionStore.isRobotConnected` — 텔레메트리 라이브 여부)
+    /// 가 아니라 **명령 경로가 열려 있는가**를 묻는다. 온보드 엔진이 선택돼 있으면 bus 도
+    /// 텔레메트리도 없어도 브리지가 SSH 로 명령을 보낼 수 있다(브로커링은 연결 시퀀스가
+    /// 켜고, 보행 도중에도 켜질 수 있어 조건에서 뺐다 — 닫힌 쪽으로 판정).
+    /// "시뮬 전용" 도구는 이 값이 true 면 돌면 안 된다.
+    @MainActor
+    public var mayCommandRealRobot: Bool {
+        Self.mayCommandRealRobot(robotConnected: store?.isRobotConnected ?? false,
+                                 walkingEngine: walkingEngine)
+    }
+
+    nonisolated static func mayCommandRealRobot(robotConnected: Bool,
+                                                walkingEngine: WalkingEngine) -> Bool {
+        robotConnected || walkingEngine == .robotisOnboard
     }
 }
 
