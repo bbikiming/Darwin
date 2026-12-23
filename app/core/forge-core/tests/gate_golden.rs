@@ -54,11 +54,15 @@ fn golden_fixture_exercises_every_rule() {
         (GateRule::JointLimit, GateSeverity::Hard),
         (GateRule::Velocity, GateSeverity::Advisory),
         (GateRule::ZeroMsJump, GateSeverity::Hard),
+        // 진입에는 권고 구간이 없다 — entry_jump 는 항상 하드.
         (GateRule::EntryJump, GateSeverity::Hard),
-        (GateRule::EntryJump, GateSeverity::Advisory),
     ] {
         assert!(seen(rule, sev), "golden fixture lacks {rule:?}/{sev:?}");
     }
+    assert!(
+        !seen(GateRule::EntryJump, GateSeverity::Advisory),
+        "entry findings are never advisory"
+    );
     assert_eq!(
         report.pages[2].verdict,
         GateVerdict::Pass,

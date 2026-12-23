@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "verdict": "blocked",
-  "hard_count": 5,
-  "advisory_count": 3,
+  "hard_count": 6,
+  "advisory_count": 2,
   "entry_checked": true,
   "pages": [
     {
@@ -26,17 +26,17 @@
           "step": 0,
           "joint": 2,
           "value": 15.625,
-          "limit": 11.3,
-          "message": "step 0: l_sho_pitch entry 15.62 raw/ms > 11.30 hard max (2000 raw in 128 ms)"
+          "limit": 5.2,
+          "message": "step 0: l_sho_pitch entry 15.62 raw/ms > 5.20 entry max (2000 raw in 128 ms)"
         },
         {
           "rule": "entry_jump",
-          "severity": "advisory",
+          "severity": "hard",
           "step": 0,
           "joint": 3,
           "value": 6.25,
           "limit": 5.2,
-          "message": "step 0: r_sho_roll entry 6.25 raw/ms > 5.20 warn (800 raw in 128 ms)"
+          "message": "step 0: r_sho_roll entry 6.25 raw/ms > 5.20 entry max (800 raw in 128 ms)"
         },
         {
           "rule": "velocity",

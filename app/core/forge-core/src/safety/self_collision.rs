@@ -65,9 +65,21 @@ const INVALID_BIT: u16 = 0x4000;
 /// 토크 OFF 플래그 — 플레이어가 송출하지 않는다.
 const TORQUE_OFF_BIT: u16 = 0x2000;
 
+/// 팔-머리 규칙의 판정식 — shoulder_pitch < −90° 이고 elbow > +90° (도 단위).
+///
+/// [`check_step`] 은 한 step 안에서 두 관절이 **모두 유효할 때만** 이 식을 본다.
+/// 게이트(`safety::gate`)는 한쪽이 INVALID(직전 목표 유지)인 경우에도 유지 중인
+/// 값을 넣어 같은 식을 부른다 — 임계값을 두 곳에 따로 적지 않기 위해 분리했다.
+pub fn arm_pair_collides(shoulder_pitch_deg: f64, elbow_deg: f64) -> bool {
+    shoulder_pitch_deg < -90.0 && elbow_deg > 90.0
+}
+
 /// 한 step (raw 30 슬롯) 검사.
 ///
 /// step.positions 는 31 slot 배열이지만 ID 0 은 미사용 — index = JointId as u8.
+///
+/// **한계**: INVALID 슬롯은 "없음" 으로 본다. 두 관절 규칙(팔-머리)은 한쪽이 직전
+/// 목표를 유지 중이면 여기서는 잡히지 않는다 — 그 경우는 게이트가 본다.
 pub fn check_step(step: &MotionStep) -> Result<(), Vec<CollisionError>> {
     let mut errs = Vec::new();
     let pos = |j: JointId| {
@@ -135,7 +147,7 @@ pub fn check_step(step: &MotionStep) -> Result<(), Vec<CollisionError>> {
         (JointId::LShoulderPitch, JointId::LElbow),
     ] {
         if let (Some(sp), Some(el)) = (pos(sp_j), pos(el_j)) {
-            if sp < -90.0 && el > 90.0 {
+            if arm_pair_collides(sp, el) {
                 errs.push(CollisionError::ArmHeadCollision { sp, el });
             }
         }

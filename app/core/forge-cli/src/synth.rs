@@ -1108,7 +1108,8 @@ mod tests {
         let (json, blocked) =
             validate_json_report(&gate_fixture("gate_golden_request.json"), true).unwrap();
         assert!(blocked);
-        assert!(json.contains("\"hard_count\": 4"), "{json}");
+        // 골든 픽스처의 하드 6건 중 high_risk 1건만 권고로 내려간다.
+        assert!(json.contains("\"hard_count\": 5"), "{json}");
         assert!(json.contains("confirmed by the operator"));
     }
 
