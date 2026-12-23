@@ -10,11 +10,16 @@ import Foundation
 /// 모든 메서드는 이 extension 안. main session 의 sessionLogger 가 jsonl 만들고, 종료 시
 /// 본 extension 이 timeseries 로드 → Analyzer → Trial 생성 → Store 저장 → 라벨 sheet 트리거.
 ///
-/// # 호출 site (단 3곳, 각 1줄)
+/// # 호출 site
 ///
 /// 1. `start(_:)` preflight 통과 직후 — `captureTrialStart(preset:)`
 /// 2. `stop()` 진입 직후 — `finalizeTrialIfPending(endReason: .userStop)`
 /// 3. `emergencyStop(trigger:)` 진입 직후 — `finalizeTrialIfPending(endReason: .emergencyStop)`
+/// 4. 보행 cycle 이 스스로 끝남 — `swcHandleCycleEnded` → `finalizeTrialOnCycleEnd`
+/// 5. 균형 완화 자동 정지 등 — `cancelWalkCycle(…, trialEndReason:)`
+///
+/// 불변식: trial 확정은 항상 `finalizeSessionLog()` **앞**이다(로거가 살아 있어야 측정값이 붙는다).
+/// 4·5 는 자동 종료라 라벨 시트를 보류한다(`WalkLabRecorder.HeldLabelPrompt`).
 
 /// trial 시작 시점의 ephemeral snapshot — finalize 시 outcome 계산에 사용.
 struct TrialStartCapture {
@@ -27,6 +32,10 @@ struct TrialStartCapture {
     let loggerSessionId: String?
     /// **V285 (2026-05-24)** — start 시점 사이드바 메모. finalize 시 WalkTrial 에 영구 저장.
     let operatorNote: String?
+    /// 이 capture 의 신원. 보행 cycle task 가 스스로 끝날 때 "내가 시작될 때 걸려 있던
+    /// trial" 만 확정하도록 대조한다 — 늦게 도착한 이전 cycle 의 종료 처리가 그사이 새로
+    /// 시작된 trial 을 조기 확정하면 안 된다.
+    let token = UUID()
 }
 
 extension WalkLabSession {
@@ -79,6 +88,9 @@ extension WalkLabSession {
         )
         // pilot bridge 의 누적 통계 reset — 신규 trial 의 깨끗한 시작.
         pilotBridge?.accumulator.reset()
+        // 새 trial 이 시작됐다 — 이전 trial 의 보류된 라벨 시트는 버린다(trial 자체는 저장돼
+        // 있고 Library 에서 라벨을 붙일 수 있다). 걷는 중에 지난 trial 의 시트가 뜨면 안 된다.
+        recorder.heldLabelPrompt = nil
         trialStartCapture = TrialStartCapture(
             startedAt: Date(),
             preset: preset,
@@ -92,10 +104,22 @@ extension WalkLabSession {
 
     /// trial 종료 — stop() / emergencyStop() 등 종료 path 진입 직후 호출.
     /// **idempotent**: 같은 trial 에 대해 여러 번 호출돼도 한 번만 저장 (capture 가 nil 됨).
+    ///
+    /// - Parameter holdLabelPrompt: true = 자동 종료. trial 은 저장하되 라벨 시트는 사용자가
+    ///   정지를 누를 때까지 보류한다(`WalkLabRecorder.HeldLabelPrompt` 참조 — 로봇이 아직
+    ///   토크 ON 으로 기울어 있을 수 있는 순간에 E-STOP 을 가리는 시트를 띄우지 않는다).
     @MainActor
-    func finalizeTrialIfPending(endReason: EndReason) {
-        guard let cap = trialStartCapture else { return }
+    func finalizeTrialIfPending(endReason: EndReason, holdLabelPrompt: Bool = false) {
+        guard let cap = trialStartCapture else {
+            // 걸린 trial 이 없다. 자동 종료로 이미 확정된 trial 의 라벨 시트가 보류 중이면,
+            // 사용자가 정지를 누른 지금 띄운다(저장이 아직이면 끝나는 대로).
+            if !holdLabelPrompt { releaseHeldLabelPrompt() }
+            return
+        }
         trialStartCapture = nil  // idempotent guard.
+        recorder.heldLabelPrompt = holdLabelPrompt
+            ? WalkLabRecorder.HeldLabelPrompt(token: cap.token, trial: nil, userReleased: false)
+            : nil
 
         let endedAt = Date()
         let duration = endedAt.timeIntervalSince(cap.startedAt)
@@ -131,7 +155,7 @@ extension WalkLabSession {
         // A01 — 주입된 저장소를 지금(main) 잡아 둔다. 종전에는 아래 Task 가 `.shared` 를
         // 직접 불러, 테스트가 세션을 돌릴 때마다 운영 저장소에 trial 이 쌓였다.
         let trialStore = recorder.trialStore
-        recorder.lastTrialFinalizeTask = Task { [weak self, cap, endedAt, duration, timeseries, endReason, stepsExec, busFails, trialId, pilotSummary, trialStore] in
+        recorder.lastTrialFinalizeTask = Task { [weak self, cap, endedAt, duration, timeseries, endReason, stepsExec, busFails, trialId, pilotSummary, trialStore, holdLabelPrompt] in
             // file I/O — background hop. WalkTrialStore 는 nonisolated 라 안전.
             let samples: [WalkSessionSample] = await Task.detached(priority: .utility) {
                 guard let ref = timeseries else { return [] }
@@ -166,8 +190,63 @@ extension WalkLabSession {
             trialStore.append(trial)
             // 라벨 sheet 트리거는 main isolated (UI mutation).
             await MainActor.run {
-                self?.pendingLabelTrial = trial
+                guard let self else { return }
+                guard holdLabelPrompt else {
+                    self.pendingLabelTrial = trial
+                    return
+                }
+                // 자동 종료 — 보류. 그사이 새 trial 이 시작됐으면(보류가 지워졌거나 다른
+                // token) 아무것도 띄우지 않는다.
+                guard var held = self.recorder.heldLabelPrompt, held.token == cap.token else { return }
+                if held.userReleased {
+                    self.recorder.heldLabelPrompt = nil
+                    self.pendingLabelTrial = trial
+                } else {
+                    held.trial = trial
+                    self.recorder.heldLabelPrompt = held
+                }
             }
+        }
+    }
+
+    /// 보류된 라벨 시트를 띄운다 — 사용자가 정지/비상 정지를 눌렀을 때.
+    /// 저장이 아직 끝나지 않았으면 표시만 해 두고, 저장 Task 가 끝나면서 띄운다.
+    @MainActor
+    private func releaseHeldLabelPrompt() {
+        guard var held = recorder.heldLabelPrompt else { return }
+        if let trial = held.trial {
+            recorder.heldLabelPrompt = nil
+            pendingLabelTrial = trial
+        } else {
+            held.userReleased = true
+            recorder.heldLabelPrompt = held
+        }
+    }
+
+    /// 보행 cycle task 가 **스스로** 끝났을 때(최대 시간 도달·통신 실패) trial 을 확정한다.
+    /// 반드시 `finalizeSessionLog()` **앞에서** 부른다.
+    ///
+    /// **A01 리뷰 수정**: 종전에는 이 경로가 `finalizeSessionLog()` 만 불러 로거를 먼저
+    /// 닫았다. trial 은 사용자가 나중에 정지를 눌러야 확정됐는데 그때는 로거가 없어
+    /// timeseries 참조 없이 sample 0개로 채점됐다(stability 0 / overall 0.35 자리표시,
+    /// 종료 사유는 "사용자 정지", 길이는 정지를 누를 때까지의 대기 시간 포함). 정지를
+    /// 누르지 않고 다음 preset 을 시작하면 trial 자체가 사라졌다.
+    ///
+    /// - Parameters:
+    ///   - reason: cycle 종료 사유. `.userCancelled` 는 취소한 쪽(stop / emergencyStop /
+    ///     `cancelWalkCycle`)이 이미 확정했거나 확정할 책임이 있으므로 여기서는 건드리지 않는다.
+    ///   - token: cycle 을 띄울 때 걸려 있던 capture 의 token. 지금 걸린 capture 와 다르면
+    ///     (그사이 새 trial 이 시작됐다) 아무것도 하지 않는다.
+    @MainActor
+    func finalizeTrialOnCycleEnd(reason: WalkCycleResult.EndReason, token: UUID?) {
+        guard let token, trialStartCapture?.token == token else { return }
+        switch reason {
+        case .completedMaxDuration:
+            finalizeTrialIfPending(endReason: .maxDuration, holdLabelPrompt: true)
+        case .lowerBodyWriteFailure, .bulkWriteFailure, .busDisconnected:
+            finalizeTrialIfPending(endReason: .busFailure, holdLabelPrompt: true)
+        case .userCancelled:
+            return
         }
     }
 

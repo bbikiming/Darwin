@@ -113,6 +113,22 @@ public final class WalkLabRecorder {
     /// Task 를 기다려 "저장이 끝났다"를 결정적으로 확인한다.
     var lastTrialFinalizeTask: Task<Void, Never>?
 
+    /// 사용자 정지를 기다리며 보류 중인 라벨 시트.
+    ///
+    /// 보행이 **자동으로** 끝났을 때(최대 시간·통신 실패·기울기 자동 정지) trial 은 그
+    /// 자리에서 저장하지만 라벨 시트는 띄우지 않는다. 그 순간 로봇은 토크가 켜진 채
+    /// 기울어 있을 수 있고, 창을 덮는 시트는 E-STOP 버튼과 Esc 단축키를 가린다.
+    /// 시트는 사용자가 정지(또는 비상 정지)를 누를 때 띄운다 — 종전과 같은 시점이다.
+    struct HeldLabelPrompt {
+        /// 보류된 trial 의 capture token.
+        let token: UUID
+        /// 저장이 끝난 trial. 저장(비동기)이 아직이면 nil.
+        var trial: WalkTrial?
+        /// 사용자가 이미 정지를 눌렀다 — 저장이 끝나는 대로 시트를 띄운다.
+        var userReleased: Bool
+    }
+    var heldLabelPrompt: HeldLabelPrompt?
+
     // MARK: - init
 
     /// 기본 init — 모든 state nil/empty 로 시작. WalkLabSession init 에서

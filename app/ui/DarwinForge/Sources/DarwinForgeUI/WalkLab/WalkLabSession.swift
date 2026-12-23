@@ -1555,7 +1555,10 @@ public final class WalkLabSession {
 
         guard advanced, isRobotWalking, current != .idle else { return }
         guard stabilityScore.category != .critical else {
-            cancelWalkCycle(eventLabel: "고급 슬라이더 위험도 critical — 보행 중단")
+            // trial 의 config 는 시작 시점 snapshot 이다 — 보행 중 슬라이더를 critical 로 민
+            // 것은 그 config 의 실패가 아니라 사용자 조작에 의한 종료다.
+            cancelWalkCycle(eventLabel: "고급 슬라이더 위험도 critical — 보행 중단",
+                            trialEndReason: .userStop)
             return
         }
 
@@ -2274,7 +2277,12 @@ public final class WalkLabSession {
     ///
     /// - Parameter returnTarget: nil = walkReady (head 제외). 값 지정 = 해당 pose 를 smooth-return
     ///   target 으로 사용 (danger 등 tilt 높은 경우에 lastSafePose 로 freeze).
-    internal func cancelWalkCycle(eventLabel: String, returnTarget: RobotPose? = nil) {
+    /// - Parameter trialEndReason: 이 cancel 이 trial 의 끝이면 그 사유. 세션 로그를 닫기
+    ///   **전에** trial 을 확정한다(A01 리뷰 수정 — 순서가 반대면 trial 이 timeseries 를
+    ///   잃고 측정값 없는 자리표시 점수로 저장된다). nil = 호출자가 이미 확정했다
+    ///   (`stop()` 은 진입 직후 `.userStop` 으로 확정한다).
+    internal func cancelWalkCycle(eventLabel: String, returnTarget: RobotPose? = nil,
+                                  trialEndReason: EndReason? = nil) {
         guard let task = walkCycleTask else { return }
         task.cancel()
         walkCycleTask = nil
@@ -2287,7 +2295,11 @@ public final class WalkLabSession {
         activeRobotPreset = nil
         motorWriteStarted = false
         motorWriteStepCount = 0
-        // v1.9: cycle 종료 시 session log 마무리 + 분석.
+        // v1.9: cycle 종료 시 session log 마무리 + 분석. trial 확정이 먼저다(로거가 살아 있을 때).
+        // 자동 정지다 — 라벨 시트는 사용자가 정지를 누를 때까지 보류(E-STOP 을 가리지 않는다).
+        if let trialEndReason {
+            finalizeTrialIfPending(endReason: trialEndReason, holdLabelPrompt: true)
+        }
         finalizeSessionLog()
 
         // Fix #3: smooth walkReady return.

@@ -61,7 +61,10 @@ extension WalkLabSession {
             if warningStateConsecutiveSamples >= 3,
                isRobotWalking, store?.bus != nil {
                 lastRobotEvent = "⚠️ 기울기 35°+ 지속 — 실 robot 보행 정지. 슬라이더 줄이고 재시작 권장"
-                cancelWalkCycle(eventLabel: "Warning state 지속 자동 정지")
+                // 기울기 지속으로 인한 자동 정지 = 낙상 방지 발동. trial 을 여기서 확정한다
+                // (전용 종료 사유를 새로 만들면 종전 빌드가 index 를 못 읽는다 — 기존 값 사용).
+                cancelWalkCycle(eventLabel: "Warning state 지속 자동 정지",
+                                trialEndReason: .fallPredictorTriggered)
                 warningStateConsecutiveSamples = 0
             }
         case .danger:
@@ -80,7 +83,8 @@ extension WalkLabSession {
                 if let safeTarget = safePose {
                     cancelWalkCycle(
                         eventLabel: "Danger state 지속 자세 동결",
-                        returnTarget: safeTarget
+                        returnTarget: safeTarget,
+                        trialEndReason: .fallPredictorTriggered
                     )
                 } else {
                     // lastSafePose 없음(보행 직후 감지) → 즉시 emergencyStop(torque OFF).
