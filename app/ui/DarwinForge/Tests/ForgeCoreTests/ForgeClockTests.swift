@@ -111,27 +111,58 @@ final class ForgeClockTests: XCTestCase {
 
     func testManualClock_한번의_advance로_만료된_sleeper는_만료순으로_깨어난다() async throws {
         let clock = ManualForgeClock()
-        let order = OrderLog()
         // 등록 순서(3 → 1 → 2 초)와 만료 순서가 다르게 한다.
         var tasks: [Task<Void, Error>] = []
         for (index, seconds) in [3.0, 1.0, 2.0].enumerated() {
-            tasks.append(Task {
-                try await clock.sleep(seconds: seconds)
-                order.append(seconds)
-            })
+            tasks.append(Task { try await clock.sleep(seconds: seconds) })
             await waitForSleepers(clock, count: index + 1)
         }
 
-        clock.advance(by: 2.0)
+        // 순서 계약은 advance 의 반환값으로 본다 — 재개된 Task 의 실행 순서는 스케줄러 몫.
+        let first = clock.advance(by: 2.0)
+        XCTAssertEqual(first, [
+            ManualForgeClock.Wake(registration: 2, deadline: 1.0),
+            ManualForgeClock.Wake(registration: 3, deadline: 2.0),
+        ], "2 초 시점에는 1·2 초 sleeper 만, 만료가 이른 것부터")
         try await tasks[1].value
         try await tasks[2].value
-        XCTAssertEqual(Set(order.values), [1.0, 2.0], "2 초 시점에는 1·2 초 sleeper 만")
         XCTAssertEqual(clock.pendingSleeperCount, 1)
 
-        clock.advance(by: 1.0)
+        let second = clock.advance(by: 1.0)
+        XCTAssertEqual(second, [ManualForgeClock.Wake(registration: 1, deadline: 3.0)])
         try await tasks[0].value
-        XCTAssertEqual(order.values.last, 3.0)
         XCTAssertEqual(clock.pendingSleeperCount, 0)
+    }
+
+    /// 정렬을 지우면 Dictionary 순회 순서(실행마다 다름)가 그대로 나온다. sleeper 12 개가
+    /// 우연히 기대 순서로 나올 확률은 12! 분의 1 이라 이 테스트가 정렬 삭제·역순을 잡는다.
+    func testManualClock_깨우는_순서는_만료시각_다음_등록순() async throws {
+        let clock = ManualForgeClock()
+        // 등록 순서대로의 sleep 길이 — 만료 시각이 겹치는 묶음(1·2·3 초)이 섞여 있다.
+        let durations: [TimeInterval] = [3, 1, 2, 2, 1, 3, 1, 2, 3, 3, 2, 1]
+        var tasks: [Task<Void, Error>] = []
+        for (index, seconds) in durations.enumerated() {
+            tasks.append(Task { try await clock.sleep(seconds: seconds) })
+            await waitForSleepers(clock, count: index + 1)
+        }
+
+        let woken = clock.advance(by: 10)
+
+        let expected = durations.enumerated()
+            .map { ManualForgeClock.Wake(registration: UInt64($0.offset + 1), deadline: $0.element) }
+            .sorted { ($0.deadline, $0.registration) < ($1.deadline, $1.registration) }
+        XCTAssertEqual(woken, expected)
+        XCTAssertEqual(woken.map(\.registration), [2, 5, 7, 12, 3, 4, 8, 11, 1, 6, 9, 10],
+                       "만료 1 초 묶음 → 2 초 묶음 → 3 초 묶음, 묶음 안에서는 등록순")
+        for task in tasks { try await task.value }
+        XCTAssertEqual(clock.pendingSleeperCount, 0)
+    }
+
+    func testManualClock_advance_반환값은_깨운_것만() {
+        let clock = ManualForgeClock()
+        XCTAssertEqual(clock.advance(by: 5), [], "sleeper 없음")
+        XCTAssertEqual(clock.advance(by: -1), [], "음수는 무시")
+        XCTAssertEqual(clock.advance(by: .nan), [], "NaN 은 무시")
     }
 
     func testManualClock_대기중_취소는_CancellationError_그리고_sleeper_제거() async {
@@ -203,11 +234,4 @@ private final class Flag: @unchecked Sendable {
     private var value = false
     var isSet: Bool { lock.withLock { value } }
     func set() { lock.withLock { value = true } }
-}
-
-private final class OrderLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [Double] = []
-    var values: [Double] { lock.withLock { items } }
-    func append(_ v: Double) { lock.withLock { items.append(v) } }
 }

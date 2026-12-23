@@ -81,22 +81,37 @@ public final class ManualForgeClock: ForgeClock, @unchecked Sendable {
         lock.withLock { sleepers.count }
     }
 
+    /// `advance` 한 번이 깨운 sleeper 하나의 기록.
+    public struct Wake: Equatable, Sendable {
+        /// 이 clock 에서 몇 번째로 등록된 `sleep` 호출인가 (1 부터).
+        public let registration: UInt64
+        /// 깨어나기로 한 가상 시각 (`monotonicSeconds` 기준).
+        public let deadline: TimeInterval
+    }
+
     /// 가상 시간을 `seconds` 만큼 전진시키고, 그 사이 만료된 sleeper 를 만료 순서대로 깨운다.
     /// 음수·NaN 은 무시한다 (시간은 되돌리지 않는다).
-    public func advance(by seconds: TimeInterval) {
-        guard seconds > 0 else { return }
-        let due: [Sleeper] = lock.withLock {
+    ///
+    /// - Returns: 깨운 sleeper 를 **깨운 순서대로** — 만료 시각이 이른 것 먼저, 같으면 먼저
+    ///   등록된 것 먼저. 재개된 Task 들이 실제로 실행되는 순서는 스케줄러 몫이라 밖에서
+    ///   관찰할 수 없으므로, 순서 계약은 이 반환값으로 확인한다.
+    @discardableResult
+    public func advance(by seconds: TimeInterval) -> [Wake] {
+        guard seconds > 0 else { return [] }
+        let due: [(wake: Wake, sleeper: Sleeper)] = lock.withLock {
             wallNow = wallNow.addingTimeInterval(seconds)
             monotonic += seconds
             let ready = sleepers
                 .filter { $0.value.deadline <= monotonic }
-                // 만료 시각 → 등록 순서로 정렬해 깨우는 순서를 결정론적으로 만든다.
+                // 만료 시각 → 등록 순서로 정렬해 깨우는 순서를 결정론적으로 만든다
+                // (Dictionary 순회 순서는 실행마다 다르다).
                 .sorted { ($0.value.deadline, $0.key) < ($1.value.deadline, $1.key) }
             for (id, _) in ready { sleepers.removeValue(forKey: id) }
-            return ready.map(\.value)
+            return ready.map { (Wake(registration: $0.key, deadline: $0.value.deadline), $0.value) }
         }
         // lock 밖에서 재개 — 재개된 쪽이 곧바로 clock 을 다시 불러도 교착하지 않는다.
-        for sleeper in due { sleeper.continuation.resume() }
+        for entry in due { entry.sleeper.continuation.resume() }
+        return due.map(\.wake)
     }
 
     public func sleep(seconds: TimeInterval) async throws {
