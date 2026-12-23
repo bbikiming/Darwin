@@ -148,8 +148,14 @@ impl CancelHandle {
 /// ROBOTIS `positions[0]` 은 reserved — slot 1..=20 만 처리.
 pub fn step_to_targets(step: &MotionStep) -> Vec<(JointId, u16)> {
     let mut out = Vec::new();
-    for slot in 1..=NUM_JOINTS_IN_STEP.min(20) {
-        let raw = step.positions[slot];
+    let last_slot = NUM_JOINTS_IN_STEP.min(20);
+    for (slot, &raw) in step
+        .positions
+        .iter()
+        .enumerate()
+        .take(last_slot + 1)
+        .skip(1)
+    {
         if raw == 0 || (raw & INVALID_BIT) != 0 || (raw & TORQUE_OFF_BIT) != 0 {
             continue;
         }
