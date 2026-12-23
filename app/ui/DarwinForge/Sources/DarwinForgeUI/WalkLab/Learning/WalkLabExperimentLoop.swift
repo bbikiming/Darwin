@@ -244,15 +244,12 @@ public actor WalkLabExperimentLoop {
     private static let historyFileName = "experiment-loop-history.json"
 
     /// non-isolated 직접 path 계산 (analysesDir 가 @MainActor 라 actor 안에서 접근 불가).
-    private static func resolveHistoryFileURL() -> URL? {
-        let fm = FileManager.default
-        guard let appSup = try? fm.url(for: .applicationSupportDirectory,
-                                       in: .userDomainMask,
-                                       appropriateFor: nil, create: true) else {
-            return nil
-        }
-        return appSup
-            .appendingPathComponent("DarwinForge", isDirectory: true)
+    ///
+    /// **A01 (Phase 0)**: 기본 루트 경유. `ExperimentLoopController()` 는 테스트에서 인자
+    /// 없이 만들어지고 `saveHistory` 가 이 파일을 쓴다 — 종전에는 운영 저장소의 실험
+    /// history 를 테스트가 덮어썼다. `internal` 인 것은 테스트가 같은 경로를 읽기 위해서다.
+    static func resolveHistoryFileURL() -> URL? {
+        DarwinForgeDataRoot.defaultRoot()
             .appendingPathComponent("analyses", isDirectory: true)
             .appendingPathComponent(historyFileName)
     }

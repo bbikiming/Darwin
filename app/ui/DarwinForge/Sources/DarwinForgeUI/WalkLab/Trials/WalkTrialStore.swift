@@ -7,7 +7,7 @@ import Foundation
 /// # 저장 구조
 ///
 /// ```
-/// ~/Library/Application Support/DarwinForge/trials/
+/// <root>/trials/        (root = DarwinForgeDataRoot.defaultRoot() 또는 주입값)
 ///   ├── index.json              // 전체 trial 요약 (TrialIndexEntry 배열, 검색 가속)
 ///   ├── <uuid-1>.trial.json     // 개별 WalkTrial 전체 데이터
 ///   ├── <uuid-2>.trial.json
@@ -31,9 +31,11 @@ import Foundation
 ///
 /// # Retention
 ///
-/// trial 자체는 영구 보관 (작은 metadata 파일). timeseries jsonl 은 `WalkSessionStore.
-/// cleanupOldSessions` 가 30일 cap 별도 관리. trial 의 timeseries ref 가 stale 일 수 있음 —
-/// `loadTimeseries(_:)` 호출 시 file 존재 확인 후 nil 반환.
+/// - 실기 trial(`isRealRobot == true`)은 **기간 정리 대상이 아니다**(A01). 다시 얻을 수
+///   없는 데이터라 앱이 스스로 지우지 않는다.
+/// - 그 외 trial 은 `retentionDays`(90일) 지나면 정리.
+/// - timeseries jsonl 은 `WalkSessionStore.cleanupOldSessions` 가 별도 관리(시뮬 30개,
+///   실기는 보존). trial 의 timeseries ref 가 stale 일 수 있음 — 읽을 때 파일 존재를 확인.
 public final class WalkTrialStore: @unchecked Sendable {
     // @unchecked Sendable — 모든 mutation 이 file I/O (atomic write) + Swift atomic.
 
@@ -52,28 +54,20 @@ public final class WalkTrialStore: @unchecked Sendable {
     /// 사이클 V285: index.json 25MB / 72599 file 누적 → 앱 시작 지연 + Library lag.
     public static let retentionDays: Int = 90
 
-    /// init — Application Support 디렉토리 생성. 실패 시 falls back to /tmp (테스트 환경).
+    /// init — 기본 루트(`DarwinForgeDataRoot.defaultRoot()`) 아래 `trials/` 를 쓴다.
+    ///
+    /// **A01 (Phase 0)**: 종전에는 Application Support 를 직접 계산했다. `shared` 가 테스트
+    /// 프로세스에서 처음 불리면 운영 저장소에 trial 을 쓰고, 아래 background 정리가 운영
+    /// index 를 고쳐 썼다. 이제 XCTest 아래에서는 기본 루트가 프로세스별 임시 디렉터리다.
     ///
     /// **V285 (2026-05-24)**: init 직후 background `pruneOlderThan(retentionDays)` 호출.
-    /// 90일 초과 trial 자동 삭제. cleanup 결과는 telemetry 미발행 (silent, app 시작 친화).
+    /// 90일 초과 trial 자동 삭제(실기 제외). cleanup 결과는 telemetry 미발행 (silent, app 시작 친화).
     public init() {
         let fm = FileManager.default
-        let appSupport: URL
-        do {
-            appSupport = try fm.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-        } catch {
-            // Test or sandbox failure — temp 사용.
-            appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
-        }
-        let darwinForge = appSupport.appendingPathComponent("DarwinForge", isDirectory: true)
+        let darwinForge = DarwinForgeDataRoot.defaultRoot()
         self.trialsDir = darwinForge.appendingPathComponent("trials", isDirectory: true)
         self.indexURL = trialsDir.appendingPathComponent("index.json")
-        self.sessionsDir = darwinForge.appendingPathComponent("sessions", isDirectory: true)
+        self.sessionsDir = WalkSessionStore.directory(root: darwinForge)
         try? fm.createDirectory(at: trialsDir, withIntermediateDirectories: true)
         // V285 — background retention cleanup + index 부재 시 자동 복구.
         // 앱 시작 차단 안 함 (Task.detached background priority).
@@ -95,9 +89,13 @@ public final class WalkTrialStore: @unchecked Sendable {
     public init(testDirectory: URL) {
         self.trialsDir = testDirectory.appendingPathComponent("trials", isDirectory: true)
         self.indexURL = trialsDir.appendingPathComponent("index.json")
-        self.sessionsDir = testDirectory.appendingPathComponent("sessions", isDirectory: true)
+        self.sessionsDir = WalkSessionStore.directory(root: testDirectory)
         try? FileManager.default.createDirectory(at: trialsDir, withIntermediateDirectories: true)
     }
+
+    /// 이 저장소가 쓰는 루트(`trials/` 와 `sessions/` 의 부모). 세션 로거를 같은 루트로
+    /// 맞출 때 쓴다 — trial 의 timeseries 참조는 이 루트의 `sessions/` 기준 상대 경로다.
+    public var storageRoot: URL { trialsDir.deletingLastPathComponent() }
 
     // MARK: - CRUD
 
@@ -135,18 +133,8 @@ public final class WalkTrialStore: @unchecked Sendable {
     @discardableResult
     public func updateLabel(id: String, label: UserLabel) -> Bool {
         guard let trial = load(id: id) else { return false }
-        let updated = WalkTrial(
-            id: trial.id,
-            startedAtIso: trial.startedAtIso,
-            endedAtIso: trial.endedAtIso,
-            durationSec: trial.durationSec,
-            endReason: trial.endReason,
-            config: trial.config,
-            outcome: trial.outcome,
-            label: label,
-            timeseries: trial.timeseries
-        )
-        return append(updated)  // overwrite + index update.
+        // A01 — 필드를 손으로 나열하지 않는다(종전 구현은 operatorNote 를 떨어뜨렸다).
+        return append(trial.withLabel(label))  // overwrite + index update.
     }
 
     /// trial 삭제. timeseries jsonl 은 건드리지 않음 (별도 retention 정책).
@@ -250,7 +238,13 @@ public final class WalkTrialStore: @unchecked Sendable {
         let fm = FileManager.default
         for entry in index {
             let parsed = iso.date(from: entry.startedAtIso) ?? isoFallback.date(from: entry.startedAtIso)
-            if let date = parsed, date >= cutoff {
+            // A01 — 실기 trial 은 기간과 무관하게 보존. 로봇을 다시 걷게 해도 같은 데이터는
+            // 나오지 않는다. 지우는 것은 사용자가 Library 에서 명시적으로 할 때뿐이다.
+            // 온보드(SSH)로 걸은 trial 도 지우지 않는다 — `isRealRobot` 은 false 지만 로봇이
+            // 실제로 걸었고 사용자의 라벨이 붙어 있을 수 있다(A01 리뷰 수정).
+            if entry.isRealRobot || entry.isOnboardLinked {
+                kept.append(entry)
+            } else if let date = parsed, date >= cutoff {
                 kept.append(entry)
             } else {
                 // expired — file 삭제 + index 에서 제외.
@@ -284,7 +278,17 @@ public final class WalkTrialStore: @unchecked Sendable {
 
     // MARK: - Timeseries helpers
 
-    /// timeseries jsonl 파일 존재 확인. 30일 retention 초과 시 false.
+    /// timeseries jsonl 의 `sessions/` 기준 상대 경로 — 실기는 `real/<file>`, 그 외는 `<file>`.
+    /// 세션 로거가 실기 세션을 `sessions/real/` 에 쓰므로(A01) 파일 이름만으로는 못 찾는다.
+    public static func timeseriesRelativePath(forSessionFile url: URL) -> String {
+        let name = url.lastPathComponent
+        let parent = url.deletingLastPathComponent().lastPathComponent
+        return parent == WalkSessionStore.realFolderName
+            ? WalkSessionStore.realFolderName + "/" + name
+            : name
+    }
+
+    /// timeseries jsonl 파일 존재 확인. 시뮬 세션은 보존 한도(30개) 초과 시 false.
     public func hasTimeseries(_ ref: TimeseriesRef) -> Bool {
         let url = sessionsDir.appendingPathComponent(ref.jsonlRelativePath, isDirectory: false)
             .standardizedFileURL

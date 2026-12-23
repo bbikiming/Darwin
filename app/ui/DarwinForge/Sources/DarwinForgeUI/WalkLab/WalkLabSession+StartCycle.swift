@@ -434,7 +434,9 @@ extension WalkLabSession {
                 requestedPreset: requestedPreset?.rawValue,
                 startBlockedReason: startBlockedReason,
                 walkCycleTaskActiveAtStart: walkCycleTask != nil,
-                lastRobotEventAtStart: lastRobotEvent
+                lastRobotEventAtStart: lastRobotEvent,
+                // A01 — 주입된 저장 루트(nil = 기본 루트). 테스트 격리용.
+                storageRoot: recorder.storageRoot
             )
             // v1.9.2: Logger 의 startedAt 과 sync — summary.id 와 jsonl filename
             // 일치 보장. 종전: 별도 Date() → 3ms drift → matching 실패.
@@ -539,6 +541,8 @@ extension WalkLabSession {
         // v1.11.2 (2026-05-18): CI Swift 5.9 strict concurrency 호환 — outer
         // `weak store = self.store` 가 inner closure 에서 var-like 로 재캡쳐되어
         // error. `[weak self]` 만 캡쳐하고 inner 가 self?.store 통해 access.
+        // cycle 이 스스로 끝날 때 확정할 trial 을 지금 못 박아 둔다(`swcHandleCycleEnded`).
+        let trialToken = trialStartCapture?.token
         walkCycleTask = Task.detached(priority: .userInitiated) { [weak self] in
             await prev?.value
             let result = await Self.runContinuousWalk(
@@ -566,19 +570,8 @@ extension WalkLabSession {
                 }
             )
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isRobotWalking = false
-                // 사이클 159 (P0-1 fix): walk 종료 → IMU slow polling 복원 (perf).
-                self.store?.imuFastPollActive = false
-                // v1.11.24 audit P1-1 — cycle 정상/비정상 종료 시 활성 preset clear.
-                self.activeRobotPreset = nil
-                self.lastCycleResult = result
-                if result.isSuccess {
-                    self.lastRobotEvent = "✅ \(result.userMessage) — walkReady 복귀 (\(presetLabel))"
-                } else {
-                    self.lastRobotEvent = "🛑 \(result.userMessage) (\(presetLabel))"
-                }
-                self.finalizeSessionLog()
+                self?.swcHandleCycleEnded(result: result, presetLabel: presetLabel,
+                                          trialToken: trialToken)
             }
         }
         return true
@@ -628,6 +621,8 @@ extension WalkLabSession {
                    "mode": AnyCodable("kickChain")]
         )
         // v1.11.2 (2026-05-18): CI Swift 5.9 strict concurrency 호환 (line 960 와 동일).
+        // cycle 이 스스로 끝날 때 확정할 trial 을 지금 못 박아 둔다(`swcHandleCycleEnded`).
+        let trialToken = trialStartCapture?.token
         walkCycleTask = Task.detached(priority: .userInitiated) { [weak self] in
             await prev?.value
             let result = await Self.runWalkCycle(
@@ -654,22 +649,40 @@ extension WalkLabSession {
                 }
             )
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isRobotWalking = false
-                // 사이클 159 (P0-1 fix): jog 종료 → IMU slow polling 복원.
-                self.store?.imuFastPollActive = false
-                // v1.11.24 audit iter3-A — jog 단발 cycle 도 cleanup 일치.
-                self.activeRobotPreset = nil
-                self.lastCycleResult = result
-                if result.isSuccess {
-                    self.lastRobotEvent = "✅ \(result.userMessage) — walkReady 복귀 (\(presetLabel))"
-                } else {
-                    self.lastRobotEvent = "🛑 \(result.userMessage) (\(presetLabel))"
-                }
-                // v1.11.24 audit iter3-A — finalize log for natural jog completion
-                // (loop=false → kick chain 끝나면 외부 stop() 없어도 cycle 종료).
-                self.finalizeSessionLog()
+                // v1.11.24 audit iter3-A — jog 단발 cycle 도 cleanup 일치 (loop=false →
+                // kick chain 끝나면 외부 stop() 없어도 cycle 종료 → log finalize).
+                self?.swcHandleCycleEnded(result: result, presetLabel: presetLabel,
+                                          trialToken: trialToken)
             }
         }
+    }
+
+    // MARK: - cycle task 종료 처리 (continuous / jog 공통)
+
+    /// 보행 cycle task 가 끝났을 때(스스로든 cancel 이든) main 에서 하는 정리.
+    /// 종전에는 continuous·jog 두 closure 에 같은 본문이 복사돼 있었다.
+    ///
+    /// **A01 리뷰 수정**: 세션 로그를 닫기 **전에** trial 을 확정한다. 순서가 반대면
+    /// trial 이 로거(= timeseries 경로·sample 수)를 잃어 측정값 없는 자리표시 점수로
+    /// 저장된다. cancel 로 끝난 경우는 취소한 쪽 책임이라 `finalizeTrialOnCycleEnd` 가
+    /// 건드리지 않는다.
+    ///
+    /// - Parameter trialToken: 이 cycle 을 띄울 때 걸려 있던 trial capture 의 token.
+    @MainActor
+    internal func swcHandleCycleEnded(result: WalkCycleResult, presetLabel: String,
+                                      trialToken: UUID?) {
+        isRobotWalking = false
+        // 사이클 159 (P0-1 fix): walk 종료 → IMU slow polling 복원 (perf).
+        store?.imuFastPollActive = false
+        // v1.11.24 audit P1-1 — cycle 정상/비정상 종료 시 활성 preset clear.
+        activeRobotPreset = nil
+        lastCycleResult = result
+        if result.isSuccess {
+            lastRobotEvent = "✅ \(result.userMessage) — walkReady 복귀 (\(presetLabel))"
+        } else {
+            lastRobotEvent = "🛑 \(result.userMessage) (\(presetLabel))"
+        }
+        finalizeTrialOnCycleEnd(reason: result.reason, token: trialToken)
+        finalizeSessionLog()
     }
 }

@@ -53,14 +53,28 @@ public final class WalkSessionAutoTuner: ObservableObject {
     private var sessionsSinceCleanup: Int = 0
     public static let cleanupEvery: Int = 5
 
-    public init() {
+    /// summary 를 읽고 보존 정리를 돌릴 루트(nil = 기본 루트).
+    private let storageRoot: URL?
+
+    /// - Parameter storageRoot: summary 를 읽을 루트(nil = 기본 루트). 테스트 주입용.
+    public init(storageRoot: URL? = nil) {
+        self.storageRoot = storageRoot
         // 시작 시 디스크 summary load — 사용자 history 보존.
-        self.recentSummaries = WalkSessionStore.loadAllSummaries()
+        // **A01 (Phase 0)**: 실기 세션의 summary 만. 종전에는 `sessions/` 의 summary 를
+        // 출처 구분 없이 다 읽어, 테스트·시뮬이 남긴 summary 가 "최근 N회 일관성" 판단에
+        // 섞였다 — 그 판단이 다음 보행의 보정 강도·D항·tau 를 바꾼다.
+        self.recentSummaries = WalkSessionStore.loadAllSummaries(realRobotOnly: true,
+                                                                 root: storageRoot)
     }
 
     /// 종료된 session 의 분석 결과 record.
     /// 이미 디스크에 .summary.json 저장된 상태 가정.
-    public func record(_ summary: WalkSessionSummary, currentLevel: Int) {
+    ///
+    /// - Parameter isRealRobot: 이 세션이 실기였는가(세션 헤더의 `isRealRobot`).
+    ///   **기본값이 없다** — 호출부가 출처를 밝히게 한다. false 면 기록하지 않고 권고도
+    ///   다시 계산하지 않는다: 시뮬 세션은 로봇에 적용될 값을 고르는 근거가 아니다(A01).
+    public func record(_ summary: WalkSessionSummary, currentLevel: Int, isRealRobot: Bool) {
+        guard isRealRobot else { return }
         recentSummaries.insert(summary, at: 0)
         if recentSummaries.count > 50 {
             recentSummaries.removeLast(recentSummaries.count - 50)
@@ -72,7 +86,7 @@ public final class WalkSessionAutoTuner: ObservableObject {
         sessionsSinceCleanup += 1
         if sessionsSinceCleanup >= Self.cleanupEvery {
             sessionsSinceCleanup = 0
-            WalkSessionStore.cleanupOldSessions()
+            WalkSessionStore.cleanupOldSessions(root: storageRoot)
         }
     }
 

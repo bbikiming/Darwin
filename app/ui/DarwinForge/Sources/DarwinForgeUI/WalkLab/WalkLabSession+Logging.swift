@@ -254,7 +254,10 @@ extension WalkLabSession {
                 }.map { $0.name })
                 let loads = snap.filter { legJointNames.contains($0.key) }.map { Double($0.value.l) }
                 return loads.max()
-            }()
+            }(),
+            // A01 — 온보드 텔레메트리(로봇 시계 ts_ms·seq_applied·위상·래치 진폭).
+            // 직결 bus 경로에서는 온보드 텔레메트리가 꺼져 있어 nil.
+            onboard: store?.lastOnboardSample.map(WalkSessionOnboardSnapshot.init)
         )
         logger.append(sample)
     }
@@ -315,8 +318,10 @@ extension WalkLabSession {
         // 종전: cleanupOldSessions 는 autoTuner.record 안에 cleanupEvery 카운트 기반만
         //       호출 → autoTuner 비활성/우회 시 cleanup 영원히 미실행. 본 호출이 모든
         //       session 종료 path 에서 보장.
-        WalkSessionStore.cleanupOldSessions()
-        autoTuner.record(summary, currentLevel: correctorIntensityLevel)
+        WalkSessionStore.cleanupOldSessions(root: recorder.storageRoot)
+        // A01 — 출처를 함께 넘긴다. 시뮬 세션은 자동 튜닝 근거로 쓰이지 않는다.
+        autoTuner.record(summary, currentLevel: correctorIntensityLevel,
+                         isRealRobot: logger.header.isRealRobot)
         lastRobotEvent = "📊 session 분석 완료 — \(summary.recommendationReason)"
 
         // **v1.11.14 (2026-05-19)** — 활성 실험이 있으면 자동 폐루프.
@@ -381,16 +386,21 @@ extension WalkLabSession {
     /// 가능 (현실에선 ISO timestamp 라 거의 충돌 X, 그러나 defensive coding).
     nonisolated static func loadSummaryFromDisk(sessionId: String,
                                                  baseDir: URL? = nil) -> WalkSessionSummary? {
-        guard let dir = baseDir ?? WalkSessionStore.sessionsDir else { return nil }
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return nil
-        }
+        let files = sessionFiles(baseDir: baseDir)
         let match = files.first { url in
             extractSessionIdFromSummary(url) == sessionId
         }
         guard let url = match, let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(WalkSessionSummary.self, from: data)
+    }
+
+    /// **A01 (Phase 0)**: 세션 파일 후보 목록. `baseDir` 주입 시 그 디렉터리만(테스트),
+    /// 아니면 기본 루트의 `sessions/real` + `sessions` 둘 다 — 실기 세션이 `real/` 로
+    /// 옮겨 간 뒤에도 baseline/실험 summary 를 찾을 수 있어야 한다.
+    nonisolated private static func sessionFiles(baseDir: URL?) -> [URL] {
+        guard let dir = baseDir else { return WalkSessionStore.listSessionFiles() }
+        return (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil)) ?? []
     }
 
     /// **v1.11.14.3 cold 2차**: prefix match 강화. WalkSessionLogger 의 명명 규칙
@@ -412,11 +422,7 @@ extension WalkLabSession {
     /// **v1.11.14.3**: baseDir inject — test 에서 임시 디렉토리 사용 가능.
     nonisolated static func loadAllExperimentSummaries(experimentId: String,
                                                        baseDir: URL? = nil) -> [WalkSessionSummary] {
-        guard let dir = baseDir ?? WalkSessionStore.sessionsDir else { return [] }
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return []
-        }
+        let files = sessionFiles(baseDir: baseDir)
         let decoder = JSONDecoder()
         // jsonl 의 header 에 experimentId 매치 → summary load.
         // **v1.11.14.3 (2026-05-19) — 진단 cold #D fix**: jsonl 전체 load 가 큰 sample

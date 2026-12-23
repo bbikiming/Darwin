@@ -335,7 +335,12 @@ private struct TrialDetailView: View {
     /// **v1.16.0.1 fix (code-reviewer H2 + critic Minor #1)**: 종전 computed property 였으나
     /// 매 body 재평가 시 `store.query` × 2 (rule + coord) + `store.load` 디스크 I/O 반복.
     /// @State 로 캐시 + `onAppear` / trial 변경 시만 refresh.
-    @State private var recommendations: [WalkTrialRecommendation] = []
+    ///
+    /// **A01 (Phase 0)**: 추천 목록 대신 결과(추천 또는 "실기 데이터 부족" 사유)를 든다.
+    /// 초기값은 빈 추천 — 첫 refresh 전에는 섹션을 그리지 않는다.
+    @State private var recommendationOutcome: WalkTrialRecommendationOutcome = .recommendations([])
+
+    private var recommendations: [WalkTrialRecommendation] { recommendationOutcome.recommendations }
 
     var body: some View {
         ScrollView {
@@ -349,7 +354,8 @@ private struct TrialDetailView: View {
                 outcomeDetailSection
                 Divider()
                 labelSection
-                if !recommendations.isEmpty {
+                // A01 — 추천이 없어도 사유가 있으면 섹션을 보여 준다(조용히 사라지지 않게).
+                if !recommendations.isEmpty || recommendationOutcome.emptyStateMessage != nil {
                     Divider()
                     recommenderSection
                 }
@@ -363,14 +369,13 @@ private struct TrialDetailView: View {
     }
 
     private func refreshRecommendations() {
-        // 사이클 151 (codex MAJOR #1 follow-up): 사용자의 robot 연결 상태에 따라
-        // realRobotOnly 자동 결정 — 실 robot 연결 시 sim 추천 제외 (안전 default).
-        // session.store?.bus != nil 이면 연결 — cycle 119 audit #31 의 의도 달성.
-        let robotConnected = session.store?.bus != nil
-        recommendations = WalkTrialRecommender.shared.recommend(
-            for: trial.config.preset,
-            realRobotOnly: robotConnected
-        )
+        // **A01 (Phase 0)**: 연결 상태와 무관하게 실기 trial 만 근거로 삼는다(추천기 기본값).
+        // 종전에는 `bus != nil` 일 때만 sim 을 뺐다 — 온보드(SSH) 연결은 bus 가 없어
+        // 실 로봇이 붙어 있는데도 기구학 sim trial 로 만든 추천이 나왔고 그대로 적용할 수
+        // 있었다. 실기 trial 이 모자라면 추천 대신 "실기 데이터 부족" 사유가 온다.
+        // 이 뷰가 보고 있는 저장소(`store`)로 물어본다 — 목록과 추천의 출처를 맞춘다.
+        recommendationOutcome = WalkTrialRecommender(store: store)
+            .recommendOutcome(for: trial.config.preset)
     }
 
     private var header: some View {
@@ -605,13 +610,22 @@ private struct TrialDetailView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("같은 preset (\(trial.config.preset)) 추천")
                 .font(.headline)
-            let robotConnected = session.store?.bus != nil
+            // 온보드(SSH)도 "연결됨"이다 — bus 만 보면 온보드에서 확인 절차가 빠진다.
+            let robotConnected = session.store?.isRobotConnected ?? false
             ForEach(recommendations) { rec in
                 WalkTrialRecommenderCard(
                     recommendation: rec,
                     robotConnected: robotConnected,
                     onApply: { applyRecommendation(rec) }
                 )
+            }
+            // A01 — 추천이 없는 이유(실기 데이터 부족)를 그대로 보여 준다.
+            if let message = recommendationOutcome.emptyStateMessage {
+                Label(message, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("walktrial.recommender.insufficientData")
             }
         }
     }

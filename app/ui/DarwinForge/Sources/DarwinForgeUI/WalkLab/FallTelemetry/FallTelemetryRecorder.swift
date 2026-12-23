@@ -9,7 +9,7 @@ import Foundation
 ///
 /// # File layout
 /// ```
-/// ~/Library/Application Support/DarwinForge/FallEvents/<sessionId>/
+/// <root>/FallEvents/<sessionId>/      (root = DarwinForgeDataRoot.defaultRoot())
 ///     fall-<ISO8601>.jsonl    ← manifest (line 1) + ring dump + live samples + outcome
 /// ```
 ///
@@ -27,13 +27,11 @@ public final class FallTelemetryRecorder {
 
     // MARK: - Static root
 
-    /// `~/Library/Application Support/DarwinForge/FallEvents/`
+    /// `<기본 루트>/FallEvents/`. **A01**: Application Support 를 직접 계산하지 않는다 —
+    /// `WalkLabSession` 이 이 기록기를 인자 없이 만들기 때문에, 테스트에서 낙상 경로가
+    /// 한 번 타면 운영 저장소에 파일이 생겼다. 기본 루트는 XCTest 아래에서 임시 디렉터리다.
     public static func rootDirectory() -> URL {
-        let support = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? FileManager.default.temporaryDirectory
-        return support
-            .appendingPathComponent("DarwinForge", isDirectory: true)
+        DarwinForgeDataRoot.defaultRoot()
             .appendingPathComponent("FallEvents", isDirectory: true)
     }
 

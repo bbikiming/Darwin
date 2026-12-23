@@ -191,7 +191,8 @@ public struct WalkTrialAutoGeneratorSheet: View {
     }
 
     private func startGeneration() {
-        guard session.store?.bus == nil else {
+        // A01 — 직결 bus 뿐 아니라 온보드(SSH) 연결도 "실 robot 연결"이다.
+        guard WalkTrialAutoGenerator.isSimulationOnly(session) else {
             // 실 robot 연결 — UI 가 차단 (도구 자체도 거부하지만 사용자 안내).
             return
         }

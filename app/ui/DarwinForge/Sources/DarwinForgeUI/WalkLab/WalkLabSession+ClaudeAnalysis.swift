@@ -50,12 +50,8 @@ extension WalkLabSession {
         // sample 통계 builder — sessionId → PhaseStats 배열.
         // 세션 jsonl 을 디스크에서 read.
         let builder: (String) -> [WalkSessionClaudePrompt.PhaseStats] = { sessionId in
-            guard let dir = WalkSessionStore.sessionsDir else { return [] }
-            // sessionId 기준으로 .jsonl 파일 찾기.
-            let fm = FileManager.default
-            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-                return []
-            }
+            // sessionId 기준으로 .jsonl 파일 찾기. A01 — 실기(`sessions/real`)와 평면 디렉터리 둘 다.
+            let files = WalkSessionStore.listSessionFiles()
             let match = files.first { $0.lastPathComponent.contains(sessionId) && $0.pathExtension == "jsonl" }
             guard let url = match else { return [] }
             guard let data = try? Data(contentsOf: url) else { return [] }

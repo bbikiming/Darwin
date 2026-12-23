@@ -97,6 +97,38 @@ public final class WalkLabRecorder {
     /// **이전 from WalkLabSession.lastLoggedJointFailures** (V281-3).
     var lastLoggedJointFailures: [JointID: Int] = [:]
 
+    // MARK: - 저장 위치 주입 (A01, Phase 0)
+
+    /// 세션 jsonl 저장 루트. nil = `DarwinForgeDataRoot.defaultRoot()`.
+    /// 테스트가 임시 디렉터리를 꽂아 세션 종료 경로 전체(jsonl → trial)를 격리 검증한다.
+    var storageRoot: URL?
+
+    /// 세션 종료 시 trial 을 쓰는 저장소. 종전에는 종료 경로가 `WalkTrialStore.shared` 를
+    /// 직접 불러 주입할 길이 없었다 — 테스트가 세션을 한 번 돌릴 때마다 운영 저장소에
+    /// trial 이 쌓였다. 주입 시에는 `storageRoot` 도 같은 루트로 맞춘다(trial 의
+    /// timeseries 참조가 그 저장소의 `sessions/` 를 가리키므로).
+    var trialStore: WalkTrialStore = .shared
+
+    /// 마지막 trial 저장 Task. 저장은 비동기(파일 I/O)라, 테스트가 고정 sleep 대신 이
+    /// Task 를 기다려 "저장이 끝났다"를 결정적으로 확인한다.
+    var lastTrialFinalizeTask: Task<Void, Never>?
+
+    /// 사용자 정지를 기다리며 보류 중인 라벨 시트.
+    ///
+    /// 보행이 **자동으로** 끝났을 때(최대 시간·통신 실패·기울기 자동 정지) trial 은 그
+    /// 자리에서 저장하지만 라벨 시트는 띄우지 않는다. 그 순간 로봇은 토크가 켜진 채
+    /// 기울어 있을 수 있고, 창을 덮는 시트는 E-STOP 버튼과 Esc 단축키를 가린다.
+    /// 시트는 사용자가 정지(또는 비상 정지)를 누를 때 띄운다 — 종전과 같은 시점이다.
+    struct HeldLabelPrompt {
+        /// 보류된 trial 의 capture token.
+        let token: UUID
+        /// 저장이 끝난 trial. 저장(비동기)이 아직이면 nil.
+        var trial: WalkTrial?
+        /// 사용자가 이미 정지를 눌렀다 — 저장이 끝나는 대로 시트를 띄운다.
+        var userReleased: Bool
+    }
+    var heldLabelPrompt: HeldLabelPrompt?
+
     // MARK: - init
 
     /// 기본 init — 모든 state nil/empty 로 시작. WalkLabSession init 에서

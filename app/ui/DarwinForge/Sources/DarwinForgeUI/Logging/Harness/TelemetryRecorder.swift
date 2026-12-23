@@ -327,13 +327,13 @@ public enum TelemetryStore {
     public static let maxRetainedSessions = 30
     public static let maxRetainedBytes: UInt64 = 500 * 1024 * 1024
 
-    /// `~/Library/Application Support/DarwinForge/Harness/`
+    /// `<기본 루트>/Harness/` — 앱에서는 `~/Library/Application Support/DarwinForge/Harness/`.
+    ///
+    /// **A01 (Phase 0)**: 기본 루트 경유. 테스트가 `_startInDirectory(tmp)` 로 시작해도
+    /// `stop()` 의 `archive`/`enforceRetention` 은 이 경로를 쓴다 — 종전에는 테스트 세션이
+    /// 운영 저장소의 `Harness/sessions` 로 옮겨지고 보존 정리가 운영 세션을 지웠다.
     public static func rootDirectory() -> URL {
-        let support = FileManager.default
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first ?? FileManager.default.temporaryDirectory
-        return support
-            .appendingPathComponent(appSupportFolderName, isDirectory: true)
+        DarwinForgeDataRoot.defaultRoot()
             .appendingPathComponent(harnessFolderName, isDirectory: true)
     }
 

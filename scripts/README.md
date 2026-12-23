@@ -41,3 +41,12 @@
 환경 변수: `ROBOTIS_HOST`, `ROBOTIS_USER`, `ROBOTIS_SSH_KEY` (선택), `ROBOTIS_SSH_PORT` (선택).
 
 수동 검증 checklist: [`docs/walk-lab/SMOKE_TEST_CHECKLIST.md`](../docs/walk-lab/SMOKE_TEST_CHECKLIST.md).
+
+## Phase 0 로드맵 A01 — 데이터 저장소 분류 (읽기 전용)
+
+- [`data-store/classify_walk_store.py`](data-store/classify_walk_store.py) — 저장 루트
+  (`.../DarwinForge`)의 세션을 실기 / 시뮬 / 헤더뿐으로, trial 파일을 index 에 있는 것 /
+  없는 것(orphan)으로 센다. **아무것도 지우거나 옮기지 않는다** — 정리 여부는 보고서를
+  본 뒤 따로 결정한다.
+  - 실행: `python3 scripts/data-store/classify_walk_store.py --root <저장 루트> [--json]`
+  - 테스트: `python3 -m unittest discover -s scripts/data-store -p 'test_*.py'`

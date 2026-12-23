@@ -14,29 +14,13 @@ import SwiftUI
 /// Logic 보존 — 모든 함수 signature / behavior 동일.
 extension WalkDataView {
 
-    /// 모든 세션의 jsonl 에서 header load.
+    /// 모든 세션의 jsonl 에서 header load. 첫 줄만 읽는다(`WalkSessionStore.loadHeadersById`).
     func loadHeaders() -> [String: WalkSessionHeader] {
-        var map: [String: WalkSessionHeader] = [:]
-        guard let dir = WalkSessionStore.sessionsDir else { return map }
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return map
-        }
-        let decoder = JSONDecoder()
-        for url in files where url.pathExtension == "jsonl" {
-            guard let data = try? Data(contentsOf: url),
-                  let firstLine = data.split(separator: 0x0a).first,
-                  let header = try? decoder.decode(WalkSessionHeader.self, from: Data(firstLine))
-            else { continue }
-            map[header.sessionId] = header
-        }
-        return map
+        WalkSessionStore.loadHeadersById()
     }
 
     func phaseStatsForSession(_ sessionId: String) -> [WalkSessionClaudePromptV2.PhaseStatsV2] {
-        guard let dir = WalkSessionStore.sessionsDir else { return [] }
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        let files = WalkSessionStore.listSessionFiles()
         let match = files.first { $0.lastPathComponent.contains(sessionId) && $0.pathExtension == "jsonl" }
         guard let url = match, let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
@@ -53,9 +37,7 @@ extension WalkDataView {
 
     /// V280-C: invokeClaudeAnalysis 의 inline builder 를 static helper 로 추출.
     static func phaseStatsClassic(forSessionId sessionId: String) -> [WalkSessionClaudePrompt.PhaseStats] {
-        guard let dir = WalkSessionStore.sessionsDir else { return [] }
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        let files = WalkSessionStore.listSessionFiles()
         let match = files.first { $0.lastPathComponent.contains(sessionId) && $0.pathExtension == "jsonl" }
         guard let url = match, let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
@@ -70,16 +52,7 @@ extension WalkDataView {
 
     /// 한 sessionId 의 jsonl 첫 줄 (header) load.
     func loadHeader(forSessionId id: String) -> WalkSessionHeader? {
-        guard let dir = WalkSessionStore.sessionsDir else { return nil }
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
-            return nil
-        }
-        let match = files.first { $0.lastPathComponent.contains(id) && $0.pathExtension == "jsonl" }
-        guard let url = match, let data = try? Data(contentsOf: url),
-              let firstLine = data.split(separator: 0x0a).first
-        else { return nil }
-        return try? JSONDecoder().decode(WalkSessionHeader.self, from: Data(firstLine))
+        WalkSessionStore.loadHeader(forSessionId: id)
     }
 
     /// **v1.11.14 (2026-05-19) — fix 진단 문서 #2**: 현재 WalkLab config 기준 + 한 axis 만 override.

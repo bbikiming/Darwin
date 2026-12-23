@@ -29,7 +29,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
     func test_record_setsStabilityRecommendation() {
         let t = WalkSessionAutoTuner()
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.15, tauUsed: 5.0, tauRec: 5.0, stabConf: 0.7),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         XCTAssertNotNil(t.pendingStabilityRecommendation)
         XCTAssertEqual(t.pendingStabilityRecommendation?.derivativeTimeSec ?? -1, 0.15, accuracy: 1e-12)
     }
@@ -38,7 +38,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
     func test_record_lowConfidence_noRecommendation() {
         let t = WalkSessionAutoTuner()
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.15, tauUsed: 5.0, tauRec: 5.0, stabConf: 0.3),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         XCTAssertNil(t.pendingStabilityRecommendation)
     }
 
@@ -46,7 +46,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
     func test_record_noChange_noRecommendation() {
         let t = WalkSessionAutoTuner()
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.12, tauUsed: 5.0, tauRec: 5.0, stabConf: 0.8),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         XCTAssertNil(t.pendingStabilityRecommendation)
     }
 
@@ -54,7 +54,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
     func test_record_legacySummary_noRecommendation() {
         let t = WalkSessionAutoTuner()
         t.record(summary(id: "s1", dUsed: nil, dRec: nil, tauUsed: nil, tauRec: nil, stabConf: nil),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         XCTAssertNil(t.pendingStabilityRecommendation)
     }
 
@@ -63,10 +63,10 @@ final class AutoTuningAutoTunerTests: XCTestCase {
         let t = WalkSessionAutoTuner()
         // 첫 세션: 하향 (0.12→0.09).
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.09, tauUsed: 5.0, tauRec: 5.0, stabConf: 0.7),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         // 두 번째 세션: 상향 (0.12→0.15) → 방향 충돌.
         t.record(summary(id: "s2", dUsed: 0.12, dRec: 0.15, tauUsed: 5.0, tauRec: 5.0, stabConf: 0.7),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         XCTAssertNil(t.pendingStabilityRecommendation, "상·하 혼재 → 차단")
     }
 
@@ -75,7 +75,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
         let t = WalkSessionAutoTuner()
         t.autoApplyEnabled = false
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.18, tauUsed: 5.0, tauRec: 4.0, stabConf: 0.7),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         let r = t.stabilityToApply(currentDTerm: 0.12, currentTau: 5.0)
         XCTAssertEqual(r.dTerm, 0.12, accuracy: 1e-12)
         XCTAssertEqual(r.tau, 5.0, accuracy: 1e-12)
@@ -86,7 +86,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
         let t = WalkSessionAutoTuner()
         t.autoApplyEnabled = true
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.18, tauUsed: 5.0, tauRec: 4.0, stabConf: 0.7),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         let r = t.stabilityToApply(currentDTerm: 0.12, currentTau: 5.0)
         XCTAssertEqual(r.dTerm, 0.18, accuracy: 1e-12)
         XCTAssertEqual(r.tau, 4.0, accuracy: 1e-12)
@@ -96,7 +96,7 @@ final class AutoTuningAutoTunerTests: XCTestCase {
     func test_userOverride_resetsStabilityRecommendation() {
         let t = WalkSessionAutoTuner()
         t.record(summary(id: "s1", dUsed: 0.12, dRec: 0.15, tauUsed: 5.0, tauRec: 5.0, stabConf: 0.7),
-                 currentLevel: 2)
+                 currentLevel: 2, isRealRobot: true)
         XCTAssertNotNil(t.pendingStabilityRecommendation)
         t.userOverride()
         XCTAssertNil(t.pendingStabilityRecommendation)
@@ -137,7 +137,7 @@ final class AutoTuningSessionGateTests: XCTestCase {
         XCTAssertEqual(session.correctionApplyMode, "robotApplied", "precondition")
 
         session.autoTuner.autoApplyEnabled = true
-        session.autoTuner.record(summaryDChange(), currentLevel: 2)
+        session.autoTuner.record(summaryDChange(), currentLevel: 2, isRealRobot: true)
         XCTAssertNotNil(session.autoTuner.pendingStabilityRecommendation, "precondition: pending set")
 
         let before = session.derivativeTimeSec
@@ -151,7 +151,7 @@ final class AutoTuningSessionGateTests: XCTestCase {
         let session = WalkLabSession(harness: RecordingHarness())
         XCTAssertEqual(session.correctionApplyMode, "simOnly", "precondition: bus 없음")
         session.autoTuner.autoApplyEnabled = true
-        session.autoTuner.record(summaryDChange(), currentLevel: 2)
+        session.autoTuner.record(summaryDChange(), currentLevel: 2, isRealRobot: true)
         XCTAssertNotNil(session.autoTuner.pendingStabilityRecommendation, "precondition: pending set")
 
         session.swcApplyAutoTuningStability()
