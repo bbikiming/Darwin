@@ -16,6 +16,61 @@ const FLAG_INVALID: u16 = 0x4000;
 const FLAG_TORQUE_OFF: u16 = 0x2000;
 const POSITION_MASK: u16 = 0x0FFF;
 
+/// 관절 한계 위반 한 건 — 게이트(`safety::gate`)와 V1 이 같은 목록을 쓴다.
+///
+/// 종전에는 `validate` 가 사람이 읽는 요약 문자열만 돌려줘서, 앱·MCP 가 "어느
+/// step 의 어느 관절인지"를 문자열에서 다시 파싱해야 했다. 검사 로직은 한 곳에
+/// 두고 표현(문자열 / 직렬화 리포트)만 호출자가 고른다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JointLimitViolation {
+    /// 위반이 나온 step index (0-based).
+    pub step: usize,
+    /// 위반 관절.
+    pub joint: JointId,
+    /// 서보로 실제 나갈 값 (하위 12비트).
+    pub value: u16,
+    /// 허용 최소 raw.
+    pub min: u16,
+    /// 허용 최대 raw.
+    pub max: u16,
+}
+
+/// 페이지의 모든 관절 한계 위반을 step·관절 순서로 반환.
+///
+/// SKIP(32767) / INVALID(0x4000) / TORQUE_OFF(0x2000) 슬롯은 송출되지 않으므로 제외.
+pub fn violations(page: &MotionPage) -> Vec<JointLimitViolation> {
+    let mut out = Vec::new();
+    for (step_idx, step) in page.steps.iter().enumerate() {
+        for slot in 1..=NUM_JOINTS_IN_STEP.min(20) {
+            if slot >= step.positions.len() {
+                break;
+            }
+            let raw = step.positions[slot];
+
+            // SKIP / INVALID / TORQUE_OFF 제외
+            if raw == SKIP_MARKER || (raw & FLAG_INVALID) != 0 || (raw & FLAG_TORQUE_OFF) != 0 {
+                continue;
+            }
+
+            let Some(joint) = JointId::from_byte(slot as u8) else {
+                continue;
+            };
+            let limits = JointLimits::for_joint(joint);
+            let value = raw & POSITION_MASK;
+            if value < limits.position_min || value > limits.position_max {
+                out.push(JointLimitViolation {
+                    step: step_idx,
+                    joint,
+                    value,
+                    min: limits.position_min,
+                    max: limits.position_max,
+                });
+            }
+        }
+    }
+    out
+}
+
 /// V1 — Joint Limit validator.
 #[derive(Debug, Default)]
 pub struct JointLimitValidator;
@@ -26,34 +81,15 @@ impl Validator for JointLimitValidator {
     }
 
     fn validate(&self, page: &MotionPage) -> Result<ValidatorReport> {
-        let mut violations: Vec<String> = Vec::new();
-
-        for (step_idx, step) in page.steps.iter().enumerate() {
-            for slot in 1..=NUM_JOINTS_IN_STEP.min(20) {
-                let i = slot;
-                if i >= step.positions.len() {
-                    break;
-                }
-                let raw = step.positions[i];
-
-                // SKIP / INVALID / TORQUE_OFF 제외
-                if raw == SKIP_MARKER || (raw & FLAG_INVALID) != 0 || (raw & FLAG_TORQUE_OFF) != 0 {
-                    continue;
-                }
-
-                let Some(joint) = JointId::from_byte(i as u8) else {
-                    continue;
-                };
-                let limits = JointLimits::for_joint(joint);
-                let value = raw & POSITION_MASK;
-                if value < limits.position_min || value > limits.position_max {
-                    violations.push(format!(
-                        "step {}: {:?} raw={} out of [{}, {}]",
-                        step_idx, joint, value, limits.position_min, limits.position_max
-                    ));
-                }
-            }
-        }
+        let violations: Vec<String> = violations(page)
+            .iter()
+            .map(|v| {
+                format!(
+                    "step {}: {:?} raw={} out of [{}, {}]",
+                    v.step, v.joint, v.value, v.min, v.max
+                )
+            })
+            .collect();
 
         if violations.is_empty() {
             Ok(ValidatorReport::Pass(self.stage()))

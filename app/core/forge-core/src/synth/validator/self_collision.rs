@@ -5,8 +5,9 @@
 //! # 본구현 (S9-10 V3)
 //!
 //! 본 validator 는 자체 휴리스틱을 구현하지 않고 [`crate::safety::self_collision`]
-//! 의 5종 충돌 룰 (knee hyperextension, hip roll, shoulder roll, arm-head,
-//! hip+knee 조합) 을 thin wrapper 로 호출해 [`ValidatorReport`] 로 매핑한다.
+//! 의 4종 충돌 룰 (knee hyperextension, hip roll, shoulder roll, arm-head) 을
+//! thin wrapper 로 호출해 [`ValidatorReport`] 로 매핑한다. (다섯 번째로 문서에
+//! 적혀 있던 hip+knee 조합 룰은 구현된 적이 없다 — `safety::self_collision` 참조.)
 
 use super::{Validator, ValidatorReport, ValidatorStage};
 use crate::motion::MotionPage;

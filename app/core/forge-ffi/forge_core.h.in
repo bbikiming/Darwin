@@ -398,6 +398,29 @@ char *fc_motion_mtn_to_json(const char *mtn_text, const char *generation, int *o
 char *fc_motion_json_to_mtn(const char *json_text, int *out_err);
 
 /*
+ 모션을 송신 게이트에 통과시키고 리포트 JSON 을 반환. 호출자가 fc_string_free.
+
+ 입력 `request_json`:
+ `{"motion": <Motion>, "options": {"confirm_risk": bool,
+   "current_pose": [null|u16 × 31], "entry_max_delta_raw": u16}}`
+ — `options` 와 그 안의 필드는 생략 가능. 모르는 필드는 거부한다.
+
+ 반환 JSON 은 `forge synth validate --json` · MCP `validate(format=json)` 과
+ 바이트 단위로 같다 (`forge_core::safety::gate::validate_request_json` 한 곳에서
+ 직렬화). **판정이 `blocked` 여도 호출은 성공** (`out_err = FC_OK`) — 차단은
+ 에러가 아니라 결과다. 호출자는 반드시 `verdict` / `hard_count` 를 읽어야 한다.
+
+ 실패 시 nullptr + `out_err`:
+ - `FC_ERR_INVALID` — 인자가 null 이거나 UTF-8 이 아님, 또는 페이지가 0개.
+ - `FC_ERR_CODEC` — 요청 JSON 해석 실패.
+ - `FC_ERR_PANIC` — 내부 panic.
+
+ 버스 핸들을 받지 않는다 — 순수 계산이며 로봇에 아무것도 쓰지 않는다.
+ */
+char *fc_motion_validate(const char *request_json,
+                         int *out_err);
+
+/*
  워크 엔진 생성.
  */
 struct fc_walk *fc_walk_new(void);

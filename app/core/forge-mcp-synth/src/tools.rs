@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 use forge_core::motion::{Motion, MotionPage, SafetyClass};
+use forge_core::safety::gate::{gate_motion, GateOptions, GateReport};
 use forge_core::synth::library::PageLibrary;
 use forge_core::synth::metadata::{PageMetadata, Tag};
 use forge_core::synth::ops::layer::{layer_pages, LayerInputs, LayerParams};
@@ -18,9 +19,7 @@ use forge_core::synth::ops::sequence::{Sequence, SequenceParams, DEFAULT_TRANSIT
 use forge_core::synth::ops::SynthOp;
 use forge_core::synth::provenance::{Manifest, ENGINE_VERSION};
 use forge_core::synth::validator::{
-    joint_limit::JointLimitValidator, self_collision::SelfCollisionValidator,
-    static_stability::StaticStabilityValidator, velocity::VelocityValidator, Validator,
-    ValidatorReport,
+    static_stability::StaticStabilityValidator, Validator, ValidatorReport,
 };
 
 use crate::engine::{backup_path, Engine, EngineError};
@@ -180,19 +179,27 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool_def(
             "validate",
-            "Motion JSON 에 4-stage validator 실행 (JointLimit / Velocity / SelfCollision / StaticStability).",
+            "Motion JSON 을 송신 게이트(관절 한계 / 속도 / 자기충돌 / 0 ms 점프 / 진입 전이 / HighRisk)와 V4 정적 안정성 proxy 로 검사. 읽기 전용. 검사를 완화하는 인자는 없다 — 단일발 지지 허용과 HighRisk 확인은 서버 운영자만 설정한다.",
             json!({
                 "type": "object",
                 "required": ["motion_json"],
                 "properties": {
                     "motion_json": { "type": "string", "description": "Motion JSON 문자열 (Motion 컨테이너)" },
-                    "single_foot_ok": { "type": "boolean", "default": false }
+                    "format": {
+                        "type": "string", "enum": ["markdown", "json"], "default": "markdown",
+                        "description": "json 이면 게이트 리포트만 JSON 으로 (앱·CLI 와 같은 형식). V4 는 markdown 에만 나온다."
+                    },
+                    "current_pose": {
+                        "type": "array",
+                        "items": { "type": ["integer", "null"], "minimum": 0, "maximum": 4095 },
+                        "description": "로봇의 현재 자세 (index == 관절 ID, 0 은 미사용, 모르면 null). 주면 첫 step 진입 전이를 검사한다. commit 에는 영향이 없다."
+                    }
                 }
             }),
         ),
         tool_def(
             "commit",
-            "Motion JSON 의 첫 페이지를 motion_4096.bin 의 슬롯에 기록. 항상 백업을 남긴다. validator FAIL 이거나 공식 카탈로그(예약) 슬롯이면 거부.",
+            "Motion JSON 의 첫 페이지를 motion_4096.bin 의 슬롯에 기록. 항상 백업을 남긴다. 게이트에 하드 소견이 있거나 V4 가 FAIL 이거나 공식 카탈로그(예약) 슬롯이면 거부. 검사를 완화하는 인자는 없다.",
             json!({
                 "type": "object",
                 "required": ["motion_json", "slot"],
@@ -205,8 +212,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "force": {
                         "type": "boolean", "default": false,
                         "description": "이미 채워진 *사용자* 슬롯 덮어쓰기. 예약 슬롯에는 효과 없음."
-                    },
-                    "single_foot_ok": { "type": "boolean", "default": false }
+                    }
                 }
             }),
         ),
@@ -632,34 +638,89 @@ fn tool_synth_procedural(args: &Value, engine: &Engine) -> Result<String, ToolEr
 // Tool 9: validate
 // ---------------------------------------------------------------------------
 
-fn validators_pipeline(page: &MotionPage, single_foot_ok: bool) -> [ValidatorReport; 4] {
-    let v1 = JointLimitValidator;
-    let v2 = VelocityValidator;
-    let v3 = SelfCollisionValidator;
+/// V4 정적 안정성 proxy 한 줄. 단일발 허용 여부는 **서버 정책** 에서만 온다.
+fn static_stability_line(page: &MotionPage, single_foot_ok: bool) -> (String, bool) {
     let meta = PageMetadata {
         single_foot_ok,
         ..Default::default()
     };
-    let v4 = StaticStabilityValidator::with_metadata(meta);
-    [
-        v1.validate(page).expect("v1 deterministic"),
-        v2.validate(page).expect("v2 deterministic"),
-        v3.validate(page).expect("v3 deterministic"),
-        v4.validate(page).expect("v4 deterministic"),
-    ]
+    let report = StaticStabilityValidator::with_metadata(meta)
+        .validate(page)
+        .expect("v4 deterministic");
+    match report {
+        ValidatorReport::Pass(_) => (
+            format!("  ✓ page {} StaticStability PASS\n", page.id),
+            false,
+        ),
+        ValidatorReport::Warn(_, m) => (
+            format!("  ! page {} StaticStability WARN  {m}\n", page.id),
+            false,
+        ),
+        ValidatorReport::Fail(_, m) => (
+            format!("  ✗ page {} StaticStability FAIL  {m}\n", page.id),
+            true,
+        ),
+    }
 }
 
-fn format_validator_results(reports: &[ValidatorReport]) -> String {
-    let mut s = String::new();
-    for r in reports {
-        let stage = format!("{:?}", r.stage());
-        match r {
-            ValidatorReport::Pass(_) => s.push_str(&format!("  ✓ {stage:<16} PASS\n")),
-            ValidatorReport::Warn(_, m) => s.push_str(&format!("  ! {stage:<16} WARN  {m}\n")),
-            ValidatorReport::Fail(_, m) => s.push_str(&format!("  ✗ {stage:<16} FAIL  {m}\n")),
+/// 게이트 요약 + V4 를 사람이 읽는 텍스트로. 반환의 bool 은 "거부해야 하는가".
+fn format_gate_and_stability(
+    pages: &[MotionPage],
+    gate: &GateReport,
+    single_foot_ok: bool,
+) -> (String, bool) {
+    let mut out = String::new();
+    for line in gate.summary_lines() {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let mut v4_failed = false;
+    for page in pages {
+        let (line, failed) = static_stability_line(page, single_foot_ok);
+        out.push_str(&line);
+        v4_failed |= failed;
+    }
+    (out, gate.is_blocked() || v4_failed)
+}
+
+/// 모델이 검사를 완화하려는 인자를 보냈으면 돌려줄 안내. 인자는 **무시** 한다 —
+/// 조용히 받아들이지도, 조용히 버리지도 않는다.
+fn relaxation_arg_notice(args: &Value) -> Option<String> {
+    let offered: Vec<&str> = ["single_foot_ok", "confirm_risk"]
+        .into_iter()
+        .filter(|k| args.get(*k).is_some())
+        .collect();
+    if offered.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "note: argument(s) {} are ignored — relaxing checks is a server-side setting \
+             owned by the operator, not a tool argument.\n",
+            offered.join(", ")
+        ))
+    }
+}
+
+/// `current_pose` 인자 (index == 관절 ID). 없으면 `None`.
+fn parse_current_pose(args: &Value) -> Result<Option<Vec<Option<u16>>>, ToolError> {
+    let Some(v) = args.get("current_pose") else {
+        return Ok(None);
+    };
+    if v.is_null() {
+        return Ok(None);
+    }
+    let arr = v
+        .as_array()
+        .ok_or_else(|| ToolError::BadArg("'current_pose' must be an array".into()))?;
+    let mut pose = Vec::with_capacity(arr.len());
+    for item in arr {
+        if item.is_null() {
+            pose.push(None);
+        } else {
+            pose.push(Some(int_in_range::<u16>(item, "current_pose[]")?));
         }
     }
-    s
+    Ok(Some(pose))
 }
 
 fn parse_motion_json(args: &Value) -> Result<Motion, ToolError> {
@@ -670,23 +731,36 @@ fn parse_motion_json(args: &Value) -> Result<Motion, ToolError> {
     Motion::from_json(s).map_err(|e| ToolError::BadArg(format!("invalid motion_json: {e}")))
 }
 
-fn tool_validate(args: &Value, _engine: &Engine) -> Result<String, ToolError> {
+fn tool_validate(args: &Value, engine: &Engine) -> Result<String, ToolError> {
     let motion = parse_motion_json(args)?;
-    let single_foot_ok = get_opt_bool(args, "single_foot_ok");
-    let mut out = String::new();
-    let mut any_fail = false;
-    for page in &motion.pages {
-        out.push_str(&format!("# Page {} '{}'\n", page.id, page.name));
-        let reports = validators_pipeline(page, single_foot_ok);
-        if reports.iter().any(|r| r.is_fail()) {
-            any_fail = true;
-        }
-        out.push_str(&format_validator_results(&reports));
+    // 확인(confirm_risk)은 모델이 줄 수 없다 — 서버 정책에서만 온다.
+    let options = GateOptions {
+        confirm_risk: engine.policy.confirm_high_risk,
+        current_pose: parse_current_pose(args)?,
+        entry_max_delta_raw: None,
+    };
+    let gate =
+        gate_motion(&motion.pages, &options).map_err(|e| ToolError::BadArg(e.to_string()))?;
+
+    let format = get_opt_str(args, "format").unwrap_or_else(|| "markdown".to_string());
+    if format.eq_ignore_ascii_case("json") {
+        // 앱(`fc_motion_validate`)·CLI(`--json`) 와 같은 직렬화 — 다른 텍스트를 붙이지 않는다.
+        return gate
+            .to_json()
+            .map_err(|e| ToolError::Synth(format!("serialize gate report: {e}")));
     }
-    if any_fail {
+
+    let (mut out, refuse) =
+        format_gate_and_stability(&motion.pages, &gate, engine.policy.single_foot_ok);
+    if let Some(notice) = relaxation_arg_notice(args) {
+        out.push_str(&notice);
+    }
+    if refuse {
         out.push_str("\n**Overall: FAIL** — commit blocked.\n");
     } else {
-        out.push_str("\n**Overall: PASS** — all pages cleared 4-stage validation.\n");
+        out.push_str(
+            "\n**Overall: PASS** — no hard findings (static stability is a proxy only).\n",
+        );
     }
     Ok(out)
 }
@@ -725,17 +799,35 @@ fn tool_commit(args: &Value, engine: &Engine) -> Result<String, ToolError> {
             entry.display_name
         )));
     }
-    let single_foot_ok = get_opt_bool(args, "single_foot_ok");
     let force = get_opt_bool(args, "force");
 
     let page = &motion.pages[0];
 
-    // 1. validator 통과해야 commit.
-    let reports = validators_pipeline(page, single_foot_ok);
-    if reports.iter().any(|r| r.is_fail()) {
-        let summary = format_validator_results(&reports);
+    // 1. 게이트 + V4 를 통과해야 commit. bin 에 들어간 페이지는 로봇의
+    //    `Action::Start` 로 호스트 검사 없이 재생될 수 있으므로 여기가 마지막 관문이다.
+    //
+    //    호출자는 LLM 이다. 검사를 완화하는 값은 어느 것도 인자에서 읽지 않는다:
+    //    - `single_foot_ok` / HighRisk 확인 → 서버 정책(환경변수)에서만.
+    //    - `current_pose` → commit 에서는 받지 않는다. 가짜 "현재 자세" 를 첫 step 과
+    //      같게 주면 0 ms 첫 step 의 소견을 지울 수 있기 때문이다. 자세를 모르는
+    //      것으로 두면 0 ms 첫 step 은 항상 하드다.
+    let gate = gate_motion(
+        &motion.pages,
+        &GateOptions {
+            confirm_risk: engine.policy.confirm_high_risk,
+            current_pose: None,
+            entry_max_delta_raw: None,
+        },
+    )
+    .map_err(|e| ToolError::BadArg(e.to_string()))?;
+    let (summary, refuse) =
+        format_gate_and_stability(&motion.pages, &gate, engine.policy.single_foot_ok);
+    if refuse {
+        let notice = relaxation_arg_notice(args).unwrap_or_default();
         return Err(ToolError::ValidationFailed(format!(
-            "page failed validation:\n{summary}\nPass `single_foot_ok=true` for HighRisk pages."
+            "page failed the send gate — nothing was written:\n{summary}{notice}\
+             Hard findings cannot be overridden by tool arguments. Fix the page, or ask \
+             the operator to review it."
         )));
     }
 
@@ -1129,14 +1221,217 @@ mod tests {
         let lib_out = call_tool("library_get", &json!({"page_id": 1}), &e).unwrap();
         // library_get 의 출력에서 motion JSON 부분만 추출 (# Metadata 전).
         let json_part = lib_out.split("\n\n# Metadata").next().unwrap();
-        let r = call_tool(
+        let r = call_tool("validate", &json!({"motion_json": json_part}), &e).unwrap();
+        assert!(r.contains("PASS"));
+        assert!(r.contains("Overall: PASS"));
+    }
+
+    // ---- A02: 게이트 + 서버 측 정책 ----
+
+    use crate::engine::ServerPolicy;
+
+    fn gate_fixture(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../forge-core/tests/fixtures")
+            .join(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    /// 골든 일치 — MCP `validate(format=json)` 이 CLI·FFI 와 같은 바이트를 낸다.
+    #[test]
+    fn validate_json_format_matches_golden_report() {
+        let request: Value = serde_json::from_str(&gate_fixture("gate_golden_request.json"))
+            .expect("golden request");
+        let golden = gate_fixture("gate_golden_report.json");
+        let e = engine_in_memory();
+        let out = call_tool(
             "validate",
-            &json!({"motion_json": json_part, "single_foot_ok": false}),
+            &json!({
+                "motion_json": serde_json::to_string(&request["motion"]).unwrap(),
+                "current_pose": request["options"]["current_pose"].clone(),
+                "format": "json"
+            }),
             &e,
         )
         .unwrap();
-        assert!(r.contains("PASS"));
-        assert!(r.contains("Overall: PASS"));
+        assert_eq!(out, golden.trim_end());
+    }
+
+    /// 한발 자세 (hip_pitch 좌우 차 > 1700 raw) — V4 가 Fail 을 내는 페이지.
+    fn single_foot_page_json() -> String {
+        let mut page = MotionPage {
+            id: 100,
+            name: "onefoot".to_string(),
+            ..Default::default()
+        };
+        page.steps[0].positions = [2048; 31];
+        page.steps[0].positions[11] = 1100; // r_hip_pitch
+        page.steps[0].positions[12] = 3000; // l_hip_pitch (diff 1900 > 1700)
+        motion_to_json(&motion_from_pages(vec![page])).unwrap()
+    }
+
+    /// 핵심 회귀: 모델이 `single_foot_ok=true` 를 보내도 V4 가 꺼지지 않는다.
+    #[test]
+    fn model_cannot_set_single_foot_ok_on_validate_or_commit() {
+        let (e, dir) = temp_bin_engine("singlefoot-arg");
+        let json = single_foot_page_json();
+        let before = std::fs::read(dir.join("motion_4096.bin")).unwrap();
+
+        let out = call_tool(
+            "validate",
+            &json!({"motion_json": json, "single_foot_ok": true}),
+            &e,
+        )
+        .unwrap();
+        assert!(out.contains("StaticStability FAIL"), "{out}");
+        assert!(out.contains("Overall: FAIL"), "{out}");
+        assert!(out.contains("single_foot_ok are ignored"), "{out}");
+
+        let err = call_tool(
+            "commit",
+            &json!({"motion_json": json, "slot": 100, "single_foot_ok": true}),
+            &e,
+        )
+        .expect_err("V4 fail must block commit even when the model asks to relax it");
+        assert!(matches!(err, ToolError::ValidationFailed(_)), "{err}");
+        assert_eq!(std::fs::read(dir.join("motion_4096.bin")).unwrap(), before);
+        // bin 하나뿐 — 백업도 manifest 도 만들지 않았다.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 같은 페이지가 **서버 정책** 으로는 통과한다 — 스위치가 실제로 연결돼 있다.
+    #[test]
+    fn server_policy_single_foot_ok_relaxes_v4() {
+        let (e, dir) = temp_bin_engine("singlefoot-policy");
+        let e = e.with_policy(ServerPolicy {
+            single_foot_ok: true,
+            confirm_high_risk: false,
+        });
+        let json = single_foot_page_json();
+        let out = call_tool("validate", &json!({"motion_json": json}), &e).unwrap();
+        assert!(out.contains("Overall: PASS"), "{out}");
+        call_tool("commit", &json!({"motion_json": json, "slot": 100}), &e)
+            .expect("operator-enabled single-foot commit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn high_risk_page_json() -> String {
+        let mut page = MotionPage {
+            id: 100,
+            name: "risky".to_string(),
+            safety_class: SafetyClass::HighRisk,
+            ..Default::default()
+        };
+        page.steps[0].positions = [2048; 31];
+        motion_to_json(&motion_from_pages(vec![page])).unwrap()
+    }
+
+    /// 모델은 HighRisk 를 스스로 확인할 수 없다.
+    #[test]
+    fn model_cannot_confirm_high_risk() {
+        let (e, dir) = temp_bin_engine("highrisk-arg");
+        let json = high_risk_page_json();
+        let before = std::fs::read(dir.join("motion_4096.bin")).unwrap();
+        let err = call_tool(
+            "commit",
+            &json!({"motion_json": json, "slot": 100, "confirm_risk": true}),
+            &e,
+        )
+        .expect_err("HighRisk needs operator confirmation");
+        let msg = err.to_string();
+        assert!(msg.contains("high_risk"), "{msg}");
+        assert!(msg.contains("confirm_risk are ignored"), "{msg}");
+        assert_eq!(std::fs::read(dir.join("motion_4096.bin")).unwrap(), before);
+
+        let e = e.with_policy(ServerPolicy {
+            single_foot_ok: false,
+            confirm_high_risk: true,
+        });
+        call_tool("commit", &json!({"motion_json": json, "slot": 100}), &e)
+            .expect("operator-confirmed HighRisk commit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 종전 V1~V4 파이프라인이 보지 않던 것 — 0 ms 점프 — 도 commit 을 막는다.
+    #[test]
+    fn commit_runs_the_gate_and_refuses_zero_ms_jump() {
+        let (e, dir) = temp_bin_engine("zero-ms");
+        let mut page = MotionPage {
+            id: 100,
+            name: "snap".to_string(),
+            ..Default::default()
+        };
+        page.steps[0].positions = [2048; 31];
+        let mut snap = page.steps[0].clone();
+        snap.play_time = 0;
+        snap.positions[5] = 2100;
+        page.steps.push(snap);
+        let json = motion_to_json(&motion_from_pages(vec![page])).unwrap();
+        let before = std::fs::read(dir.join("motion_4096.bin")).unwrap();
+
+        let err = call_tool("commit", &json!({"motion_json": json, "slot": 100}), &e)
+            .expect_err("0 ms jump must block commit");
+        assert!(err.to_string().contains("zero_ms_jump"), "{err}");
+        assert_eq!(std::fs::read(dir.join("motion_4096.bin")).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 가짜 "현재 자세" 로 commit 의 소견을 지울 수 없다.
+    #[test]
+    fn commit_ignores_a_model_supplied_current_pose() {
+        let (e, dir) = temp_bin_engine("fake-pose");
+        let mut page = MotionPage {
+            id: 100,
+            name: "instant".to_string(),
+            ..Default::default()
+        };
+        page.steps[0].positions = [2048; 31];
+        page.steps[0].play_time = 0;
+        let json = motion_to_json(&motion_from_pages(vec![page])).unwrap();
+        let mut pose = vec![json!(2048); 31];
+        pose[0] = Value::Null;
+
+        // validate 는 자세를 받아 주므로 (읽기 전용) 통과로 보인다 …
+        let v = call_tool(
+            "validate",
+            &json!({"motion_json": json, "current_pose": pose.clone(), "format": "json"}),
+            &e,
+        )
+        .unwrap();
+        assert!(v.contains("\"verdict\": \"pass\""), "{v}");
+        // … 그러나 commit 은 같은 인자를 줘도 막는다.
+        let err = call_tool(
+            "commit",
+            &json!({"motion_json": json, "slot": 100, "current_pose": pose}),
+            &e,
+        )
+        .expect_err("commit must not trust a model-supplied pose");
+        assert!(err.to_string().contains("zero_ms_jump"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 도구 스키마에 완화 인자가 다시 생기면 실패한다.
+    #[test]
+    fn tool_schemas_offer_no_relaxation_arguments() {
+        for def in tool_definitions() {
+            let props = def["inputSchema"]["properties"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            for forbidden in [
+                "single_foot_ok",
+                "confirm_risk",
+                "skip_validation",
+                "no_backup",
+            ] {
+                assert!(
+                    !props.contains_key(forbidden),
+                    "tool '{}' exposes '{forbidden}' to the calling model",
+                    def["name"]
+                );
+            }
+        }
     }
 
     #[test]

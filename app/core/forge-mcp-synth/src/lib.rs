@@ -24,8 +24,12 @@
 //!
 //! # 안전
 //!
-//! `commit` 도구는 V1/V2/V3/V4 통과 후에만 실행. validator FAIL 이면 거부.
-//! PRD §12.3 R6 충돌 회피.
+//! `commit` 도구는 송신 게이트(`forge_core::safety::gate`) + V4 통과 후에만 실행.
+//! 하드 소견이 있으면 거부. PRD §12.3 R6 충돌 회피.
+//!
+//! 호출 모델은 검사를 완화할 수 없다: `single_foot_ok` 와 HighRisk 확인은 서버
+//! 환경변수([`engine::ServerPolicy`])로만 켜지고, `commit` 은 모델이 준 "현재 자세"
+//! 도 받지 않는다 (가짜 자세로 0 ms 점프 소견을 지울 수 없게).
 
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
@@ -34,7 +38,7 @@ pub mod engine;
 pub mod protocol;
 pub mod tools;
 
-pub use engine::Engine;
+pub use engine::{Engine, ServerPolicy};
 pub use protocol::{handle_line, JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 pub use tools::{tool_definitions, ToolError};
 

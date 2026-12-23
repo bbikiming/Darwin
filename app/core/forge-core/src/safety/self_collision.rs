@@ -8,8 +8,13 @@
 //! - knee 음수 = 반대 꺾임 (모터 손상 위험).
 //! - |hip_roll| > 45° = 다리 교차.
 //! - |shoulder_roll| > 90° = 팔이 몸통 안쪽.
-//! - shoulder_pitch < -90° && elbow > 0 = 손이 머리/등 뒤로.
-//! - hip_pitch > 90° + knee < 0 = 다리가 몸통과 충돌.
+//! - shoulder_pitch < -90° && elbow > +90° = 손이 머리/등 뒤로.
+//!
+//! **구현하지 않은 규칙 (문서에만 있었음)** — "hip_pitch > 90° + knee < 0 = 다리가
+//! 몸통과 충돌". 좌·우 관절의 부호가 반대(walkReady r_hip_pitch = −65°, l = +65°;
+//! r_knee = +130°, l = −130°)인데 규칙은 어느 쪽 부호인지 밝히지 않아 그대로는
+//! 구현할 수 없다. 또 |hip_pitch| > 90° 는 관절 한계(±90°)가 먼저 잡는다
+//! (`safety::gate` 의 joint_limit). 부호를 정해 실기로 확인한 뒤 추가할 것.
 
 use thiserror::Error;
 

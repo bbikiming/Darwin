@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "verdict": "blocked",
+  "hard_count": 5,
+  "advisory_count": 3,
+  "entry_checked": true,
+  "pages": [
+    {
+      "page_id": 100,
+      "page_name": "golden",
+      "safety_class": "Caution",
+      "verdict": "blocked",
+      "findings": [
+        {
+          "rule": "caution_class",
+          "severity": "advisory",
+          "step": null,
+          "joint": null,
+          "value": null,
+          "limit": null,
+          "message": "page 'golden' is Caution — flat ground, observed environment only"
+        },
+        {
+          "rule": "entry_jump",
+          "severity": "hard",
+          "step": 0,
+          "joint": 2,
+          "value": 15.625,
+          "limit": 11.3,
+          "message": "step 0: l_sho_pitch entry 15.62 raw/ms > 11.30 hard max (2000 raw in 128 ms)"
+        },
+        {
+          "rule": "entry_jump",
+          "severity": "advisory",
+          "step": 0,
+          "joint": 3,
+          "value": 6.25,
+          "limit": 5.2,
+          "message": "step 0: r_sho_roll entry 6.25 raw/ms > 5.20 warn (800 raw in 128 ms)"
+        },
+        {
+          "rule": "velocity",
+          "severity": "advisory",
+          "step": 1,
+          "joint": 1,
+          "value": 7.5,
+          "limit": 5.2,
+          "message": "step 1: r_sho_pitch 7.50 raw/ms > 5.20 warn (60 raw in 8 ms)"
+        },
+        {
+          "rule": "joint_limit",
+          "severity": "hard",
+          "step": 2,
+          "joint": 20,
+          "value": 2570.0,
+          "limit": 2560.0,
+          "message": "step 2: head_tilt raw=2570 out of [1536, 2560]"
+        },
+        {
+          "rule": "zero_ms_jump",
+          "severity": "hard",
+          "step": 3,
+          "joint": 5,
+          "value": 12.0,
+          "limit": 0.0,
+          "message": "step 3: r_el jumps 12 raw (2048 → 2060) with play_time 0"
+        },
+        {
+          "rule": "joint_limit",
+          "severity": "hard",
+          "step": 3,
+          "joint": 20,
+          "value": 2570.0,
+          "limit": 2560.0,
+          "message": "step 3: head_tilt raw=2570 out of [1536, 2560]"
+        }
+      ]
+    },
+    {
+      "page_id": 101,
+      "page_name": "golden_hr",
+      "safety_class": "HighRisk",
+      "verdict": "blocked",
+      "findings": [
+        {
+          "rule": "high_risk",
+          "severity": "hard",
+          "step": null,
+          "joint": null,
+          "value": null,
+          "limit": null,
+          "message": "page 'golden_hr' is HighRisk — explicit confirmation required"
+        }
+      ]
+    },
+    {
+      "page_id": 102,
+      "page_name": "golden_ok",
+      "safety_class": "Safe",
+      "verdict": "pass",
+      "findings": []
+    }
+  ]
+}

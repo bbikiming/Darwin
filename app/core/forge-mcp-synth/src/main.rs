@@ -5,6 +5,11 @@
 //!
 //! 환경 변수:
 //! - `FORGE_MOTION_BIN` — `motion_4096.bin` 경로 (없으면 workspace 기본).
+//! - `FORGE_MCP_ALLOW_SINGLE_FOOT=1` — V4 정적 안정성 proxy 를 단일발 지지로 완화.
+//! - `FORGE_MCP_CONFIRM_HIGH_RISK=1` — HighRisk 페이지 commit 을 운영자가 확인.
+//!
+//! 두 스위치는 기본 꺼짐이고 **호출 모델이 도구 인자로 켤 수 없다** — 서버를 띄우는
+//! 사람만 정한다.
 
 use std::io::{self, BufRead, Write};
 
@@ -19,6 +24,13 @@ fn main() -> anyhow::Result<()> {
         );
     } else {
         eprintln!("forge-mcp-synth: WARN — no motion_4096.bin found; library tools will error");
+    }
+    // 완화 스위치가 켜져 있으면 조용히 넘어가지 않는다 — 운영자가 로그에서 본다.
+    if engine.policy.single_foot_ok || engine.policy.confirm_high_risk {
+        eprintln!(
+            "forge-mcp-synth: WARN — relaxed policy: single_foot_ok={} confirm_high_risk={}",
+            engine.policy.single_foot_ok, engine.policy.confirm_high_risk
+        );
     }
 
     let stdin = io::stdin();
