@@ -50,6 +50,10 @@ public struct WalkDataView: View {
     // V280-C: extension (다른 file) 접근 위해 default internal scope 유지.
     @State var summaries: [WalkSessionSummary] = []
     @State var selectedId: String?
+    /// 세션 헤더 사본(sessionId → header). `reload()` 에서만 디스크를 읽는다.
+    @State private var headersById: [String: WalkSessionHeader] = [:]
+    /// 실기 세션 삭제를 거부했을 때 보여 줄 안내. nil = 표시 안 함.
+    @State private var deleteRefusalNotice: String?
     @State private var loadedSamples: [WalkSessionSample] = []
     @State private var isLoadingSamples: Bool = false
 
@@ -81,6 +85,14 @@ public struct WalkDataView: View {
                 .frame(minWidth: 280, idealWidth: 320, maxWidth: 400)
             detailSection
                 .frame(minWidth: 500)
+        }
+        .alert("세션을 지우지 않았습니다", isPresented: Binding(
+            get: { deleteRefusalNotice != nil },
+            set: { if !$0 { deleteRefusalNotice = nil } }
+        )) {
+            Button("확인", role: .cancel) { deleteRefusalNotice = nil }
+        } message: {
+            Text(deleteRefusalNotice ?? "")
         }
         .sheet(isPresented: $showApprovalSheet) {
             if let resp = critic.currentResponse, let exp = resp.nextExperiment {
@@ -205,7 +217,8 @@ public struct WalkDataView: View {
         WalkDataClaudeV2Panel(
             showApprovalSheet: $showApprovalSheet,
             summaries: summaries,
-            headersById: loadHeaders(),
+            // 화면을 그릴 때마다 디스크를 훑지 않는다 — `reload()` 가 채운 사본을 쓴다.
+            headersById: headersById,
             sampleStatsBuilder: { sessionId in
                 self.phaseStatsForSession(sessionId)
             }
@@ -506,6 +519,7 @@ public struct WalkDataView: View {
     private func reload() {
         // 데이터 브라우저는 실기·시뮬 세션을 모두 보여 준다(로봇에 값을 적용하는 경로가 아님).
         summaries = WalkSessionStore.loadAllSummaries(realRobotOnly: false)
+        headersById = loadHeaders()
         if let id = selectedId, !summaries.contains(where: { $0.id == id }) {
             selectedId = nil
         }
@@ -553,9 +567,9 @@ public struct WalkDataView: View {
         return result
     }
 
-    static func sessionFileURL(for sessionId: String) -> URL? {
+    static func sessionFileURL(for sessionId: String, root: URL? = nil) -> URL? {
         // A01 — 실기(`sessions/real`)와 평면 디렉터리 둘 다 본다.
-        let jsonlFiles = WalkSessionStore.listSessionFiles().filter { $0.pathExtension == "jsonl" }
+        let jsonlFiles = WalkSessionStore.listSessionFiles(root: root).filter { $0.pathExtension == "jsonl" }
         // 1) 정확 매칭 시도 (v1.9.2 fix 후 새 session).
         if let exact = jsonlFiles.first(where: { $0.lastPathComponent.contains(sessionId) }) {
             return exact
@@ -571,22 +585,36 @@ public struct WalkDataView: View {
     }
 
     private func deleteSession(id: String) {
-        harness.record(
-            .walklabDataSessionDeleted, level: .warn, actor: .user,
-            data: ["session_id_hash": AnyCodable(Harness.shortHash(id))]
-        )
-        guard let url = sessionFileURL(for: id) else { return }
-        // A01 — 실기 세션은 앱이 지우지 않는다(확인 절차 없는 컨텍스트 메뉴 한 번에
-        // 되돌릴 수 없는 데이터가 사라진다). 파일 위치를 Finder 로 보여 주고 끝낸다.
-        guard WalkSessionStore.isAppDeletable(sessionFile: url) else {
+        switch Self.performDelete(sessionId: id, harness: harness) {
+        case .deleted:
+            reload()
+            if selectedId == id { selectedId = nil }
+        case .refusedRealRobot(let url):
+            // 지우지 않았다는 것을 알리고, 사용자가 직접 지울 수 있게 위치를 보여 준다.
+            deleteRefusalNotice = "실 로봇 세션은 앱에서 지우지 않습니다. "
+                + "다시 얻을 수 없는 기록이라, 지우려면 Finder 에서 직접 지워 주세요."
             NSWorkspace.shared.activateFileViewerSelecting([url])
-            return
+        case .notFound:
+            break
         }
-        let summaryURL = url.deletingPathExtension().appendingPathExtension("summary.json")
-        try? FileManager.default.removeItem(at: url)
-        try? FileManager.default.removeItem(at: summaryURL)
-        reload()
-        if selectedId == id { selectedId = nil }
+    }
+
+    /// 세션 삭제 요청 처리 + 감사 기록. 화면 상태를 건드리지 않아 테스트할 수 있다.
+    ///
+    /// **A01 리뷰 수정**: `walklabDataSessionDeleted` 는 **실제로 지웠을 때만** 남긴다.
+    /// 종전에는 판정보다 먼저 기록해, 거부된 실기 세션이 하네스 로그에는 "삭제됨"으로
+    /// 남았다 — 나중에 "어떤 세션이 언제 지워졌나"를 추적하면 틀린 답이 나온다.
+    static func performDelete(sessionId id: String, harness: any HarnessFacade,
+                              root: URL? = nil) -> WalkSessionStore.DeleteResult {
+        let result = WalkSessionStore.deleteSessionIfAllowed(
+            jsonlURL: sessionFileURL(for: id, root: root))
+        if result == .deleted {
+            harness.record(
+                .walklabDataSessionDeleted, level: .warn, actor: .user,
+                data: ["session_id_hash": AnyCodable(Harness.shortHash(id))]
+            )
+        }
+        return result
     }
 
     private func presetLabel(_ raw: String) -> String {

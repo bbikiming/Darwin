@@ -112,7 +112,55 @@ public enum WalkSessionStore {
         provenance(ofSessionFile: jsonlURL) != .real
     }
 
+    // MARK: - UI 삭제 요청
+
+    /// UI 의 "이 세션 삭제" 결과.
+    public enum DeleteResult: Equatable, Sendable {
+        /// 해당 세션 파일을 찾지 못함.
+        case notFound
+        /// 실기 세션이라 지우지 않음. 연관값 = 그대로 남아 있는 jsonl 위치.
+        case refusedRealRobot(URL)
+        /// jsonl + summary 를 지움.
+        case deleted
+    }
+
+    /// UI 의 세션 삭제 요청을 처리한다. 실기 세션은 지우지 않고 거부 결과를 돌려준다.
+    ///
+    /// 판정과 삭제를 한 함수에 둔 이유: 호출부가 "지웠다"는 감사 기록을 실제 결과에
+    /// 맞춰 남기게 하려는 것이다(종전에는 거부된 실기 세션에도 삭제 이벤트가 남았다).
+    public static func deleteSessionIfAllowed(jsonlURL: URL?) -> DeleteResult {
+        guard let url = jsonlURL, FileManager.default.fileExists(atPath: url.path) else {
+            return .notFound
+        }
+        guard isAppDeletable(sessionFile: url) else { return .refusedRealRobot(url) }
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: summaryURL(forJsonl: url))
+        return .deleted
+    }
+
     // MARK: - 조회
+
+    /// 모든 세션의 헤더(sessionId → header). 두 디렉터리를 모두 본다.
+    ///
+    /// **첫 줄만 읽는다**(`readHeader`). 실기 세션은 보존 한도가 없어 계속 쌓이고 한 파일이
+    /// 수십 MB 일 수 있다 — 파일을 통째로 올려 줄 단위로 쪼개면(종전 `WalkDataView.loadHeaders`)
+    /// 세션이 늘수록 화면이 멎는다. 종전에는 30개 한도가 그 비용을 묶어 두었다.
+    public static func loadHeadersById(root: URL? = nil) -> [String: WalkSessionHeader] {
+        var map: [String: WalkSessionHeader] = [:]
+        for url in listSessionFiles(root: root) where url.pathExtension == "jsonl" {
+            guard let header = readHeader(jsonlURL: url) else { continue }
+            // 실기 디렉터리가 먼저 나열된다 — 같은 id 가 양쪽에 있으면 실기 쪽을 유지.
+            if map[header.sessionId] == nil { map[header.sessionId] = header }
+        }
+        return map
+    }
+
+    /// 한 세션의 헤더(파일 이름에 `sessionId` 가 들어간 jsonl 의 첫 줄).
+    public static func loadHeader(forSessionId id: String, root: URL? = nil) -> WalkSessionHeader? {
+        let match = listSessionFiles(root: root)
+            .first { $0.pathExtension == "jsonl" && $0.lastPathComponent.contains(id) }
+        return match.flatMap(readHeader(jsonlURL:))
+    }
 
     /// 디스크의 summary 로드(최신 순).
     ///
