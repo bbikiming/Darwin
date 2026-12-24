@@ -49,6 +49,30 @@ public struct ViewportControls: View {
             .buttonStyle(.plain)
             .help("기본 시점으로 즉시 복귀")
 
+            Button {
+                camera.focus()
+            } label: {
+                HStack(spacing: DFSpace.xs) {
+                    Image(systemName: "scope")
+                    Text("초점 맞춤")
+                }
+                .font(DFFont.caption.bold())
+                .foregroundStyle(DFColor.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.regularMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("선택한 관절(없으면 로봇 전체)이 화면에 들어오게 — 뷰포트에서 F 키")
+
+            toggleChip(icon: "square.grid.3x3",
+                       label: "직교",
+                       isOn: camera.orthographicEnabled,
+                       help: "원근 없이 보기 — 앞·옆·위 시점에서 자세를 정확히 맞출 때") {
+                camera.orthographicEnabled.toggle()
+            }
+
             // **W4** 턴테이블 토글 — 모든 화면 공통. 기본 off(idle CPU 계약).
             toggleChip(icon: "arrow.triangle.2.circlepath",
                        label: "턴테이블",

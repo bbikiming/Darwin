@@ -25,7 +25,7 @@ struct SceneTuningControl: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
-            .help("조명·머티리얼 튜닝")
+            .help("그래픽 품질 · 조명 · 머티리얼")
 
             if show {
                 SceneTuningPanel(isPresented: $show)

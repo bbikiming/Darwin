@@ -6,6 +6,7 @@ import SwiftUI
 /// 변경은 `RobotSceneCoordinator` 의 Combine 구독을 통해 모든 활성 3D 씬에 즉시 반영된다.
 struct SceneTuningPanel: View {
     @ObservedObject private var tuning = SceneTuning.shared
+    @ObservedObject private var quality = ViewportQualityStore.shared
     @Binding var isPresented: Bool
 
     var body: some View {
@@ -14,6 +15,7 @@ struct SceneTuningPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: DFSpace.md) {
+                    qualityGroup
                     group("조명") {
                         row("Key 강도", $tuning.keyIntensity, 0...1200, "%.0f")
                         row("Rim 강도", $tuning.rimIntensity, 0...600, "%.0f")
@@ -50,7 +52,7 @@ struct SceneTuningPanel: View {
     private var header: some View {
         HStack(spacing: DFSpace.xs) {
             Image(systemName: "slider.horizontal.3")
-            Text("조명·머티리얼")
+            Text("그래픽·조명")
                 .font(DFFont.caption.bold())
             Spacer()
             Button {
@@ -70,6 +72,47 @@ struct SceneTuningPanel: View {
         }
         .foregroundStyle(DFColor.textPrimary)
         .font(DFFont.caption)
+    }
+
+    /// 그래픽 품질 — PC 사양에 맞춰 고르는 단계 + 프레임 표시.
+    private var qualityGroup: some View {
+        group("그래픽 품질") {
+            Picker("그래픽 품질", selection: $quality.setting) {
+                ForEach(ViewportQualitySetting.allCases) { setting in
+                    Text(setting.label).tag(setting)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            Text(qualitySummary)
+                .font(DFFont.caption)
+                .foregroundStyle(DFColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("프레임 표시", isOn: $quality.showStatistics)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(DFFont.caption)
+            Toggle("조작 중 품질 낮추기", isOn: $quality.reduceWhileInteracting)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(DFFont.caption)
+                .help("드래그·줌 하는 동안만 안티앨리어싱과 그림자 품질을 낮춥니다")
+        }
+        .onAppear { quality.refreshEnvironment() }
+    }
+
+    private var qualitySummary: String {
+        let p = quality.profile
+        let aa: String
+        switch p.antialiasing {
+        case .none: aa = "안티앨리어싱 없음"
+        case .multisampling2X: aa = "안티앨리어싱 2배"
+        default: aa = "안티앨리어싱 4배"
+        }
+        let shadow = p.shadows ? "그림자 \(Int(p.shadowMapSize))" : "그림자 끔"
+        let prefix = quality.setting == .auto ? "자동 → \(p.level.label): " : ""
+        return "\(prefix)\(aa) · 최대 \(p.framesPerSecond)fps · \(shadow)"
     }
 
     @ViewBuilder

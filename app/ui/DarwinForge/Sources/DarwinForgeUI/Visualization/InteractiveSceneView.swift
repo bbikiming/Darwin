@@ -146,6 +146,46 @@ public final class InteractiveSceneView: SCNView {
 
     private var tickTimer: Timer?
 
+    // MARK: - 그래픽 품질 · 렌더 절약
+
+    /// 적용 중인 품질. nil 이면(테스트·직접 생성) 뷰 설정을 건드리지 않는다.
+    private(set) var qualityProfile: ViewportQualityProfile?
+    private var reduceWhileInteracting = false
+    /// 조작 중이라 품질을 임시로 낮춘 상태.
+    private(set) var interactionReduced = false
+    /// 마지막 조작 뒤 품질을 되돌리기까지 남은 tick (60Hz 기준 15 = 0.25초).
+    private var interactionHoldTicks = 0
+    private static let interactionHoldDuration = 15
+    /// 낮춤 상태가 바뀔 때 장면 쪽(그림자 샘플)에 알린다.
+    var onInteractionReducedChange: ((Bool) -> Void)?
+    /// 창이 가려져 보이지 않는 상태 — 카메라 tick 을 쉬고 프레임 상한을 1 로 낮춘다.
+    private(set) var isOccluded = false
+    private var occlusionObserver: NSObjectProtocol?
+
+    // MARK: - 투영 · 초점 · 클릭 선택 · 시점 저장
+
+    /// 직교 투영(원근 없음). 앞·옆·위 시점에서 자세를 정확히 맞출 때.
+    public var orthographic = false {
+        didSet {
+            guard orthographic != oldValue else { return }
+            pointOfView?.camera?.usesOrthographicProjection = orthographic
+            applyCameraInternal()
+        }
+    }
+    /// "초점 맞추기"가 향할 점(선택된 관절 위치). nil 을 돌려주면 로봇 전체를 맞춘다.
+    var focusPointProvider: (() -> SCNVector3?)?
+    /// 끌지 않고 누르기만 했을 때(4pt 미만 이동) 호출 — 모델 클릭 선택용.
+    var onClickWithoutDrag: ((CGPoint) -> Void)?
+    private var dragTravel: CGFloat = 0
+    /// 지금 드래그를 쥐고 있는 마우스 버튼(0 좌 · 1 우 · 2 휠). 없으면 nil.
+    private var dragButton: Int?
+    /// 마지막 줌의 기준점 — 휠 관성도 같은 점을 기준으로 이어지게 한다.
+    private var zoomAnchor: NSPoint?
+    private static let clickTravelThreshold: CGFloat = 4
+    /// 시점을 저장·복원할 곳. nil 이면 저장하지 않는다(테스트 기본).
+    private var cameraPersistence: (defaults: UserDefaults, key: String)?
+    private var cameraDirty = false
+
     // MARK: - Init
 
     public override init(frame: CGRect, options: [String: Any]? = nil) {
@@ -160,6 +200,7 @@ public final class InteractiveSceneView: SCNView {
 
     deinit {
         tickTimer?.invalidate()
+        if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
     }
 
     private func configure() {
@@ -226,6 +267,12 @@ public final class InteractiveSceneView: SCNView {
             }
             return                          // beep 방지
         }
+        // F = 초점 맞추기 (선택 관절, 없으면 로봇 전체). 수식키가 있으면 양보.
+        if event.keyCode == 3,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            focusOnSelection()
+            return
+        }
         super.keyDown(with: event)
     }
 
@@ -253,8 +300,47 @@ public final class InteractiveSceneView: SCNView {
             claimFocusIfUnowned()
             return
         }
-        beginDrag(at: point, pan: pan)
+        guard beginDrag(at: point, pan: pan, button: 0) else { return }
         if pan { pushCursor(.closedHand) }
+    }
+
+    /// 뷰가 창에서 떨어질 때(탭 전환·종료) 아직 저장하지 못한 시점을 내보낸다.
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil { saveCameraIfNeeded() }
+    }
+
+    /// 창 점유 상태 추적 — 가려지면 쉬고, 다시 보이면 이어간다.
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let occlusionObserver {
+            NotificationCenter.default.removeObserver(occlusionObserver)
+            self.occlusionObserver = nil
+        }
+        guard let window else { return }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshOcclusion() }
+        }
+        refreshOcclusion()
+        applyRenderScale()
+    }
+
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyRenderScale()
+    }
+
+    private func refreshOcclusion() {
+        setOccluded(!(window?.occlusionState.contains(.visible) ?? true))
+    }
+
+    /// 테스트 가시성 위해 internal.
+    func setOccluded(_ occluded: Bool) {
+        guard occluded != isOccluded else { return }
+        isOccluded = occluded
+        applyRenderSettings()
     }
 
     public override func mouseDragged(with event: NSEvent) {
@@ -263,6 +349,7 @@ public final class InteractiveSceneView: SCNView {
             dragInterceptor?.continueSceneDrag(to: point, in: self)
             return
         }
+        guard dragButton == 0 else { return }
         handleDrag(to: point)
     }
 
@@ -272,22 +359,30 @@ public final class InteractiveSceneView: SCNView {
             dragInterceptor?.endSceneDrag()
             return
         }
+        guard dragButton == 0 else { return }
         let wasPan = dragIsPan
+        let travel = dragTravel
         endDrag()
         if wasPan { popCursor() }
+        if !wasPan, travel < Self.clickTravelThreshold {
+            onClickWithoutDrag?(convert(event.locationInWindow, from: nil))
+        }
     }
 
     /// 우클릭 드래그 = pan. 스페이스 없이도 한 손으로 이동할 수 있게(3D 툴 관례).
     public override func rightMouseDown(with event: NSEvent) {
-        beginDrag(at: convert(event.locationInWindow, from: nil), pan: true)
+        guard beginDrag(at: convert(event.locationInWindow, from: nil), pan: true, button: 1)
+        else { return }
         pushCursor(.closedHand)
     }
 
     public override func rightMouseDragged(with event: NSEvent) {
+        guard dragButton == 1 else { return }
         handleDrag(to: convert(event.locationInWindow, from: nil))
     }
 
     public override func rightMouseUp(with event: NSEvent) {
+        guard dragButton == 1 else { return }
         endDrag()
         popCursor()
     }
@@ -296,26 +391,36 @@ public final class InteractiveSceneView: SCNView {
     public override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
         // 휠 클릭 드래그 = orbit (사용자 요청). 스페이스 무시.
-        beginDrag(at: convert(event.locationInWindow, from: nil), pan: false)
+        guard beginDrag(at: convert(event.locationInWindow, from: nil), pan: false, button: 2)
+        else { return }
         pushCursor(.crosshair)
     }
 
     public override func otherMouseDragged(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseDragged(with: event); return }
+        guard dragButton == 2 else { return }
         handleDrag(to: convert(event.locationInWindow, from: nil))
     }
 
     public override func otherMouseUp(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseUp(with: event); return }
+        guard dragButton == 2 else { return }
         endDrag()
         popCursor()
     }
 
     // MARK: - Drag core (shared between left + middle buttons)
 
-    private func beginDrag(at point: NSPoint, pan: Bool) {
+    /// 드래그를 시작한다. 이미 다른 버튼(또는 IK 핸들)으로 끄는 중이면 무시하고 false —
+    /// 두 버튼의 상태가 섞이면 끈 거리가 0 으로 되돌아가 "클릭"으로 잘못 읽힌다.
+    @discardableResult
+    private func beginDrag(at point: NSPoint, pan: Bool, button: Int) -> Bool {
+        guard dragButton == nil, !interceptedDrag else { return false }
+        dragButton = button
+        zoomAnchor = nil
         lastDragLocation = point
         dragIsPan = pan
+        dragTravel = 0
         claimFocusIfUnowned()
         // **W4**: 사용자 입력이 프로그램적 전환을 인터럽트 → 일반 smoothing 복귀.
         isTransitioning = false
@@ -324,6 +429,7 @@ public final class InteractiveSceneView: SCNView {
         elVelocity = 0
         distVelocity = 0
         panVelocity = SCNVector3(0, 0, 0)
+        return true
     }
 
     private func handleDrag(to point: NSPoint) {
@@ -332,6 +438,8 @@ public final class InteractiveSceneView: SCNView {
         let dx = point.x - last.x
         let dy = point.y - last.y
         lastDragLocation = point
+        dragTravel += hypot(dx, dy)
+        cameraDirty = true
 
         let normW = max(bounds.width, 1)
         let nx = dx / normW * 1000.0
@@ -353,6 +461,7 @@ public final class InteractiveSceneView: SCNView {
     private func endDrag() {
         lastDragLocation = nil
         dragIsPan = false
+        dragButton = nil
     }
 
     public override func scrollWheel(with event: NSEvent) {
@@ -362,8 +471,7 @@ public final class InteractiveSceneView: SCNView {
             : zoomSensitivity
         // 반전: 위로 스크롤 → 줌 아웃 (멀어짐), 아래로 → 줌 인 (가까워짐).
         let scale = exp(raw * factor)
-        isTransitioning = false        // **W4**: zoom 입력도 전환 인터럽트.
-        desiredDistance = clampDistance(desiredDistance * scale)
+        zoom(by: scale, around: convert(event.locationInWindow, from: nil))
         // 관성: 스크롤한 방향으로 조금 더 미끄러진다.
         // - 트랙패드는 시스템이 momentum 이벤트를 이미 보내므로 자체 관성을 더하지 않는다.
         // - 휠은 한 칸(8%)에 약 8% 가 더 붙어 부드럽게 멈춘다(0.12 / (1 − 0.88) ≈ 1).
@@ -374,20 +482,167 @@ public final class InteractiveSceneView: SCNView {
         } else {
             distVelocity = (distVelocity + (scale - 1)) * 0.12
         }
-        // v1.11: 사용자가 manual zoom 한 후로는 frame-adaptive auto-fit 비활성.
-        hasUserAdjustedZoom = true
     }
 
     /// 트랙패드 핀치 줌 — 벌리면 가까이, 오므리면 멀리.
     public override func magnify(with event: NSEvent) {
-        isTransitioning = false
         distVelocity = 0
-        desiredDistance = clampDistance(desiredDistance * exp(-event.magnification))
+        zoom(by: exp(-event.magnification), around: convert(event.locationInWindow, from: nil))
+    }
+
+    /// 거리를 `scale` 배로 바꾼다. `point` 가 뷰 안이면 그 아래의 지점이 화면에서
+    /// 제자리에 머물도록 타깃도 함께 옮긴다(커서 기준 줌 — 3D 툴 관례).
+    func zoom(by scale: CGFloat, around point: NSPoint?) {
+        isTransitioning = false        // **W4**: zoom 입력도 전환 인터럽트.
+        // v1.11: 사용자가 manual zoom 한 후로는 frame-adaptive auto-fit 비활성.
         hasUserAdjustedZoom = true
+        noteInteraction()
+        cameraDirty = true
+        zoomAnchor = point
+        scaleDistance(by: scale, around: point)
+    }
+
+    /// 줌의 실제 계산 — 사용자 입력과 휠 관성(tick)이 함께 쓴다.
+    private func scaleDistance(by scale: CGFloat, around point: NSPoint?) {
+        let old = desiredDistance
+        let new = clampDistance(old * scale)
+        desiredDistance = new
+        guard let point, bounds.contains(point), bounds.height > 1, old > 0,
+              let cam = pointOfView else { return }
+        // 타깃 평면에서 1pt 가 차지하는 길이(m). 직교 투영도 같은 식(scale = 반높이).
+        let worldPerPoint = 2 * old * tan(halfFieldOfView) / bounds.height
+        let dx = (point.x - bounds.midX) * worldPerPoint
+        let dy = (point.y - bounds.midY) * worldPerPoint
+        let keep = 1 - new / old
+        let m = cam.worldTransform
+        let right = SCNVector3(m.m11, m.m12, m.m13)
+        let up    = SCNVector3(m.m21, m.m22, m.m23)
+        desiredTarget = SCNVector3(
+            desiredTarget.x + (right.x * dx + up.x * dy) * keep,
+            desiredTarget.y + (right.y * dx + up.y * dy) * keep,
+            desiredTarget.z + (right.z * dx + up.z * dy) * keep
+        )
+    }
+
+    /// 세로 화각의 절반(라디안).
+    private var halfFieldOfView: CGFloat {
+        let degrees = pointOfView?.camera?.fieldOfView ?? 28
+        return degrees * .pi / 360
+    }
+
+    // MARK: - 초점 맞추기
+
+    /// 선택된 관절이 있으면 그 관절로, 없으면 로봇 전체가 들어오게 시점을 옮긴다.
+    /// 보는 방향(방위·고도)은 그대로 둔다.
+    public func focusOnSelection() {
+        if let point = focusPointProvider?() {
+            hasUserAdjustedZoom = true
+            transitionTo(azimuth: azimuth, elevation: elevation,
+                         distance: Self.jointFocusDistance, target: point)
+        } else {
+            // 전체 맞춤 — 창 폭에 맞춘 자동 거리로 돌아가고, 이후 창 크기 변화도 다시 따라간다.
+            hasUserAdjustedZoom = false
+            let width = bounds.width
+            lastAppliedAutoFitWidth = width
+            transitionTo(azimuth: azimuth, elevation: elevation,
+                         distance: width > 10 ? Self.autoDistance(forWidth: width) : Self.defaultDistance,
+                         target: Self.defaultTarget)
+        }
+    }
+
+    /// 관절 하나에 초점을 맞출 때의 거리(m).
+    static let jointFocusDistance: CGFloat = 0.55
+
+    // MARK: - 그래픽 품질 적용
+
+    /// 품질 단계의 뷰 쪽 파라미터(안티앨리어싱·프레임·해상도·통계 막대)를 적용한다.
+    public func applyQuality(_ profile: ViewportQualityProfile,
+                             showStatistics: Bool,
+                             reduceWhileInteracting: Bool) {
+        qualityProfile = profile
+        self.reduceWhileInteracting = reduceWhileInteracting
+        if showsStatistics != showStatistics { showsStatistics = showStatistics }
+        if !reduceWhileInteracting { setInteractionReduced(false) }
+        applyRenderSettings()
+        applyRenderScale()
+    }
+
+    private func applyRenderSettings() {
+        guard let profile = qualityProfile else { return }
+        let aa: SCNAntialiasingMode = interactionReduced ? .none : profile.antialiasing
+        if antialiasingMode != aa { antialiasingMode = aa }
+        // 가려진 창은 초당 1프레임이면 충분하다(0 은 "기본값"을 뜻해 쓸 수 없다).
+        let fps = isOccluded ? 1 : profile.framesPerSecond
+        if preferredFramesPerSecond != fps { preferredFramesPerSecond = fps }
+    }
+
+    /// "낮음"은 Retina 배율을 무시하고 1배로 그린다.
+    private func applyRenderScale() {
+        guard let profile = qualityProfile, let layer else { return }
+        let native = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        let scale = profile.halfResolution ? 1 : native
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+    }
+
+    /// 사용자가 방금 조작했다 — 조작 중 품질 낮추기의 유지 시간을 다시 잰다.
+    private func noteInteraction() {
+        interactionHoldTicks = Self.interactionHoldDuration
+    }
+
+    private func setInteractionReduced(_ reduced: Bool) {
+        guard reduced != interactionReduced else { return }
+        interactionReduced = reduced
+        applyRenderSettings()
+        onInteractionReducedChange?(reduced)
+    }
+
+    /// tick 마다 — 조작 중이면 낮추고, 움직임이 멎고 0.25초가 지나면 되돌린다.
+    private func updateInteractionReduction() {
+        // 실제로 끌고 있을 때만(누르기만 한 클릭은 제외). IK 핸들 드래그도 포함.
+        let dragging = interceptedDrag || (isDragging && dragTravel >= Self.clickTravelThreshold)
+        // 손을 뗀 뒤에도 관성으로 카메라가 움직이는 동안은 낮춘 채로 둔다.
+        let coasting = azVelocity != 0 || elVelocity != 0 || distVelocity != 0
+            || panVelocity.x != 0 || panVelocity.y != 0 || panVelocity.z != 0
+        if dragging || coasting {
+            interactionHoldTicks = Self.interactionHoldDuration
+        } else if interactionHoldTicks > 0 {
+            interactionHoldTicks -= 1
+        }
+        guard reduceWhileInteracting else { return }
+        setInteractionReduced(dragging || interactionHoldTicks > 0)
+    }
+
+    // MARK: - 시점 저장
+
+    /// 시점을 `defaults[key]` 에 저장·복원하게 한다. 저장된 값이 있으면 즉시 적용.
+    public func enableCameraPersistence(defaults: UserDefaults, key: String) {
+        cameraPersistence = (defaults, key)
+        guard let saved = defaults.array(forKey: key) as? [Double], saved.count == 7,
+              saved.allSatisfy(\.isFinite) else { return }
+        desiredAzimuth = CGFloat(saved[0])
+        desiredElevation = clampElevation(CGFloat(saved[1]))
+        desiredDistance = clampDistance(CGFloat(saved[2]))
+        desiredTarget = SCNVector3(saved[3], saved[4], saved[5])
+        hasUserAdjustedZoom = saved[6] != 0
+        isTransitioning = false
+        applyCamera()
+    }
+
+    private func saveCameraIfNeeded() {
+        guard cameraDirty else { return }
+        cameraDirty = false
+        guard let (defaults, key) = cameraPersistence else { return }
+        defaults.set([Double(desiredAzimuth), Double(desiredElevation), Double(desiredDistance),
+                      Double(desiredTarget.x), Double(desiredTarget.y), Double(desiredTarget.z),
+                      hasUserAdjustedZoom ? 1 : 0], forKey: key)
     }
 
     /// 테스트·진단용 — 사용자 입력이 반영된 목표 거리.
     var desiredDistanceForTesting: CGFloat { desiredDistance }
+    /// 테스트용 — 휠 한 칸이 남기는 관성만 건다(`scrollWheel` 의 뒷부분과 같은 식).
+    func scrollWheelInertiaForTesting(scale: CGFloat, precise: Bool) {
+        distVelocity = precise ? 0 : (distVelocity + (scale - 1)) * 0.12
+    }
     /// 테스트용 — 타이머 없이 한 프레임 진행.
     func tickForTesting() { tick() }
 
@@ -475,8 +730,14 @@ public final class InteractiveSceneView: SCNView {
     }
 
     private func tick() {
+        // 창이 가려져 있으면 아무것도 하지 않는다 — 상태는 그대로 두고 보일 때 이어간다.
+        if isOccluded { return }
+        updateInteractionReduction()
         // **v1.14.8.1 (2026-05-21) perf — critic HIGH fix**: idle 시 작업 skip.
-        if isFullyIdle { return }
+        // 움직임이 멎은 첫 tick 에 시점을 한 번 저장한다.
+        if isFullyIdle { saveCameraIfNeeded(); return }
+        // 턴테이블은 사용자가 정한 시점이 아니므로 저장 대상이 아니다.
+        if turntableRadPerSec == 0 { cameraDirty = true }
 
         // 0) **v1.11 frame-adaptive zoom** — manual override 없을 때만, 매 tick frame 감지.
         if !hasUserAdjustedZoom {
@@ -497,7 +758,8 @@ public final class InteractiveSceneView: SCNView {
         if !isDragging {
             desiredAzimuth   += azVelocity
             desiredElevation = clampElevation(desiredElevation + elVelocity)
-            desiredDistance  = clampDistance(desiredDistance * (1 + distVelocity))
+            // 휠 관성도 마지막 줌과 같은 기준점으로 — 아니면 커서 아래 지점이 밀린다.
+            if distVelocity != 0 { scaleDistance(by: 1 + distVelocity, around: zoomAnchor) }
             desiredTarget = SCNVector3(
                 desiredTarget.x + panVelocity.x,
                 desiredTarget.y + panVelocity.y,
@@ -580,6 +842,11 @@ public final class InteractiveSceneView: SCNView {
                                   target.y + y,
                                   target.z + z)
         cam.look(at: target)
+        // 직교 투영의 크기 = 원근 투영이 타깃 평면에서 보던 반높이 → 전환해도 크기가 같다.
+        if orthographic, let camera = cam.camera {
+            camera.usesOrthographicProjection = true
+            camera.orthographicScale = Double(distance * tan(halfFieldOfView))
+        }
     }
 
     /// 정면 기본 view로 부드럽게 복귀.

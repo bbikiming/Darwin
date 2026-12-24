@@ -362,7 +362,8 @@ public struct StudioView: View {
                                  Task { await applyToHardware(edited) }
                              }
                          },
-                         ikMirror: mirrorEnabled)
+                         ikMirror: mirrorEnabled,
+                         onJointPick: { selectedJoint = $0 })
                 .background(LinearGradient(
                     colors: [DFColor.canvas.opacity(DFOpacity.dim), DFColor.canvas],
                     startPoint: .top, endPoint: .bottom))

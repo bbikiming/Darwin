@@ -42,6 +42,8 @@ public struct RobotScene3D: NSViewRepresentable {
     public let onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)?
     /// 한쪽을 끌면 반대쪽이 좌우 대칭으로 따라오게 한다.
     public let ikMirror: Bool
+    /// 모델의 부위를 클릭했을 때 그 관절을 알린다. nil(기본)이면 클릭 선택 없음.
+    public let onJointPick: ((JointID) -> Void)?
 
     public init(pose: RobotPose,
                 footTrace: [SIMD3<Double>] = [],
@@ -55,7 +57,9 @@ public struct RobotScene3D: NSViewRepresentable {
                 overlays: RobotOverlaySet? = nil,
                 overlayData: SceneOverlayData? = nil,
                 onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)? = nil,
-                ikMirror: Bool = false) {
+                ikMirror: Bool = false,
+                onJointPick: ((JointID) -> Void)? = nil) {
+        self.onJointPick = onJointPick
         self.onPoseEdit = onPoseEdit
         self.ikMirror = ikMirror
         self.pose = pose
@@ -81,16 +85,39 @@ public struct RobotScene3D: NSViewRepresentable {
         view.scene = context.coordinator.scene
         view.backgroundColor = .clear
         view.autoenablesDefaultLighting = false
-        view.antialiasingMode = .multisampling4X
-        // **v1.14.8 (2026-05-21) perf #4**: 60fps → 30fps.
-        // 종전: 60fps continuous render. WalkLab 진입 시 SCNView 가 main thread
-        //       에서 60Hz 로 frame 합성 → main actor saturation 의 절반 차지.
-        // 신규: 30fps. 워크/포즈 변화가 빠르지 않아 인지적 차이 거의 없음.
-        //       updateNSView 도 SwiftUI body 갱신 (10Hz tick) 따라 호출됨.
-        view.preferredFramesPerSecond = 30
+        // 안티앨리어싱·프레임 상한·해상도는 그래픽 품질 설정이 정한다(ViewportQualityStore).
+        // 종전 고정값(4× MSAA, 30fps)은 "높음" 단계와 같다(프레임 상한만 60).
         view.pointOfView = context.coordinator.cameraNode
         view.applyCamera()                         // orbit state → 카메라 적용
         view.dragInterceptor = context.coordinator  // IK 핸들이 카메라보다 먼저 드래그를 받는다.
+        let coordinator = context.coordinator
+        let quality = ViewportQualityStore.shared
+        view.applyQuality(quality.profile, showStatistics: quality.showStatistics,
+                          reduceWhileInteracting: quality.reduceWhileInteracting)
+        view.onInteractionReducedChange = { [weak coordinator] reduced in
+            coordinator?.setInteractionReduced(reduced)
+        }
+        coordinator.viewQualityCancellable = quality.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak view, weak quality] in
+                MainActor.assumeIsolated {
+                    guard let view, let quality else { return }
+                    view.applyQuality(quality.profile, showStatistics: quality.showStatistics,
+                                      reduceWhileInteracting: quality.reduceWhileInteracting)
+                }
+            }
+        // 초점 맞추기(F) — 선택된 관절이 있으면 그 위치로.
+        view.focusPointProvider = { [weak coordinator] in coordinator?.highlightedJointWorldPosition }
+        // 모델 클릭 → 관절 선택. 콜백은 코디네이터가 최신 것으로 들고 있다.
+        coordinator.onJointPick = onJointPick
+        view.onClickWithoutDrag = { [weak coordinator, weak view] point in
+            guard let coordinator, let view, let pick = coordinator.onJointPick,
+                  let joint = coordinator.joint(at: point, in: view) else { return }
+            pick(joint)
+        }
+        // 화면(preset)별로 마지막 시점을 기억한다.
+        view.enableCameraPersistence(defaults: .standard,
+                                     key: "df.viewport.camera.\(preset.rawValue)")
         context.coordinator.onPoseEdit = onPoseEdit
         context.coordinator.ikMirror = ikMirror
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3: pose 전 주입.
@@ -112,6 +139,7 @@ public struct RobotScene3D: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: InteractiveSceneView, context: Context) {
+        context.coordinator.onJointPick = onJointPick
         context.coordinator.onPoseEdit = onPoseEdit
         context.coordinator.ikMirror = ikMirror
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3.
@@ -123,7 +151,7 @@ public struct RobotScene3D: NSViewRepresentable {
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(preset: preset)
+        Coordinator(preset: preset, quality: .shared)
     }
 }
 

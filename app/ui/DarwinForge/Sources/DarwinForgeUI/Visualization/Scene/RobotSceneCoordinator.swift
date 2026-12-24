@@ -78,10 +78,44 @@ public final class RobotSceneCoordinator {
     /// SceneTuning 변경 구독 — 뷰 계층과 무관하게 모든 활성 씬에 즉시 반영.
     private var tuningCancellable: AnyCancellable?
 
+    // MARK: 그래픽 품질
+    /// 품질 설정 구독. nil 이면(헤드리스 스냅샷) 품질 경로를 전혀 타지 않는다 — 결정성 보존.
+    private var qualityCancellable: AnyCancellable?
+    /// 뷰 쪽 품질 구독(안티앨리어싱·프레임) — 뷰와 수명을 같이하도록 여기 보관.
+    var viewQualityCancellable: AnyCancellable?
+    /// 모델 클릭으로 관절이 선택될 때 호출. nil 이면 클릭 선택 없음.
+    var onJointPick: ((JointID) -> Void)?
+    /// IBL 을 껐다 켤 때 되돌릴 강도(preset 값, 사용자가 튜닝하면 그 값).
+    private var baseIblIntensity: CGFloat
+    /// 단순 음영에서 IBL 대신 어두운 면을 채우는 환경광. 평소 강도 0.
+    private let ambientFill = SCNLight()
+    /// 이 장면의 PBR 머티리얼 전부(로봇·바닥·소품). 단순 음영 전환 대상 — 장면마다 따로
+    /// 들고 있어 다른 장면(헤드리스 스냅샷 포함)에 영향을 주지 않는다.
+    private var pbrMaterials: [SCNMaterial] = []
+    private var simpleShadingApplied = false
+    private(set) var appliedQuality: ViewportQualityProfile?
+    /// 조작 중 임시로 낮춘 상태인가.
+    private var interactionReduced = false
+
     /// **W2 (2026-06-11)**: 화면별 환경 프리셋 주입. 기본 `.studio`(= W1 값, 픽셀 동일).
     /// preset 은 빌드 시 고정 — 런타임 변경 미지원(코디네이터 재생성 비용 회피).
     public convenience init(preset: ScenePreset = .studio) {
         self.init(preset: preset, model: BundledRobotModel.op2)
+    }
+
+    /// 화면용 — 품질 설정을 구독한다. (헤드리스 스냅샷은 위 init 을 써서 구독하지 않는다.)
+    @MainActor
+    convenience init(preset: ScenePreset, quality: ViewportQualityStore) {
+        self.init(preset: preset, model: BundledRobotModel.op2)
+        applyQuality(quality.profile)
+        qualityCancellable = quality.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self, weak quality] in
+                MainActor.assumeIsolated {
+                    guard let self, let quality else { return }
+                    self.applyQuality(quality.profile)
+                }
+            }
     }
 
     /// - Parameter model: 로봇 기구 모델(테스트 주입용). nil 이면 내장 리그 + IK 비활성.
@@ -89,6 +123,7 @@ public final class RobotSceneCoordinator {
         robotModel = model
         limbIK = model.map { LimbIK(model: $0.model, shapes: $0.shapes) }
         let spec = SceneEnvironmentSpec.spec(for: preset)
+        baseIblIntensity = spec.iblIntensity
         currentOverlays = RobotOverlaySet.defaults(for: preset)   // W3: 화면별 기본 오버레이.
         scene = SCNScene()
         scene.background.contents = NSColor.clear
@@ -135,6 +170,13 @@ public final class RobotSceneCoordinator {
 
         axesNode = SceneStage.makeAxes()
         scene.rootNode.addChildNode(axesNode)
+
+        // 단순 음영용 환경광 — 강도 0 으로 붙여 두고 품질 "낮음"에서만 올린다.
+        ambientFill.type = .ambient
+        ambientFill.intensity = 0
+        let ambientNode = SCNNode()
+        ambientNode.light = ambientFill
+        scene.rootNode.addChildNode(ambientNode)
 
         // ── 휴머노이드: ROBOTIS-OP2-Common URDF + STL mesh (Apache 2.0).
         //    실패 시 primitive 폴백 rig 사용.
@@ -188,6 +230,14 @@ public final class RobotSceneCoordinator {
         // 적용한다(머티리얼은 전 화면 공용). 라이브 패널 슬라이더를 사용자가 움직이면
         // 그때 full applyTuning() 이 절대값으로 조명/바닥까지 오버라이드(디버그 도구).
         RigMaterials.applyTuning(SceneTuning.shared)
+        var seen = Set<ObjectIdentifier>()
+        scene.rootNode.enumerateHierarchy { node, _ in
+            for material in node.geometry?.materials ?? []
+            where material.lightingModel == .physicallyBased
+                && seen.insert(ObjectIdentifier(material)).inserted {
+                pbrMaterials.append(material)
+            }
+        }
         tuningCancellable = SceneTuning.shared.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.applyTuning() }
@@ -374,6 +424,76 @@ public final class RobotSceneCoordinator {
         let t = SceneTuning.shared
         SceneStage.apply(t, to: stageHandle)
         RigMaterials.applyTuning(t)
+        // 튜닝이 IBL 강도를 절대값으로 덮어쓰므로, 품질이 IBL 을 끈 상태면 다시 끈다.
+        baseIblIntensity = CGFloat(t.iblIntensity)
+        if let quality = appliedQuality { applyQuality(quality) }
+    }
+
+    // MARK: - 그래픽 품질
+
+    /// 단순 음영에서 IBL 을 대신하는 환경광 강도.
+    static let simpleShadingAmbient: CGFloat = 450
+
+    /// 품질 단계의 장면 쪽 파라미터(그림자·음영·IBL)를 적용한다.
+    /// 뷰 쪽(안티앨리어싱·프레임·해상도)은 `InteractiveSceneView.applyQuality` 가 맡는다.
+    func applyQuality(_ profile: ViewportQualityProfile) {
+        appliedQuality = profile
+        let key = stageHandle.keyLight
+        key.castsShadow = profile.shadows
+        key.shadowMapSize = CGSize(width: profile.shadowMapSize, height: profile.shadowMapSize)
+        key.shadowSampleCount = interactionReduced ? 1 : profile.shadowSampleCount
+
+        if profile.simpleShading != simpleShadingApplied {
+            simpleShadingApplied = profile.simpleShading
+            for material in pbrMaterials {
+                material.lightingModel = profile.simpleShading ? .blinn : .physicallyBased
+            }
+        }
+        ambientFill.intensity = profile.simpleShading ? Self.simpleShadingAmbient : 0
+        scene.lightingEnvironment.intensity = profile.simpleShading ? 0 : baseIblIntensity
+    }
+
+    /// 드래그·줌 하는 동안 그림자 샘플을 1 로 낮춘다(끝나면 복원).
+    func setInteractionReduced(_ reduced: Bool) {
+        guard reduced != interactionReduced else { return }
+        interactionReduced = reduced
+        guard let profile = appliedQuality else { return }
+        stageHandle.keyLight.shadowSampleCount = reduced ? 1 : profile.shadowSampleCount
+    }
+
+    // MARK: - 초점 · 선택
+
+    /// 선택(하이라이트)된 관절의 scene 위치 — 뷰포트 "초점 맞추기"가 쓴다.
+    var highlightedJointWorldPosition: SCNVector3? {
+        guard let joint = lastHighlight else { return nil }
+        return rigSkeleton?.linkWorldPosition(joint)
+    }
+
+    /// 화면 좌표 아래에 있는 관절(없으면 nil). 가장 앞에 있는 mesh 가 속한 관절.
+    func joint(at point: CGPoint, in view: SCNView) -> JointID? {
+        guard let rig = rigSkeleton else { return nil }
+        let hits = view.hitTest(point, options: [
+            .rootNode: rig.rootNode,
+            .searchMode: SCNHitTestSearchMode.closest.rawValue,
+            .ignoreHiddenNodes: true,
+        ])
+        guard let node = hits.first?.node else { return nil }
+        return jointOwning(node, in: rig)
+    }
+
+    /// `node` 에서 부모로 올라가며 처음 만나는 관절 anchor 의 관절.
+    func jointOwning(_ node: SCNNode, in rig: RigSkeleton) -> JointID? {
+        var anchors: [ObjectIdentifier: JointID] = [:]
+        for joint in JointID.allCases {
+            if let anchor = rig.jointAnchor(joint) { anchors[ObjectIdentifier(anchor)] = joint }
+        }
+        var current: SCNNode? = node
+        while let n = current {
+            if let joint = anchors[ObjectIdentifier(n)] { return joint }
+            if n === rig.rootNode { return nil }
+            current = n.parent
+        }
+        return nil
     }
 
     /// **v1.11.18 (2026-05-19)**: IMU 기반 robot tilt 적용.
