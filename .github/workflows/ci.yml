@@ -95,9 +95,10 @@ jobs:
   swift:
     name: Swift (DarwinForgeUI + ForgeCore)
     # macos-14 은 2026-11-02 은퇴. 현재 유효한 arm64 라벨: macos-15 / macos-26 / macos-latest.
-    # macos-26 으로 고정 — 개발 머신(macOS 26, Xcode 26)과 같은 계열이고, macos-latest 처럼
-    # 이미지 이전 때 툴체인이 예고 없이 바뀌지 않는다.
-    runs-on: macos-26
+    # macos-15 로 고정. 개발 머신과 같은 계열인 macos-26 은 2026-12-24 에 세 번 연속
+    # 15분 안에 러너를 배정받지 못해 취소됐다 (GitHub: macOS arm64 러너 용량 부족).
+    # macos-latest 는 이미지 이전 때 툴체인이 예고 없이 바뀌므로 쓰지 않는다.
+    runs-on: macos-15
     timeout-minutes: 30
     needs: rust
     steps:
@@ -166,7 +167,7 @@ jobs:
           # 그 모드에서 `auto` · range-for · `override` · 멤버 초기화를 *경고* 로만 받아 준다
           # (Makefile 에 -Werror 없음). 그래서 C++11 확장 경고를 오류로 올린다.
           # `long long` 은 로봇 g++ 4.6.3 이 C++03 모드에서 GNU 확장으로 받으므로 제외.
-          - os: macos-26
+          - os: macos-15
             experimental: false
             cxx_gate: -Werror=c++11-extensions -Wno-c++11-long-long
           # 로봇(g++ / Linux)에 더 가까운 조합이고 `__linux__` 경로를 컴파일하는 유일한 leg.
