@@ -12,9 +12,9 @@ public protocol SceneDragInterceptor: AnyObject {
 /// 커스텀 인터랙션을 가진 SCNView — Unity / Blender 스타일.
 ///
 /// **인터랙션**
-/// - 클릭+드래그: orbit (target 중심 회전)
-/// - 스페이스+드래그: pan (object-drag — 드래그 방향으로 robot이 따라옴)
-/// - 휠 / 트랙패드 스크롤: zoom
+/// - 클릭+드래그 / 휠 클릭+드래그: orbit (target 중심 회전)
+/// - 스페이스+드래그 / 우클릭+드래그: pan (object-drag — 드래그 방향으로 robot이 따라옴)
+/// - 휠 / 트랙패드 스크롤 / 핀치: zoom
 ///
 /// **부드러움**
 /// - 60Hz 별도 타이머가 desired state와 applied state를 lerp으로 보간 → 입력이
@@ -129,7 +129,18 @@ public final class InteractiveSceneView: SCNView {
     public var minDistance: CGFloat = 0.20
     public var maxDistance: CGFloat = 5.00
 
-    private var spaceDown = false
+    /// 스페이스가 지금 물리적으로 눌려 있는가. 키 이벤트로 추적하지 않고 드래그 시작
+    /// 시점에 직접 묻는다 — 포커스가 없어도 동작하고, 키 뗌을 놓쳐 "이동 모드"가
+    /// 굳는 일이 없다. 테스트는 이 클로저를 바꿔 끼운다.
+    var isSpaceHeld: () -> Bool = {
+        CGEventSource.keyState(.combinedSessionState, key: 49)
+    }
+    /// 이번 드래그가 이동(pan)인가 — 누르는 순간에 정하고 놓을 때까지 유지.
+    private var dragIsPan = false
+    /// 이 뷰가 커서 스택에 올린 개수. 올린 만큼만 내린다(남의 커서를 pop 하지 않게).
+    private var pushedCursorCount = 0
+    /// 스페이스를 누르고 있는 동안의 손 커서를 올렸는가.
+    private var spaceCursorShown = false
     private var lastDragLocation: NSPoint?
     private var isDragging: Bool { lastDragLocation != nil }
 
@@ -171,17 +182,48 @@ public final class InteractiveSceneView: SCNView {
     public override var acceptsFirstResponder: Bool { true }
     public override func becomeFirstResponder() -> Bool { true }
 
-    public override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        Task { @MainActor [weak self] in
-            self?.window?.makeFirstResponder(self)
+    public override func resignFirstResponder() -> Bool {
+        hideSpaceCursor()
+        return super.resignFirstResponder()
+    }
+
+    // 2026-12-24: 화면에 나타날 때 스스로 포커스를 잡던 코드를 뺐다. 뷰포트가 다른
+    // 컨트롤(워크랩 키보드 조종 패널 — 스페이스가 긴급 정지)의 포커스를 빼앗았다.
+
+    /// 클릭 시 포커스를 가져와도 되는가 — 아무도 포커스를 쥐고 있지 않거나 다른
+    /// 3D 뷰가 쥐고 있을 때만. 입력 칸·키보드 조종 패널의 포커스는 건드리지 않는다.
+    private func claimFocusIfUnowned() {
+        guard let window else { return }
+        let current = window.firstResponder
+        if current == nil || current === window || current is InteractiveSceneView {
+            window.makeFirstResponder(self)
         }
+    }
+
+    private func pushCursor(_ cursor: NSCursor) {
+        cursor.push()
+        pushedCursorCount += 1
+    }
+
+    private func popCursor() {
+        guard pushedCursorCount > 0 else { return }
+        NSCursor.pop()
+        pushedCursorCount -= 1
+    }
+
+    private func hideSpaceCursor() {
+        guard spaceCursorShown else { return }
+        spaceCursorShown = false
+        popCursor()
     }
 
     public override func keyDown(with event: NSEvent) {
         if event.keyCode == 49 {            // space
-            spaceDown = true
-            NSCursor.openHand.push()
+            // 키 반복마다 커서를 쌓지 않는다.
+            if !event.isARepeat, !spaceCursorShown {
+                spaceCursorShown = true
+                pushCursor(.openHand)
+            }
             return                          // beep 방지
         }
         super.keyDown(with: event)
@@ -189,8 +231,7 @@ public final class InteractiveSceneView: SCNView {
 
     public override func keyUp(with event: NSEvent) {
         if event.keyCode == 49 {
-            spaceDown = false
-            NSCursor.pop()
+            hideSpaceCursor()
             return
         }
         super.keyUp(with: event)
@@ -205,14 +246,15 @@ public final class InteractiveSceneView: SCNView {
 
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if !spaceDown, let interceptor = dragInterceptor,
+        let pan = isSpaceHeld()
+        if !pan, let interceptor = dragInterceptor,
            interceptor.beginSceneDrag(at: point, in: self) {
             interceptedDrag = true
-            window?.makeFirstResponder(self)
+            claimFocusIfUnowned()
             return
         }
-        beginDrag(at: point)
-        if spaceDown { NSCursor.closedHand.push() }
+        beginDrag(at: point, pan: pan)
+        if pan { pushCursor(.closedHand) }
     }
 
     public override func mouseDragged(with event: NSEvent) {
@@ -221,7 +263,7 @@ public final class InteractiveSceneView: SCNView {
             dragInterceptor?.continueSceneDrag(to: point, in: self)
             return
         }
-        handleDrag(to: point, forcePan: spaceDown)
+        handleDrag(to: point)
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -230,34 +272,51 @@ public final class InteractiveSceneView: SCNView {
             dragInterceptor?.endSceneDrag()
             return
         }
+        let wasPan = dragIsPan
         endDrag()
-        if spaceDown { NSCursor.pop() }
+        if wasPan { popCursor() }
+    }
+
+    /// 우클릭 드래그 = pan. 스페이스 없이도 한 손으로 이동할 수 있게(3D 툴 관례).
+    public override func rightMouseDown(with event: NSEvent) {
+        beginDrag(at: convert(event.locationInWindow, from: nil), pan: true)
+        pushCursor(.closedHand)
+    }
+
+    public override func rightMouseDragged(with event: NSEvent) {
+        handleDrag(to: convert(event.locationInWindow, from: nil))
+    }
+
+    public override func rightMouseUp(with event: NSEvent) {
+        endDrag()
+        popCursor()
     }
 
     /// 휠 클릭 (middle mouse button) — 사용자 요청: orbit (앞뒤·좌우 회전).
     public override func otherMouseDown(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
-        beginDrag(at: convert(event.locationInWindow, from: nil))
-        NSCursor.crosshair.push()
+        // 휠 클릭 드래그 = orbit (사용자 요청). 스페이스 무시.
+        beginDrag(at: convert(event.locationInWindow, from: nil), pan: false)
+        pushCursor(.crosshair)
     }
 
     public override func otherMouseDragged(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseDragged(with: event); return }
-        // 휠 클릭 드래그 = orbit (사용자 요청). spaceDown 무시.
-        handleDrag(to: convert(event.locationInWindow, from: nil), forcePan: false)
+        handleDrag(to: convert(event.locationInWindow, from: nil))
     }
 
     public override func otherMouseUp(with event: NSEvent) {
         guard event.buttonNumber == 2 else { super.otherMouseUp(with: event); return }
         endDrag()
-        NSCursor.pop()
+        popCursor()
     }
 
     // MARK: - Drag core (shared between left + middle buttons)
 
-    private func beginDrag(at point: NSPoint) {
+    private func beginDrag(at point: NSPoint, pan: Bool) {
         lastDragLocation = point
-        window?.makeFirstResponder(self)
+        dragIsPan = pan
+        claimFocusIfUnowned()
         // **W4**: 사용자 입력이 프로그램적 전환을 인터럽트 → 일반 smoothing 복귀.
         isTransitioning = false
         // 드래그 시작 시 inertia 차단.
@@ -267,7 +326,8 @@ public final class InteractiveSceneView: SCNView {
         panVelocity = SCNVector3(0, 0, 0)
     }
 
-    private func handleDrag(to point: NSPoint, forcePan: Bool) {
+    private func handleDrag(to point: NSPoint) {
+        let forcePan = dragIsPan
         guard let last = lastDragLocation else { return }
         let dx = point.x - last.x
         let dy = point.y - last.y
@@ -292,6 +352,7 @@ public final class InteractiveSceneView: SCNView {
 
     private func endDrag() {
         lastDragLocation = nil
+        dragIsPan = false
     }
 
     public override func scrollWheel(with event: NSEvent) {
@@ -303,11 +364,32 @@ public final class InteractiveSceneView: SCNView {
         let scale = exp(raw * factor)
         isTransitioning = false        // **W4**: zoom 입력도 전환 인터럽트.
         desiredDistance = clampDistance(desiredDistance * scale)
-        let velContribution: CGFloat = event.hasPreciseScrollingDeltas ? 0.15 : 0.50
-        distVelocity = (distVelocity + (1 - scale)) * velContribution
+        // 관성: 스크롤한 방향으로 조금 더 미끄러진다.
+        // - 트랙패드는 시스템이 momentum 이벤트를 이미 보내므로 자체 관성을 더하지 않는다.
+        // - 휠은 한 칸(8%)에 약 8% 가 더 붙어 부드럽게 멈춘다(0.12 / (1 − 0.88) ≈ 1).
+        // 2026-12-24: 종전 식은 `(1 − scale)` 로 부호가 반대라, 줌 직후 반대 방향으로
+        // 더 크게 튀었다(휠 한 칸: 8% 멀어졌다가 23% 가까워짐).
+        if event.hasPreciseScrollingDeltas {
+            distVelocity = 0
+        } else {
+            distVelocity = (distVelocity + (scale - 1)) * 0.12
+        }
         // v1.11: 사용자가 manual zoom 한 후로는 frame-adaptive auto-fit 비활성.
         hasUserAdjustedZoom = true
     }
+
+    /// 트랙패드 핀치 줌 — 벌리면 가까이, 오므리면 멀리.
+    public override func magnify(with event: NSEvent) {
+        isTransitioning = false
+        distVelocity = 0
+        desiredDistance = clampDistance(desiredDistance * exp(-event.magnification))
+        hasUserAdjustedZoom = true
+    }
+
+    /// 테스트·진단용 — 사용자 입력이 반영된 목표 거리.
+    var desiredDistanceForTesting: CGFloat { desiredDistance }
+    /// 테스트용 — 타이머 없이 한 프레임 진행.
+    func tickForTesting() { tick() }
 
     /// **v1.11 (2026-05-17 사용자 요청)**: frame width 변경 시 distance auto-fit.
     /// macOS HSplitView drag 으로 detail 폭이 늘어나면 로봇이 가운데 작게 보이지 않게

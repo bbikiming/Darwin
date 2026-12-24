@@ -49,6 +49,8 @@ public final class RobotSceneCoordinator {
         let startPose: RobotPose
         /// 다리: 끄는 동안 유지할 발 방향.
         let footOrientation: simd_quatd?
+        /// 실제로 자세가 한 번이라도 바뀌었는가.
+        var moved = false
     }
 
     /// 진행 중인 드래그의 화면 깊이.
@@ -294,14 +296,18 @@ public final class RobotSceneCoordinator {
             if solution.reached { next = solution.pose }
         }
         guard let pose = next, pose != lastPose else { return }
+        dragSession?.moved = true
         applyPose(pose)                    // 즉시 미리보기(상위 상태 갱신을 기다리지 않는다).
         onPoseEdit?(pose, .changed)
     }
 
     func endHandleDrag() {
-        guard dragSession != nil else { return }
+        guard let session = dragSession else { return }
         dragSession = nil
         ikHandles.setActive(nil)
+        // 핸들을 눌렀다 떼기만 한 경우엔 "확정"을 알리지 않는다 — 확정은 실시간 반영이
+        // 켜져 있으면 로봇 전송으로 이어지므로, 바뀐 게 없는데 보내서는 안 된다.
+        guard session.moved else { return }
         onPoseEdit?(lastPose, .ended)
     }
 

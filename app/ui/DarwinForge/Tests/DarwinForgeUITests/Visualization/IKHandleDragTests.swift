@@ -177,6 +177,18 @@ final class IKHandleDragTests: XCTestCase {
         XCTAssertEqual(rec.edits.last?.phase, .ended)
     }
 
+    /// 핸들을 눌렀다 떼기만 하면 아무 편집도 알리지 않는다 — `.ended` 는 실시간 반영이
+    /// 켜져 있으면 로봇 전송으로 이어지므로, 바뀐 게 없는데 나가면 안 된다.
+    func testClickingAHandleWithoutDraggingReportsNoEdit() throws {
+        let (coord, rec) = makeCoordinator()
+        let view = makeView(for: coord)
+        let world = try XCTUnwrap(coord.ikHandleWorldPosition(.limb(.leftArm)))
+        let p = view.projectPoint(world)
+        XCTAssertTrue(coord.beginSceneDrag(at: CGPoint(x: p.x, y: p.y), in: view))
+        coord.endSceneDrag()
+        XCTAssertTrue(rec.edits.isEmpty, "클릭만으로 \(rec.edits.count)건의 편집이 나감")
+    }
+
     func testHandleBehindTheRobotCanStillBePicked() throws {
         // 로봇 반대편(가려진 쪽) 손 핸들도 집혀야 한다 — 깊이 테스트를 끈 이유.
         let (coord, _) = makeCoordinator()
