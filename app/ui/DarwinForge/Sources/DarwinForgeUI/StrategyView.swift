@@ -66,7 +66,8 @@ public struct StrategyView: View {
                 format: { String(format: format, $0) },
                 fieldWidth: 50
             )
-            .frame(width: 110, alignment: .trailing)
+            // StepperField 실제 폭 = 26+3+(50+12)+3+26 = 120.
+            .frame(width: 120, alignment: .trailing)
         }
     }
 

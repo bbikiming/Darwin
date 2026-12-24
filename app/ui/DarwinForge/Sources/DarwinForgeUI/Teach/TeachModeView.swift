@@ -438,10 +438,18 @@ public struct TeachModeView: View {
                 Image(systemName: "paperplane.fill")
                     .font(.system(size: DFFontSize.s10))
                     .foregroundStyle(DFColor.success)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("로봇에 적용 — 토크 ON 필요")
             .accessibilityLabel("로봇에 적용")
+
+            // "로봇에 적용"(로봇이 움직임)과 "삭제"가 10pt 아이콘으로 붙어 있으면 서로
+            // 잘못 누르기 쉽다 — 구분선과 여백으로 떼고 클릭 영역을 22pt 로 키운다.
+            Divider()
+                .frame(height: 14)
+                .padding(.horizontal, DFSpace.xs)
 
             Button {
                 capture.deleteSnapshot(s)
@@ -449,6 +457,8 @@ public struct TeachModeView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: DFFontSize.s9))
                     .foregroundStyle(DFColor.textSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("삭제")

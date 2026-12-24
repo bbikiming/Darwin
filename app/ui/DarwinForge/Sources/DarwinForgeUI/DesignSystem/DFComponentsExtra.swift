@@ -451,7 +451,10 @@ public struct DFMetricCard<Content: View>: View {
         }
         .padding(DFSpace.sm3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: expanded ? 90 : 132)
+        // 내용 실측: 스파크라인 카드 131, 통신 통계 149, 배터리 141 (패딩 포함).
+        // 종전 90 / 132 는 이보다 작아 clipShape 에 위아래가 잘렸다. 정렬은 .top —
+        // 기본(center)이면 내용이 짧은 카드의 제목이 내려가 같은 행 제목 높이가 어긋난다.
+        .frame(height: expanded ? 136 : 152, alignment: .top)
         .background(DFColor.card)
         .clipShape(RoundedRectangle(cornerRadius: DFRadius.md))
         .overlay(

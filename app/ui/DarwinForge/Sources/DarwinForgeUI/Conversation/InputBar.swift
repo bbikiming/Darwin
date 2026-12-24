@@ -39,20 +39,25 @@ public struct InputBar: View {
 
                 // 보내기 버튼 (⌘↩)
                 Button(action: vm.send) {
-                    if vm.isThinking {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: DFFontSize.s14, weight: .bold))
-                            .foregroundStyle(.white)
+                    // 프레임·배경을 label 안에 둬야 원 전체가 눌린다
+                    // (바깥에 두면 가운데 글리프 14pt 만 클릭 영역).
+                    Group {
+                        if vm.isThinking {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: DFFontSize.s14, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
                     }
+                    .frame(width: DFSize.iconXl, height: DFSize.iconXl)
+                    .background(
+                        Circle().fill(canSend ? DFColor.accent : DFColor.textSecondary.opacity(DFOpacity.o30))
+                    )
+                    .contentShape(Circle())
                 }
-                .frame(width: DFSize.iconXl, height: DFSize.iconXl)
-                .background(
-                    Circle().fill(canSend ? DFColor.accent : DFColor.textSecondary.opacity(DFOpacity.o30))
-                )
                 .buttonStyle(.plain)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!canSend)

@@ -61,7 +61,9 @@ struct WalkLabSceneSection: View {
         // V284 (2026-05-24) — 사용자 요청 "3D 뷰 비율이 너무 작고 비효율적".
         // minHeight 360 → 600 (RobotScene3D 가 ScrollView 안에서 항상 충분 세로 확보).
         // maxHeight infinity 로 부모 heroRow 의 720+ 세로 가용분 흡수.
-        .frame(minHeight: 600, maxHeight: .infinity)
+        // 2026-12-24: minHeight 600 은 최소 창의 heroRow(약 250)보다 커서 장면이 위아래로
+        // 넘쳐 배너·버튼 줄을 덮었다. 하한만 낮추고 넓은 창에서는 종전대로 가용 높이를 채운다.
+        .frame(minHeight: 200, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: DFRadius.card))
         .overlay(
             RoundedRectangle(cornerRadius: DFRadius.card)

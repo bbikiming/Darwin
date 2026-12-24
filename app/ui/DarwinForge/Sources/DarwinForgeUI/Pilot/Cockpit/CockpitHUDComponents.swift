@@ -383,15 +383,20 @@ private struct ArtificialHorizon: View {
                 }
             }
             // Static aircraft symbol.
-            Path { p in
-                p.move(to: CGPoint(x: 20, y: 55))
-                p.addLine(to: CGPoint(x: 45, y: 55))
-                p.move(to: CGPoint(x: 65, y: 55))
-                p.addLine(to: CGPoint(x: 90, y: 55))
-                p.move(to: CGPoint(x: 55, y: 55))
-                p.addEllipse(in: CGRect(x: 52, y: 52, width: 6, height: 6))
+            // 좌표를 실제 크기의 중심 기준으로 잡는다. 110×110 가정 하드코딩이면
+            // 프레임(116)의 중심에서 3pt 어긋나 수평 자세가 약 2.3° 기운 것처럼 읽힌다.
+            GeometryReader { geo in
+                let cx = geo.size.width / 2
+                let cy = geo.size.height / 2
+                Path { p in
+                    p.move(to: CGPoint(x: cx - 35, y: cy))
+                    p.addLine(to: CGPoint(x: cx - 10, y: cy))
+                    p.move(to: CGPoint(x: cx + 10, y: cy))
+                    p.addLine(to: CGPoint(x: cx + 35, y: cy))
+                    p.addEllipse(in: CGRect(x: cx - 3, y: cy - 3, width: 6, height: 6))
+                }
+                .stroke(CockpitColors.live, lineWidth: 1.4)
             }
-            .stroke(CockpitColors.live, lineWidth: 1.4)
         }
         .clipShape(Circle())
     }

@@ -97,7 +97,8 @@ public struct TimelineCanvas: View {
                 .fill(DFColor.elev2.opacity(DFOpacity.dim))
                 .frame(height: rulerHeight)
             ForEach(ticks, id: \.ms) { tick in
-                ZStack(alignment: .top) {
+                // .topLeading — .top 이면 눈금선이 라벨 폭의 가운데로 밀려 주 눈금만 어긋난다.
+                ZStack(alignment: .topLeading) {
                     Rectangle()
                         .fill(DFColor.textSecondary.opacity(tick.major ? DFOpacity.dim : DFOpacity.o30))
                         .frame(width: DFSize.borderHairline,

@@ -517,14 +517,30 @@ public struct RemotePilotView: View {
     }
 
     private var rightPanel: some View {
+        // 2026-12-24: 종전에는 세 패널을 스크롤 없이 쌓아, 최소 창에서 합계(약 870)가
+        // 가용 높이(약 556)를 넘고 맨 아래 hudPanel(긴급 정지 버튼)이 창 밖으로 나갔다.
+        // HUD 는 항상 보이게 고정하고, 카메라·3D 만 남는 높이 안에서 스크롤한다.
+        // 넓은 창에서는 3D 패널이 남는 높이를 그대로 채워 종전과 같다.
         VStack(alignment: .leading, spacing: DFSpace.md) {
-            cameraPanel
-                .frame(height: cameraHeight)
-            robot3DPanel
-                .frame(maxHeight: .infinity)
+            GeometryReader { geo in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: DFSpace.md) {
+                        cameraPanel
+                            .frame(height: cameraHeight)
+                        robot3DPanel
+                            .frame(height: max(Self.robot3DPanelMinHeight,
+                                               geo.size.height - cameraHeight - DFSpace.md))
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
             hudPanel
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
+
+    /// 3D 패널 하한 — 내용 minHeight 220 + DFPanel 헤더·패딩.
+    static let robot3DPanelMinHeight: CGFloat = 300
 
     private var cameraHeight: CGFloat {
         switch responsive {

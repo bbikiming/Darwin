@@ -277,6 +277,11 @@ public struct WalkLabView: View {
                 .accessibilityLabel("파일럿 오버레이 닫기")
             }
             if let bridge = session.pilotBridge {
+                // 패널 8개의 높이 합(약 1,590pt)이 어떤 창보다도 커서, 스크롤 없이 쌓으면
+                // 아래 정렬 오버레이가 위쪽 패널(상태 줄·키보드·Recover)을 창 밖으로 민다.
+                // 닫기 헤더는 고정하고 패널만 스크롤한다 — 처음 위치가 맨 위라 상태 줄이 먼저 보인다.
+                ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: DFSpace.sm) {
                 // **사이클 78**: Pilot HQ 통합 status row — 5 panel 위에 한 줄 요약.
                 // (emergency / active source / event rate / bridge enabled) glanceable.
                 PilotHQStatusRow(bridge: bridge, session: session)
@@ -300,6 +305,9 @@ public struct WalkLabView: View {
                 // 슬라이더 → bridge 즉시 preview, "저장" 클릭 → UserDefaults 영속.
                 // KeyboardPilotPanel 의 1축 multiplier 와 직교 — 정밀 절대값 조정 채널.
                 PilotSettingsPanel(bridge: bridge, store: pilotPreferencesStore)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                }
             } else {
                 Text("Pilot bridge 미연결 — RootView onAppear 가 wiring 못함")
                     .font(.caption2)
@@ -309,7 +317,13 @@ public struct WalkLabView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
         }
+        // 폭을 고정하지 않으면 ScrollView 가 가로로 늘어나 3D 장면의 클릭을 가로챈다.
+        // 형제 패널은 280 고정, 가상 조이스틱만 폭이 가변이라 슬라이더 자리를 위해 340.
+        .frame(width: Self.pilotOverlayWidth)
     }
+
+    /// 파일럿 오버레이 폭 — 패널 280 + 가상 조이스틱의 슬라이더 열 여유.
+    static let pilotOverlayWidth: CGFloat = 340
 
     // 고급 슬라이더 패널은 AdvancedSlidersPanel 로 분리 (Components/AdvancedSlidersPanel.swift).
     // 옛 sliderRow 헬퍼는 SafetyBandedSlider 로 대체.
@@ -393,23 +407,30 @@ public struct WalkLabView: View {
         //   - 작은 화면 (H < 724): GeometryReader 가 minHeight 400 보장 → fallback ScrollView
         //
         // GeometryReader 로 전체화면 동작 + 작은 화면 자동 대응.
-        GeometryReader { geo in
-            let footerHeight: CGFloat = 324
-            let availableHeroH = max(400, geo.size.height - footerHeight - 24)
+        // 2026-12-24: 종전에는 heroRow 높이를 max(400, H − 324 − 24) 로 고정해, 최소 창
+        // (detail 높이 약 588)에서 합계가 창을 넘고 맨 아래 actionBar(정지·비상 정지)가
+        // 잘렸다. 이제 footer 는 고정, heroRow 가 남는 높이를 받으며 200 까지 줄어든다.
+        // 넓은 창에서의 배분(hero = H − footer − 여백)은 종전과 같다.
+        VStack(spacing: DFSpace.xs) {
+            primaryBanner
+            heroRow
+                .frame(minHeight: Self.heroMinHeight, maxHeight: .infinity)
+                .clipped()
             VStack(spacing: DFSpace.xs) {
-                primaryBanner
-                heroRow
-                    .frame(height: availableHeroH)
-                VStack(spacing: DFSpace.xs) {
-                    auxInfoDisclosure
-                    actionBar
-                }
-                .frame(height: footerHeight)
+                auxInfoDisclosure
+                actionBar
             }
-            .padding(.horizontal, DFSpace.sm)
-            .padding(.vertical, DFSpace.xs)
+            .frame(height: Self.footerHeight)
         }
+        .padding(.horizontal, DFSpace.sm)
+        .padding(.vertical, DFSpace.xs)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    /// footer(auxInfoDisclosure + actionBar) 고정 높이.
+    static let footerHeight: CGFloat = 324
+    /// heroRow 가 줄어들 수 있는 하한 — 이 아래로는 내용이 잘린다(버튼 줄은 유지).
+    static let heroMinHeight: CGFloat = 200
 
     /// **V280-A**: Primary banner 영역 — 활성 안전 신호 최우선 1개만 표시.
     /// 우선순위: thermalAlarm > balanceLost > advanced critical.
@@ -452,10 +473,8 @@ public struct WalkLabView: View {
                 // 가로 절약분 = 3D scene 으로 흡수 (모델링 영역 +80px).
                 .frame(minWidth: 220, idealWidth: 240, maxWidth: 260)
         }
-        // V284 재설계 (2026-05-24) — 부모 mainDetailContent 의 GeometryReader 가 명시
-        // height 부여 (availableHeroH = 화면 - footer 324 - padding). 본 frame 는
-        // minHeight 만 유지하여 작은 화면 fallback 보장 (400px 미달 차단).
-        .frame(minHeight: 400)
+        // 높이는 부모 mainDetailContent 가 준다(하한 heroMinHeight).
+        // 여기서 minHeight 400 을 다시 걸면 최소 창에서 부모 프레임을 넘쳐 배너를 덮는다.
     }
 
     /// **V280-A**: Tertiary disclosure — LiveGyroPanel + simOnlyNotice + footTargetsCard.

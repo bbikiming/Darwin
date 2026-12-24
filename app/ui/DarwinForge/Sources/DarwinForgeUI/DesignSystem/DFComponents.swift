@@ -392,7 +392,7 @@ public struct DFPanel<Content: View, Trailing: View, Footer: View>: View {
         }
         .padding(innerPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: height)
+        .frame(height: height, alignment: .top)
         .background(prominent ? tint.opacity(0.04) : DFColor.card)
         .clipShape(RoundedRectangle(cornerRadius: radius))
         .overlay(

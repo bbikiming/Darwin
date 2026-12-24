@@ -607,7 +607,7 @@ private struct ExpertCard<Content: View>: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: height)
+        .frame(height: height, alignment: .top)
         .background(DFColor.card)
         .clipShape(RoundedRectangle(cornerRadius: DFRadius.md))
         .overlay(

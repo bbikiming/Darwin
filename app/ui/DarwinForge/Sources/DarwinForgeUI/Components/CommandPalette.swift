@@ -406,7 +406,7 @@ public enum CommandCatalog {
                 subtitle: "여러 자세를 시간 순서로 이어 한 동작을 만들어요",
                 icon: "play.rectangle.on.rectangle",
                 keywords: ["motion", "모션", "동작", "타임라인"],
-                shortcut: "⌘2",
+                shortcut: "⌘3",
                 action: .switchSection("motion")
             ),
             CommandEntry(
@@ -415,7 +415,7 @@ public enum CommandCatalog {
                 subtitle: "걸음 폭과 회전을 슬라이더로 바꿔보고 발 자취를 봐요",
                 icon: "figure.walk",
                 keywords: ["walk", "워크", "보행", "걷기"],
-                shortcut: "⌘3",
+                shortcut: "⌘4",
                 action: .switchSection("walk")
             ),
             CommandEntry(
@@ -424,7 +424,7 @@ public enum CommandCatalog {
                 subtitle: "관절·보드·전략 등 자세한 디버깅 화면이에요",
                 icon: "wrench.and.screwdriver",
                 keywords: ["expert", "전문가", "console", "디버깅"],
-                shortcut: "⌘5",
+                shortcut: "⌘7",
                 action: .switchSection("expert")
             )
         ]
@@ -438,7 +438,7 @@ public enum CommandCatalog {
             subtitle: "자연어로 로봇과 대화하며 동작을 시켜요",
             icon: "bubble.left.and.bubble.right",
             keywords: ["conversation", "대화", "claude", "ai", "말로"],
-            shortcut: "⌘4",
+            shortcut: "⌘5",
             action: .switchSection("conversation")
         )
         if let walkIndex = entries.firstIndex(where: { $0.id == "section-walk" }) {

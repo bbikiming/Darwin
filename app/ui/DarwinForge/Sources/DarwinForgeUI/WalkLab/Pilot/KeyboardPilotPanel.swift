@@ -221,7 +221,8 @@ public struct KeyboardPilotPanel: View {
                 .font(DFFont.pill)
                 .foregroundStyle(DFColor.textSecondary)
         }
-        .frame(width: 32, height: 30)
+        // 고정 폭 32 면 8칸 합이 284 로 가용 256 을 넘는다 — 칸이 폭을 나눠 갖게 한다.
+        .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30)
         .background(isActive ? DFColor.accent.opacity(0.25) : DFColor.textSecondary.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(
