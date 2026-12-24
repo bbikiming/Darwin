@@ -34,6 +34,8 @@ public final class MotionPlayer: ObservableObject {
 
     private var timer: Timer?
     private var lastTickTime: Date?
+    /// 미리보기 프레임 간격 — 3D 뷰의 기본 그리기 속도(30 fps)에 맞춘다.
+    static let tickInterval: TimeInterval = 1.0 / 30.0
 
     // MARK: - Harness DI (Wave 3 Phase 3.2, 사이클 242)
     //
@@ -96,7 +98,11 @@ public final class MotionPlayer: ObservableObject {
         // 거절한다. inner closure 에 `[weak self]` 를 명시 재캡쳐.
         // 화면을 떠나 player 가 해제되면 타이머가 스스로 멈춘다 — 종전에는 약참조라
         // 누수는 없었지만 60Hz 로 빈 Task 를 계속 만들었다(재생 중 메뉴를 바꾸면 영원히).
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0/60.0, repeats: true) { [weak self] timer in
+        // 30 Hz: 3D 뷰는 품질 "최고"가 아니면 초당 20~30장만 그린다(ViewportQuality). 60 Hz 로
+        // 자세를 내면 절반은 그려지지도 않은 채 화면 전체(모션 스튜디오 루트가 이 player 를 관찰한다)를
+        // 다시 계산시킨다. "최고"(60 fps)에서는 미리보기만 30 fps 로 보인다 — 받아들인 절충이다.
+        // 진행은 벽시계 dt 로 계산하므로 재생 속도·길이는 그대로다.
+        timer = Timer.scheduledTimer(withTimeInterval: Self.tickInterval, repeats: true) { [weak self] timer in
             guard self != nil else { timer.invalidate(); return }
             Task { @MainActor [weak self] in self?.tick() }
         }

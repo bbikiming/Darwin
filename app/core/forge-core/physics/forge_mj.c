@@ -16,13 +16,15 @@ typedef struct { mjModel* m; mjData* d; int dead; char msg[300]; } fmj;
 // 종료다. 앱 안에서 그러면 앱이 통째로 죽으므로, 보호된 호출 안에서 난 오류는 longjmp 로 빠져나와
 // 오류 값으로 돌려준다. 그 뒤의 mjData 는 믿을 수 없으므로 핸들을 "죽은" 상태로 두고 더 쓰지 않는다.
 // 복귀 지점은 스레드마다 따로 둔다(엔진 여러 개를 스레드별로 돌릴 수 있게).
+// setjmp 가 아니라 _setjmp 를 쓴다: macOS 의 setjmp 는 시그널 마스크까지 저장해 호출마다 0.3 µs 가
+// 드는데(스텝의 1~2%), 여기서는 마스크를 바꾸지 않으니 필요 없다.
 static _Thread_local jmp_buf* fmj_trap;
 static _Thread_local char fmj_trap_msg[300];
 
 static void fmj_on_error(const char* msg) {
   if (fmj_trap) {
     snprintf(fmj_trap_msg, sizeof fmj_trap_msg, "%s", msg);
-    longjmp(*fmj_trap, 1);
+    _longjmp(*fmj_trap, 1);
   }
   fprintf(stderr, "MuJoCo fatal error outside a guarded call: %s\n", msg);
   abort();
@@ -34,7 +36,7 @@ static void fmj_on_error(const char* msg) {
     if ((h)->dead) return -1;                                  \
     jmp_buf jb;                                                \
     fmj_trap = &jb;                                            \
-    if (setjmp(jb)) {                                          \
+    if (_setjmp(jb)) {                                         \
       fmj_trap = NULL;                                         \
       (h)->dead = 1;                                           \
       snprintf((h)->msg, sizeof (h)->msg, "%s", fmj_trap_msg); \
@@ -62,7 +64,7 @@ fmj* fmj_load(const char* path, char* err, int errlen) {
   mjModel* volatile m = NULL;                 // longjmp 뒤에도 값이 남도록 volatile.
   jmp_buf jb;
   fmj_trap = &jb;
-  if (setjmp(jb)) {
+  if (_setjmp(jb)) {
     fmj_trap = NULL;
     snprintf(err, (size_t)errlen, "%s", fmj_trap_msg);
     if (m) mj_deleteModel(m);
@@ -79,6 +81,29 @@ fmj* fmj_load(const char* path, char* err, int errlen) {
     fmj_trap = NULL;
     return NULL;
   }
+  mjData* d = mj_makeData(m);
+  fmj_trap = NULL;
+  if (!d) { mj_deleteModel(m); snprintf(err, (size_t)errlen, "mj_makeData failed"); return NULL; }
+  fmj* h = (fmj*)malloc(sizeof(fmj));
+  if (!h) { mj_deleteData(d); mj_deleteModel(m); snprintf(err, (size_t)errlen, "out of memory"); return NULL; }
+  h->m = m; h->d = d; h->dead = 0; h->msg[0] = 0;
+  return h;
+}
+
+// 이미 실은 모델을 복사해 새 핸들을 만든다(XML 을 다시 읽고 컴파일하지 않는다). base 는 읽기만 한다.
+// 복사본의 상태는 mj_makeData 가 만든 초기 상태다 — fmj_load 직후와 같다.
+fmj* fmj_clone(const fmj* base, char* err, int errlen) {
+  mjModel* volatile m = NULL;
+  jmp_buf jb;
+  fmj_trap = &jb;
+  if (_setjmp(jb)) {
+    fmj_trap = NULL;
+    snprintf(err, (size_t)errlen, "%s", fmj_trap_msg);
+    if (m) mj_deleteModel(m);
+    return NULL;
+  }
+  m = mj_copyModel(NULL, base->m);
+  if (!m) { fmj_trap = NULL; snprintf(err, (size_t)errlen, "mj_copyModel failed"); return NULL; }
   mjData* d = mj_makeData(m);
   fmj_trap = NULL;
   if (!d) { mj_deleteModel(m); snprintf(err, (size_t)errlen, "mj_makeData failed"); return NULL; }

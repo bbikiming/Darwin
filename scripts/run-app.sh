@@ -2,7 +2,19 @@
 # DarwinForge 앱을 .app 번들로 패키징한 뒤 open 명령으로 실행한다.
 # `swift run`만으로는 macOS가 activation policy를 잡지 못해 윈도우가 가려질 수
 # 있다. .app 번들 + Info.plist가 있어야 dock·메뉴·전면 활성화가 정상 동작.
+#
+#   bash scripts/run-app.sh             # 디버그 빌드 (빨리 빌드되지만 화면이 느리다 — 개발용)
+#   bash scripts/run-app.sh --release   # 최적화 빌드 (처음 빌드는 오래 걸린다 — 평소 쓸 때)
 set -euo pipefail
+
+CONFIG="debug"
+for arg in "$@"; do
+  case "$arg" in
+    --release) CONFIG="release" ;;
+    --debug)   CONFIG="debug" ;;
+    *) echo "Unknown arg: $arg" >&2; exit 64 ;;
+  esac
+done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PKG="$ROOT/app/ui/DarwinForge"
@@ -16,13 +28,19 @@ APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$
 APP_VERSION="${APP_VERSION:-0.0.0}"
 
 # 1) Rust 코어 + Vendor + Swift 빌드 (이미 되어 있으면 빠름)
-echo "▶ Rust + Swift 빌드…"
-bash "$ROOT/scripts/build-mac.sh" --swift >/dev/null
+echo "▶ Rust + Swift 빌드 ($CONFIG)…"
+if [[ "$CONFIG" == "release" ]]; then
+    # Rust 코어·Vendor 만 준비하고 Swift 는 최적화로 따로 빌드한다(build-mac.sh --swift 는 디버그).
+    bash "$ROOT/scripts/build-mac.sh" >/dev/null
+    (cd "$PKG" && swift build -c release >/dev/null)
+else
+    bash "$ROOT/scripts/build-mac.sh" --swift >/dev/null
+fi
 
 # 2) Swift binary 위치 확인
-BIN="$PKG/.build/arm64-apple-macosx/debug/${APP_NAME}App"
+BIN="$PKG/.build/arm64-apple-macosx/$CONFIG/${APP_NAME}App"
 if [[ ! -x "$BIN" ]]; then
-    BIN="$PKG/.build/debug/${APP_NAME}App"
+    BIN="$PKG/.build/$CONFIG/${APP_NAME}App"
 fi
 [[ -x "$BIN" ]] || { echo "✗ binary 없음: $BIN" ; exit 1 ; }
 
@@ -146,4 +164,4 @@ echo "▶ 앱 실행"
 open -n "$APP_PATH"
 echo "✓ DarwinForge 실행됨 — Dock 또는 ⌘Tab으로 확인"
 echo "   PID: $(pgrep -x "${APP_NAME}" | head -1 || echo 'not yet')"
-echo "   .app: $APP_PATH"
+echo "   .app: $APP_PATH ($CONFIG 빌드)"

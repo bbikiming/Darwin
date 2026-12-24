@@ -9,51 +9,91 @@ final class MotionClock: ObservableObject {
     @Published var time: Double = 0
 }
 
-/// 재생 상태. 자주 바뀌는 재생 위치는 시계 둘로 따로 둔다 — 재생·멈춤 버튼처럼 위치와 무관한 것이
-/// 매 장 다시 그려지지 않게(2026-12-25 측정: AppKit 슬라이더·버튼을 초당 30번 갱신하는 비용이 컸다).
+/// 재생 상태와 시계.
+///
+/// 로봇의 자세는 SwiftUI 를 거치지 않는다: 자체 타이머가 초당 30번 `show` 로 3D 장면에 바로 넣는다.
+/// SwiftUI 가 보는 것은 재생 여부와, 0.1초마다만 바뀌는 `coarse` 시계(막대·설명 글)뿐이다.
+/// (2026-12-25 측정: 자세를 SwiftUI 로 넘기면 매 장 창 전체의 배치가 다시 계산됐다.)
 @MainActor
 final class MotionPlayback: ObservableObject {
-    @Published var isPlaying = false
-    /// 매 장(초당 30번) 바뀐다. 뷰포트의 로봇만 구독한다.
-    let clock = MotionClock()
-    /// 0.1초 넘게 움직였을 때만 바뀐다. 재생 막대의 슬라이더와 시각 글이 구독한다.
+    @Published var isPlaying = false { didSet { syncTimer() } }
+    /// 이 창을 쓰고 있는가. 다른 앱으로 가면 재생이 쉰다.
+    var isActive = true { didSet { syncTimer() } }
+    /// 0.1초 넘게 움직였을 때만 바뀐다. 재생 막대와 뷰포트의 설명 글이 구독한다.
     let coarse = MotionClock()
+    /// 지금 보여 줄 궤적(화면이 준다).
+    var trajectory: (() -> MotionSimTrajectory?)?
+    /// 한 장을 3D 장면에 그린다(화면이 준다).
+    var show: ((MotionSimFrame) -> Void)?
+
     private var lastTick: Date?
+    private var timer: Timer?
+    private var position: Double = 0
 
     static let coarseStep = 0.1
+    static let framesPerSecond = 30.0
 
-    /// 재생 위치. 직접 넣으면(막대를 끌거나 처음으로 돌리면) 두 시계가 함께 맞춰진다.
+    /// 재생 위치. 직접 넣으면(막대를 끌거나 처음으로 돌리면) 막대 시계도 맞추고 그 장을 바로 그린다.
     var time: Double {
-        get { clock.time }
+        get { position }
         set {
-            clock.time = newValue
+            position = newValue
             coarse.time = newValue
+            render()
         }
     }
 
-    /// 화면이 한 장 넘어갈 때마다 부른다. 끝에 닿으면 처음으로 돌아가 이어 재생한다.
+    /// 시계를 한 장만큼 보낸다. 끝에 닿으면 처음으로 돌아가 이어 재생한다.
     func tick(now: Date, duration: Double) {
         defer { lastTick = now }
         guard isPlaying, duration > 0, let last = lastTick else { return }
         // 창이 가려졌다 돌아오면 간격이 크게 벌어진다 — 한 번에 0.1초 넘게 건너뛰지 않는다.
-        let next = time + min(max(now.timeIntervalSince(last), 0), 0.1)
+        let next = position + min(max(now.timeIntervalSince(last), 0), 0.1)
         if next >= duration {
             time = 0
         } else {
-            clock.time = next
+            position = next
             if abs(next - coarse.time) >= Self.coarseStep { coarse.time = next }
+            render()
         }
     }
 
     func toggle() {
-        isPlaying.toggle()
         lastTick = nil
+        isPlaying.toggle()
     }
 
     func restart(playing: Bool) {
-        time = 0
-        isPlaying = playing
         lastTick = nil
+        isPlaying = playing
+        time = 0
+    }
+
+    /// 지금 위치의 장을 그린다(궤적이 바뀌었을 때도 부른다).
+    func render() {
+        guard let frame = trajectory?()?.frame(at: position) else { return }
+        show?(frame)
+    }
+
+    var timerIsRunning: Bool { timer != nil }
+
+    private func syncTimer() {
+        let wanted = isPlaying && isActive
+        if wanted, timer == nil {
+            lastTick = nil
+            let timer = Timer(timeInterval: 1 / Self.framesPerSecond, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.tick(now: Date(), duration: self.trajectory?()?.duration ?? 0)
+                }
+            }
+            timer.tolerance = 0.004
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        } else if !wanted, let timer {
+            timer.invalidate()
+            self.timer = nil
+        }
     }
 }
 
@@ -312,29 +352,47 @@ struct MotionLearningSetupPanel: View {
 
 struct MotionLearningViewport: View {
     @ObservedObject var controller: MotionLearningController
-    @ObservedObject var playback: MotionPlayback
+    let playback: MotionPlayback
     @ObservedObject var camera: CameraController
     @Environment(\.controlActiveState) private var activeState
+    @State private var live = RobotSceneLiveSource()
 
     var body: some View {
         let trajectory = controller.visibleTrajectory
-        let label = Self.trackLabel(script: controller.script != nil,
-                                    learned: controller.track == .learned && controller.learnedTrajectory != nil)
-        // 재생 중이고 이 창을 쓰고 있을 때만 초당 30번 깨어난다. 다른 앱으로 가면 멈춘다.
-        let idle = !playback.isPlaying || activeState == .inactive
-        // 시계가 가면 `MotionLearningStage` 만 다시 그려진다. 크기를 정하는 것은 뷰포트 하나뿐이고
-        // 나머지는 그 위에 얹는다(overlay 는 부모 크기에 관여하지 않는다).
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: idle)) { context in
-            MotionLearningStage(clock: playback.clock, camera: camera, trajectory: trajectory, label: label)
-                .onChange(of: context.date) { _, now in
-                    playback.tick(now: now, duration: trajectory?.duration ?? 0)
-                }
-        }
+        // 이 본문은 궤적·보기가 바뀔 때만 다시 계산된다. 재생 중의 자세는 `playback` 이 `live` 로 장면에
+        // 바로 넣는다 — 여기 넘기는 자세는 지금 위치의 한 장일 뿐이다.
+        let frame = trajectory?.frame(at: playback.time)
+        RobotScene3D(
+            pose: frame.map(RobotPose.init(simFrame:)) ?? .walkReady,
+            showAxes: false,
+            cameraController: camera,
+            preset: .motion,
+            overlays: [],
+            basePose: frame.flatMap(RobotBasePose.init(frame:)),
+            live: live
+        )
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(LinearGradient(colors: [DFColor.scene3DTop, DFColor.scene3DBottom],
                                    startPoint: .top, endPoint: .bottom))
         .dfChartAccent()
+        .overlay(alignment: .topLeading) {
+            MotionLearningCaptionHost(
+                clock: playback.coarse, trajectory: trajectory,
+                label: Self.trackLabel(script: controller.script != nil,
+                                       learned: controller.track == .learned && controller.learnedTrajectory != nil)
+            )
+            .padding(DFSpace.md)
+        }
         .overlay(alignment: .topTrailing) { ViewportControls(camera: camera) }
+        .onAppear {
+            playback.trajectory = { [weak controller] in controller?.visibleTrajectory }
+            playback.show = { [live] frame in
+                live.show(pose: RobotPose(simFrame: frame), basePose: RobotBasePose(frame: frame))
+            }
+            playback.isActive = activeState != .inactive
+        }
+        // 다른 앱으로 가면 재생을 쉰다.
+        .onChange(of: activeState) { _, state in playback.isActive = state != .inactive }
     }
 
     static func trackLabel(script: Bool, learned: Bool) -> String {
@@ -352,33 +410,15 @@ struct MotionLearningViewport: View {
     }
 }
 
-/// 지금 시각의 자세를 그린다. 매 장 다시 그려지는 것은 이 뷰뿐이다.
-struct MotionLearningStage: View {
+/// 뷰포트 왼쪽 위의 설명 글. 0.1초마다 시계를 보되, 글이 바뀔 때만 다시 그린다
+/// (기울기는 1° 단위라 대부분 그대로다).
+struct MotionLearningCaptionHost: View {
     @ObservedObject var clock: MotionClock
-    let camera: CameraController
     let trajectory: MotionSimTrajectory?
     let label: String
 
     var body: some View {
         let frame = trajectory?.frame(at: clock.time)
-        // 크기는 빈 바탕이 정하고 로봇은 그 위에 얹는다 — 로봇이 다시 그려져도 바깥 배치는 그대로다.
-        Color.clear.overlay { scene(frame: frame) }
-            .overlay(alignment: .topLeading) { caption(frame: frame).padding(DFSpace.md) }
-    }
-
-    private func scene(frame: MotionSimFrame?) -> some View {
-        RobotScene3D(
-            pose: frame.map(RobotPose.init(simFrame:)) ?? .walkReady,
-            showAxes: false,
-            cameraController: camera,
-            preset: .motion,
-            overlays: [],
-            basePose: frame.flatMap(RobotBasePose.init(frame:))
-        )
-    }
-
-    /// 글이 바뀔 때만 다시 그린다(기울기는 1° 단위라 대부분의 장에서 그대로다).
-    private func caption(frame: MotionSimFrame?) -> some View {
         MotionLearningCaption(
             label: label,
             passed: trajectory?.passed,

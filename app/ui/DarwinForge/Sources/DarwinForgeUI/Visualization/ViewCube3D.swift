@@ -41,7 +41,10 @@ public final class ViewCube3D: NSView {
     private let scnView: SCNView
     private let cubeNode: SCNNode
     private let labelMaterials: [SCNMaterial]
-    private var tickTimer: Timer?
+    private lazy var tickLoop = AdaptiveTickLoop(
+        isQuiet: { [weak self] in self?.isFullyIdle ?? true },
+        tick: { [weak self] in self?.tick() }
+    )
 
     private var dragLastPos: NSPoint?
     private var dragStartPos: NSPoint?
@@ -88,10 +91,6 @@ public final class ViewCube3D: NSView {
 
     public required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    deinit {
-        tickTimer?.invalidate()
     }
 
     // MARK: - Scene
@@ -159,12 +158,7 @@ public final class ViewCube3D: NSView {
     // MARK: - 60Hz tick (smoothing + inertia)
 
     private func startTickLoop() {
-        tickTimer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
-        RunLoop.current.add(t, forMode: .common)
-        tickTimer = t
+        tickLoop.start()
     }
 
     /// **v1.14.8.1 (2026-05-21) — critic HIGH fix**: idle early-return.
@@ -216,6 +210,7 @@ public final class ViewCube3D: NSView {
     // MARK: - Mouse
 
     public override func mouseDown(with event: NSEvent) {
+        tickLoop.wake()
         let p = convert(event.locationInWindow, from: nil)
         dragStartPos = p
         dragLastPos = p
@@ -285,6 +280,7 @@ public final class ViewCube3D: NSView {
         var diff = (targetRy - ry).truncatingRemainder(dividingBy: twoPi)
         if diff >  .pi { diff -= twoPi }
         if diff < -.pi { diff += twoPi }
+        tickLoop.wake()
         desiredRy = ry + diff
         desiredRx = clampRx(targetRx)
         ryVelocity = 0

@@ -46,6 +46,8 @@ public struct RobotScene3D: NSViewRepresentable {
     public let onJointPick: ((JointID) -> Void)?
     /// 물리 시뮬이 준 몸통 위치·회전. nil(기본)이면 로봇을 바닥에 세워 둔다.
     public let basePose: RobotBasePose?
+    /// 있으면 자세를 SwiftUI 갱신 없이 이 통로로도 받는다(재생용).
+    let live: RobotSceneLiveSource?
 
     public init(pose: RobotPose,
                 footTrace: [SIMD3<Double>] = [],
@@ -61,8 +63,10 @@ public struct RobotScene3D: NSViewRepresentable {
                 onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)? = nil,
                 ikMirror: Bool = false,
                 onJointPick: ((JointID) -> Void)? = nil,
-                basePose: RobotBasePose? = nil) {
+                basePose: RobotBasePose? = nil,
+                live: RobotSceneLiveSource? = nil) {
         self.basePose = basePose
+        self.live = live
         self.onJointPick = onJointPick
         self.onPoseEdit = onPoseEdit
         self.ikMirror = ikMirror
@@ -124,6 +128,7 @@ public struct RobotScene3D: NSViewRepresentable {
                                      key: "df.viewport.camera.\(preset.rawValue)")
         context.coordinator.onPoseEdit = onPoseEdit
         context.coordinator.ikMirror = ikMirror
+        connectLive(to: context.coordinator)
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3: pose 전 주입.
         context.coordinator.applyPose(pose)
         context.coordinator.applyBasePose(basePose)
@@ -147,6 +152,7 @@ public struct RobotScene3D: NSViewRepresentable {
         context.coordinator.onJointPick = onJointPick
         context.coordinator.onPoseEdit = onPoseEdit
         context.coordinator.ikMirror = ikMirror
+        connectLive(to: context.coordinator)
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3.
         context.coordinator.applyPose(pose)
         context.coordinator.applyBasePose(basePose)
@@ -161,6 +167,13 @@ public struct RobotScene3D: NSViewRepresentable {
     public func sizeThatFits(_ proposal: ProposedViewSize, nsView: InteractiveSceneView,
                              context: Context) -> CGSize? {
         proposal.replacingUnspecifiedDimensions(by: CGSize(width: 480, height: 360))
+    }
+
+    private func connectLive(to coordinator: Coordinator) {
+        live?.sink = { [weak coordinator] pose, base in
+            coordinator?.applyPose(pose)
+            coordinator?.applyBasePose(base)
+        }
     }
 
     public func makeCoordinator() -> Coordinator {

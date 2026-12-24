@@ -15,6 +15,7 @@ struct RawHandle {
 
 extern "C" {
     fn fmj_load(path: *const c_char, err: *mut c_char, errlen: c_int) -> *mut RawHandle;
+    fn fmj_clone(base: *const RawHandle, err: *mut c_char, errlen: c_int) -> *mut RawHandle;
     fn fmj_free(h: *mut RawHandle);
     fn fmj_version() -> c_int;
     fn fmj_nu(h: *const RawHandle) -> c_int;
@@ -96,22 +97,121 @@ pub struct Engine {
 // 핸들은 이 값만 가리키고, 바꾸는 함수는 전부 &mut self 를 받는다.
 unsafe impl Send for Engine {}
 
+/// 컴파일해 둔 모델. 만든 뒤로는 아무도 바꾸지 않고(스텝도 밟지 않는다) 복사의 원본으로만 읽는다.
+struct Template(Engine);
+
+// SAFETY: 틀은 만든 뒤 읽기만 한다 — `fmj_clone` 의 `mj_copyModel` 은 원본을 바꾸지 않는다.
+unsafe impl Sync for Template {}
+
+/// 모델 파일과 그 폴더(메시·포함 파일)의 지문. 하나라도 바뀌면 달라진다.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Fingerprint(Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>);
+
+/// 폴더가 이보다 크면(임시 폴더 등) 모델 파일만 본다.
+const FINGERPRINT_MAX_FILES: usize = 400;
+/// 캐시에 두는 모델 수. 넘으면 비우고 다시 채운다(모델 하나가 25 MB 쯤이다).
+const TEMPLATE_CACHE_MAX: usize = 4;
+
+fn fingerprint(path: &Path) -> Fingerprint {
+    fn stat(path: &Path) -> (std::path::PathBuf, u64, Option<std::time::SystemTime>) {
+        let meta = std::fs::metadata(path).ok();
+        (
+            path.to_path_buf(),
+            meta.as_ref().map_or(0, std::fs::Metadata::len),
+            meta.and_then(|m| m.modified().ok()),
+        )
+    }
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if out.len() > FINGERPRINT_MAX_FILES {
+                return;
+            }
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && depth > 0 => walk(&path, depth - 1, out),
+                Ok(kind) if kind.is_file() => out.push(path),
+                _ => {}
+            }
+        }
+    }
+    let mut files = Vec::new();
+    if let Some(dir) = path.parent() {
+        walk(dir, 2, &mut files);
+    }
+    if files.len() > FINGERPRINT_MAX_FILES {
+        files.clear();
+    }
+    files.push(path.to_path_buf());
+    files.sort();
+    files.dedup();
+    Fingerprint(files.iter().map(|f| stat(f)).collect())
+}
+
+fn template_for(path: &Path) -> Result<std::sync::Arc<Template>, SimError> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<Fingerprint, Arc<Template>>>> = OnceLock::new();
+    let key = fingerprint(path);
+    // 컴파일하는 동안 잠금을 쥔다 — 스레드 여럿이 같은 모델을 처음 실을 때 한 번만 컴파일하게.
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = cache.get(&key) {
+        return Ok(Arc::clone(found));
+    }
+    let template = Arc::new(Template(Engine::compile(path)?));
+    if cache.len() >= TEMPLATE_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(&template));
+    Ok(template)
+}
+
 impl Engine {
     /// MJCF(XML) 파일을 싣는다.
+    ///
+    /// 같은 파일을 다시 실으면 디스크에서 읽어 컴파일하지 않고, 처음 컴파일해 둔 모델을 복사한다
+    /// (컴파일은 메시 21개의 볼록 껍질 계산이라 처음 190 ms, 그 뒤로도 12 ms 가 든다 — 학습은 세대마다
+    /// 백 번 넘게 싣는다). 복사본은 방금 실은 것과 같은 초기 상태이고, 서로 독립이다.
+    /// 모델 파일이나 그 폴더의 파일이 바뀌면 다시 컴파일한다.
     pub fn load(path: &Path) -> Result<Self, SimError> {
+        let template = template_for(path)?;
+        let mut err = [0 as c_char; 1000];
+        // SAFETY: 틀의 핸들은 유효하고 fmj_clone 은 그것을 읽기만 한다. err 는 넘긴 길이의 버퍼다.
+        let raw = unsafe {
+            fmj_clone(
+                template.0.handle.as_ptr(),
+                err.as_mut_ptr(),
+                err.len() as c_int,
+            )
+        };
+        Self::from_raw(raw, &err)
+    }
+
+    /// 캐시를 거치지 않고 디스크에서 읽어 컴파일한다.
+    fn compile(path: &Path) -> Result<Self, SimError> {
         // 경로는 바이트 그대로 넘긴다(UTF-8 이 아닌 이름도 바뀌지 않게).
         let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| SimError::BadPath)?;
         let mut err = [0 as c_char; 1000];
         // SAFETY: 두 포인터 모두 호출 동안 살아 있고, err 는 넘긴 길이만큼의 버퍼다.
         let raw = unsafe { fmj_load(c_path.as_ptr(), err.as_mut_ptr(), err.len() as c_int) };
+        Self::from_raw(raw, &err)
+    }
+
+    fn from_raw(raw: *mut RawHandle, err: &[c_char]) -> Result<Self, SimError> {
         let Some(handle) = NonNull::new(raw) else {
-            // SAFETY: fmj_load 는 실패 때 err 에 0 으로 끝나는 문자열을 쓴다(버퍼는 0 으로 시작).
+            // SAFETY: fmj_load·fmj_clone 은 실패 때 err 에 0 으로 끝나는 문자열을 쓴다(버퍼는 0 으로 시작).
             let message = unsafe { CStr::from_ptr(err.as_ptr()) }
                 .to_string_lossy()
                 .into_owned();
             return Err(SimError::Load(message));
         };
-        // SAFETY: handle 은 방금 fmj_load 가 준 유효한 핸들이다.
+        // SAFETY: handle 은 방금 받은 유효한 핸들이다.
         let (nu, nq, nbody) = unsafe {
             (
                 fmj_nu(handle.as_ptr()),

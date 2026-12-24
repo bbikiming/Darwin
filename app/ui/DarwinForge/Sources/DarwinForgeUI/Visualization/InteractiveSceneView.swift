@@ -144,7 +144,11 @@ public final class InteractiveSceneView: SCNView {
     private var lastDragLocation: NSPoint?
     private var isDragging: Bool { lastDragLocation != nil }
 
-    private var tickTimer: Timer?
+    /// 할 일이 없으면 10 Hz 로 늦추는 tick 루프(`AdaptiveTickLoop`).
+    private(set) lazy var tickLoop = AdaptiveTickLoop(
+        isQuiet: { [weak self] in self.map { $0.isOccluded || $0.isFullyIdle } ?? true },
+        tick: { [weak self] in self?.tick() }
+    )
 
     // MARK: - 그래픽 품질 · 렌더 절약
 
@@ -199,7 +203,6 @@ public final class InteractiveSceneView: SCNView {
     }
 
     deinit {
-        tickTimer?.invalidate()
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
     }
 
@@ -210,12 +213,7 @@ public final class InteractiveSceneView: SCNView {
     }
 
     private func startTickLoop() {
-        tickTimer?.invalidate()
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.tick()
-        }
-        RunLoop.current.add(t, forMode: .common)
-        tickTimer = t
+        tickLoop.start()
     }
 
     // MARK: - First responder + key tracking
@@ -259,6 +257,7 @@ public final class InteractiveSceneView: SCNView {
     }
 
     public override func keyDown(with event: NSEvent) {
+        tickLoop.wake()
         if event.keyCode == 49 {            // space
             // 키 반복마다 커서를 쌓지 않는다.
             if !event.isARepeat, !spaceCursorShown {
@@ -292,6 +291,7 @@ public final class InteractiveSceneView: SCNView {
     private var interceptedDrag = false
 
     public override func mouseDown(with event: NSEvent) {
+        tickLoop.wake()
         let point = convert(event.locationInWindow, from: nil)
         let pan = isSpaceHeld()
         if !pan, let interceptor = dragInterceptor,
@@ -371,6 +371,7 @@ public final class InteractiveSceneView: SCNView {
 
     /// 우클릭 드래그 = pan. 스페이스 없이도 한 손으로 이동할 수 있게(3D 툴 관례).
     public override func rightMouseDown(with event: NSEvent) {
+        tickLoop.wake()
         guard beginDrag(at: convert(event.locationInWindow, from: nil), pan: true, button: 1)
         else { return }
         pushCursor(.closedHand)
@@ -389,6 +390,7 @@ public final class InteractiveSceneView: SCNView {
 
     /// 휠 클릭 (middle mouse button) — 사용자 요청: orbit (앞뒤·좌우 회전).
     public override func otherMouseDown(with event: NSEvent) {
+        tickLoop.wake()
         guard event.buttonNumber == 2 else { super.otherMouseDown(with: event); return }
         // 휠 클릭 드래그 = orbit (사용자 요청). 스페이스 무시.
         guard beginDrag(at: convert(event.locationInWindow, from: nil), pan: false, button: 2)
@@ -465,6 +467,7 @@ public final class InteractiveSceneView: SCNView {
     }
 
     public override func scrollWheel(with event: NSEvent) {
+        tickLoop.wake()
         let raw = event.scrollingDeltaY
         let factor: CGFloat = event.hasPreciseScrollingDeltas
             ? trackpadZoomSensitivity
@@ -486,6 +489,7 @@ public final class InteractiveSceneView: SCNView {
 
     /// 트랙패드 핀치 줌 — 벌리면 가까이, 오므리면 멀리.
     public override func magnify(with event: NSEvent) {
+        tickLoop.wake()
         distVelocity = 0
         zoom(by: exp(-event.magnification), around: convert(event.locationInWindow, from: nil))
     }
@@ -651,6 +655,7 @@ public final class InteractiveSceneView: SCNView {
     /// distance 를 자동으로 줄여서 (zoom in) 빈 영역 해소. 사용자가 한 번이라도
     /// manual zoom 한 후엔 override 됨 (`hasUserAdjustedZoom`).
     public override func setFrameSize(_ newSize: NSSize) {
+        tickLoop.wake()
         super.setFrameSize(newSize)
         guard !hasUserAdjustedZoom else { return }
         let target = Self.autoDistance(forWidth: newSize.width)

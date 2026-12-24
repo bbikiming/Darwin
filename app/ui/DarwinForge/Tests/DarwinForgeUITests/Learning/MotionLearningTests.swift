@@ -466,6 +466,36 @@ final class MotionLearningTests: XCTestCase {
         XCTAssertEqual(MotionLearningCostChart.normalized([0, -3], low: 1, high: 10), [1, 1])
     }
 
+    /// 자세는 SwiftUI 를 거치지 않고 `show` 로 장면에 바로 간다. 타이머는 재생 중이고 창을 쓸 때만 돈다.
+    func testPlaybackDrawsFramesDirectlyAndOnlyRunsWhileNeeded() async throws {
+        let playback = MotionPlayback()
+        let trajectory = Self.trajectory(marker: 3)
+        var shown: [Double] = []
+        playback.trajectory = { trajectory }
+        playback.show = { shown.append($0.time) }
+
+        playback.time = 0
+        XCTAssertEqual(shown.count, 1, "위치를 직접 넣으면 그 장을 바로 그린다")
+        XCTAssertFalse(playback.timerIsRunning, "멈춰 있으면 타이머가 없다")
+
+        playback.toggle()
+        XCTAssertTrue(playback.timerIsRunning)
+        playback.isActive = false
+        XCTAssertFalse(playback.timerIsRunning, "다른 앱으로 가면 쉰다")
+        playback.isActive = true
+        XCTAssertTrue(playback.timerIsRunning)
+
+        let before = shown.count
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertGreaterThan(shown.count, before + 3, "재생 중에는 타이머가 장을 그린다")
+
+        playback.restart(playing: false)
+        XCTAssertFalse(playback.timerIsRunning)
+        let settled = shown.count
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(shown.count, settled, "멈춘 뒤에는 그리지 않는다")
+    }
+
     func testPlaybackClockAdvancesLoopsAndIgnoresLongGaps() {
         let playback = MotionPlayback()
         let t0 = Date(timeIntervalSince1970: 1000)
@@ -487,7 +517,7 @@ final class MotionLearningTests: XCTestCase {
         playback.time = 0.5
         XCTAssertEqual(playback.coarse.time, 0.5)
         playback.tick(now: t0.addingTimeInterval(5.14), duration: 1)   // 앞 장(5.1초)에서 0.04초
-        XCTAssertEqual(playback.clock.time, 0.54, accuracy: 1e-6)
+        XCTAssertEqual(playback.time, 0.54, accuracy: 1e-6)
         XCTAssertEqual(playback.coarse.time, 0.5, "0.1초가 안 됐으면 막대는 그대로")
         playback.tick(now: t0.addingTimeInterval(5.21), duration: 1)
         XCTAssertEqual(playback.coarse.time, 0.61, accuracy: 1e-6)
@@ -495,5 +525,6 @@ final class MotionLearningTests: XCTestCase {
         playback.restart(playing: false)
         XCTAssertEqual(playback.coarse.time, 0)
         XCTAssertFalse(playback.isPlaying)
+        XCTAssertFalse(playback.timerIsRunning)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SceneKit
 
 /// Binary STL → `SCNGeometry` 직접 파서.
@@ -38,17 +39,49 @@ public enum STLLoader {
                                                 subdirectory: "Meshes") else {
             throw Error.fileNotFound(name)
         }
-        let data = try Data(contentsOf: url)
-        return try parseBinarySTL(data: data, scale: scale, creaseAngleDeg: creaseAngleDeg)
+        return try loadGeometry(url: url, scale: scale, creaseAngleDeg: creaseAngleDeg)
     }
 
-    /// 임의 path STL 로드 (테스트용).
+    /// 임의 path STL 로드.
+    ///
+    /// 한 번 읽어 파싱한 것을 두고 복사본을 준다 — 종전에는 3D 화면을 열 때마다 메시 21개(4.9 MB)를
+    /// 메인 스레드에서 다시 읽고 법선을 다시 계산했다. 복사본은 정점 버퍼를 원본과 나눠 쓰고 머티리얼
+    /// 목록만 따로 가진다(호출자가 머티리얼을 넣는다). 파일이 바뀌면(크기·수정 시각) 다시 읽는다.
     public static func loadGeometry(url: URL,
                                      scale: Float = 1.0,
                                      creaseAngleDeg: Float = 35) throws -> SCNGeometry {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let key = CacheKey(path: url.standardizedFileURL.path,
+                           size: (attributes?[.size] as? Int) ?? -1,
+                           modified: attributes?[.modificationDate] as? Date,
+                           scale: scale, creaseAngleDeg: creaseAngleDeg)
+        if let cached = cache.withLock({ $0[key] }) {
+            return copy(of: cached)
+        }
         let data = try Data(contentsOf: url)
-        return try parseBinarySTL(data: data, scale: scale, creaseAngleDeg: creaseAngleDeg)
+        let parsed = try parseBinarySTL(data: data, scale: scale, creaseAngleDeg: creaseAngleDeg)
+        cache.withLock { $0[key] = parsed }
+        return copy(of: parsed)
     }
+
+    private struct CacheKey: Hashable {
+        let path: String
+        let size: Int
+        let modified: Date?
+        let scale: Float
+        let creaseAngleDeg: Float
+    }
+
+    /// 파싱해 둔 메시. 여기 든 것은 아무도 고치지 않는다(나가는 것은 전부 복사본).
+    private static let cache = OSAllocatedUnfairLock<[CacheKey: SCNGeometry]>(uncheckedState: [:])
+
+    private static func copy(of geometry: SCNGeometry) -> SCNGeometry {
+        // swiftlint:disable:next force_cast
+        geometry.copy() as! SCNGeometry
+    }
+
+    /// 캐시에 든 메시 수(테스트용).
+    static var cachedGeometryCount: Int { cache.withLock { $0.count } }
 
     // MARK: - Binary parser
 
