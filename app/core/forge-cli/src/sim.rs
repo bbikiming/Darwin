@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use forge_core::sim::{
-    run_fuzz, run_reference_with, Engine, PerturbFactors, Perturbation, ReferenceOptions,
-    StartPose, SCENARIOS,
+    run_fuzz, run_reference_with, run_sweep, scan_self_collision, Engine, PerturbFactors,
+    Perturbation, ReferenceOptions, StartPose, SCAN_MARGIN,
 };
 
 /// 모델·모션 파일의 위치. 기본값은 리포 루트 기준이다.
@@ -91,6 +91,14 @@ pub enum SimCmd {
         files: Files,
         #[command(flatten)]
         tweaks: Tweaks,
+    },
+    /// 자기충돌 훑기(진단): 물리 없이 동작의 자세만 넣어 몸 부위 쌍별 최소 거리를 잰다.
+    Scan {
+        /// 훑을 쪽 번호들(재생 순서).
+        #[arg(required = true)]
+        pages: Vec<usize>,
+        #[command(flatten)]
+        files: Files,
     },
     /// 마구잡이 목표를 넣어 시뮬이 수치적으로 버티는지 본다(로봇은 넘어진다).
     Fuzz {
@@ -179,6 +187,25 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
                 std::process::exit(3);
             }
         }
+        SimCmd::Scan { pages, files } => {
+            let bin = read_motions(&files)?;
+            let pairs = scan_self_collision(&files.model, &bin, &pages)?;
+            println!(
+                "부위 쌍별 최소 거리 ({:.0} mm 안으로 들어온 쌍만, 음수 = 겹침)",
+                2.0 * SCAN_MARGIN * 1000.0
+            );
+            for pair in &pairs {
+                println!(
+                    "{:<22} {:<22} {:8.1} mm  (쪽 {})",
+                    pair.first,
+                    pair.second,
+                    pair.min_distance * 1000.0,
+                    pair.page
+                );
+            }
+            let overlapping = pairs.iter().filter(|p| p.min_distance < 0.0).count();
+            println!("쌍 {}개, 그중 겹침 {}개", pairs.len(), overlapping);
+        }
         SimCmd::Sweep {
             seeds,
             files,
@@ -186,68 +213,35 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
         } => {
             let bin = read_motions(&files)?;
             tweaks.options(1)?; // 잘못된 옵션은 돌리기 전에 알린다.
-            let seed_list: Vec<u64> = if seeds == 0 {
-                vec![tweaks.seed]
+            let runs: Vec<_> = if seeds == 0 {
+                vec![tweaks.options(tweaks.seed)?]
             } else {
-                (1..=seeds).collect()
+                (1..=seeds)
+                    .map(|seed| tweaks.options(seed))
+                    .collect::<Result<_>>()?
             };
-            // (시나리오, 씨앗) 조합을 일꾼 스레드들이 나눠 돌린다. 엔진은 실행마다 따로라 서로 독립이다.
-            let jobs: Vec<(usize, u64)> = (0..SCENARIOS.len())
-                .flat_map(|s| seed_list.iter().map(move |seed| (s, *seed)))
-                .collect();
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let workers = std::thread::available_parallelism().map_or(4, usize::from);
-            // 결과: Some(true) 통과, Some(false) 넘어짐, None 수치 경고·오류.
-            let results: Vec<(usize, Option<bool>)> = std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|_| {
-                        scope.spawn(|| {
-                            let mut out = Vec::new();
-                            loop {
-                                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(&(s, seed)) = jobs.get(k) else { break };
-                                let (start, pages) = SCENARIOS[s];
-                                let verdict = tweaks.options(seed).ok().and_then(|options| {
-                                    run_reference_with(&files.model, &bin, start, pages, &options)
-                                        .ok()
-                                        .filter(|o| o.warnings == 0 && o.finite)
-                                        .map(|o| o.passed())
-                                });
-                                out.push((s, verdict));
-                            }
-                            out
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .flat_map(|h| h.join().expect("worker"))
-                    .collect()
-            });
-            let (mut total_ok, mut total_bad) = (0usize, 0usize);
-            for (s, (start, pages)) in SCENARIOS.iter().enumerate() {
-                let mine: Vec<_> = results.iter().filter(|(k, _)| *k == s).collect();
-                let ok = mine.iter().filter(|(_, v)| *v == Some(true)).count();
-                let bad = mine.iter().filter(|(_, v)| v.is_none()).count();
-                total_ok += ok;
-                total_bad += bad;
+            let tallies = run_sweep(&files.model, &bin, &runs);
+            for t in &tallies {
                 println!(
                     "{:<18} 통과 {:3} / {}{}",
-                    scenario_label(*start, pages),
-                    ok,
-                    mine.len(),
-                    if bad > 0 {
-                        format!("  (수치 경고·오류 {bad})")
+                    scenario_label(t.start, t.pages),
+                    t.passed,
+                    t.runs,
+                    if t.errors > 0 {
+                        format!("  (수치 경고·오류 {})", t.errors)
                     } else {
                         String::new()
                     }
                 );
             }
-            println!("합계: {total_ok} / {}", jobs.len());
-            if total_bad > 0 {
-                bail!("수치 경고·오류 {total_bad}건");
+            let total: usize = tallies.iter().map(|t| t.runs).sum();
+            let passed: usize = tallies.iter().map(|t| t.passed).sum();
+            let errors: usize = tallies.iter().map(|t| t.errors).sum();
+            println!("합계: {passed} / {total}");
+            if errors > 0 {
+                bail!("수치 경고·오류 {errors}건");
             }
-            if total_ok != jobs.len() {
+            if passed != total {
                 std::process::exit(3);
             }
         }

@@ -28,7 +28,12 @@ make clean
 물리 시뮬레이션(MuJoCo, `vendor/mujoco`)은 `physics` 기능 뒤에 있고 기본으로 꺼져 있다. Apple Silicon 전용.
 리포 루트에서 `cargo test --manifest-path app/core/Cargo.toml -p forge-core --features physics` /
 `cargo run --manifest-path app/core/Cargo.toml -p forge-cli --features physics -- sim motion 9 12`
-(`sim sweep` 은 기준 시나리오 22개, `sim fuzz` 는 수치 안정성). 모델·시험·기준값은 `models/op2/README.md`.
+(`sim sweep` 은 기준 시나리오 22개, `sim fuzz` 는 수치 안정성, `sim scan` 은 자기충돌 거리). 모델·시험·기준값은 `models/op2/README.md`.
+앱 빌드(`scripts/build-mac.sh`)는 Apple Silicon 에서 물리를 **기본으로 넣는다** — `--no-physics` 로 뺀다.
+링크는 늘 `-lmujoco_link` 이고, 스크립트가 그 이름으로 실제 라이브러리 링크나 빈 대역을 놓는다(`Package.swift` 에서
+파일 유무로 분기하거나 모듈맵·헤더로 전환하지 말 것 — SwiftPM 이 다시 보지 않는다). Rust 만 고친 뒤에는 반드시
+`build-mac.sh` 를 거쳐야 앱이 다시 링크된다(스크립트가 옛 실행 파일을 지운다).
+앱 쪽 창구는 `ForgeCore/MotionSim.swift` → `fc_sim_run`(JSON), 형식은 `forge-core/src/sim/request.rs`.
 
 The build pipeline is `scripts/build-mac.sh`: it builds the Rust static lib, runs
 cbindgen, and fills `app/ui/DarwinForge/Vendor/CForgeCore/{lib,include}` that the

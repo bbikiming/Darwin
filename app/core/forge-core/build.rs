@@ -39,7 +39,16 @@ fn main() {
     let archive = out.join("libforge_mj.a");
 
     run(Command::new("cc")
-        .args(["-O2", "-Wall", "-arch", "arm64", "-c"])
+        // 최소 macOS 는 MuJoCo 라이브러리(11.0)·Rust 의 arm64 기본값과 맞춘다. 안 주면 빌드한
+        // 기계의 OS 버전이 박혀, 앱(최소 14)에 링크할 때 "더 새 버전용" 경고가 난다.
+        .args([
+            "-O2",
+            "-Wall",
+            "-arch",
+            "arm64",
+            "-mmacosx-version-min=11.0",
+            "-c",
+        ])
         .arg(format!("-F{}", vendor.display()))
         .arg(manifest.join("physics/forge_mj.c"))
         .arg("-o")

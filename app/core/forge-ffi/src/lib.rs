@@ -1951,3 +1951,109 @@ mod tests {
         }
     }
 }
+
+// ============================================================================
+// 물리 시뮬레이션 (MuJoCo)
+// ============================================================================
+
+/// 이 빌드에 물리 시뮬레이션이 들어 있는가. `physics` 기능 없이 빌드했으면(인텔 맥, 리눅스) `false`.
+#[no_mangle]
+pub extern "C" fn fc_sim_available() -> bool {
+    cfg!(feature = "physics")
+}
+
+/// 시뮬 요청 하나를 처리한다. 입력·출력 모두 UTF-8 JSON 이고, 형식은
+/// `forge_core::sim::request` 의 설명을 따른다. 로봇에는 아무것도 보내지 않는다.
+///
+/// 반환값은 언제나 `{"ok":true,…}` 또는 `{"ok":false,"error":"…"}` 인 문자열이고
+/// 호출자가 `fc_string_free` 로 푼다. 메모리 부족일 때만 null 이다.
+/// 오래 걸릴 수 있으니(흔들기 1100번 ≈ 13초) 주 스레드에서 부르지 않는다.
+///
+/// # Safety
+/// `request_json` 은 null 이거나 0 으로 끝나는 유효한 C 문자열이어야 한다.
+#[no_mangle]
+pub unsafe extern "C" fn fc_sim_run(request_json: *const c_char) -> *mut c_char {
+    let request = cstr_to_str(request_json).map(str::to_owned);
+    let response = catch_unwind(AssertUnwindSafe(|| match request {
+        Some(text) => sim_dispatch(&text),
+        None => sim_failure("요청이 비었거나 UTF-8 이 아니다"),
+    }))
+    .unwrap_or_else(|_| sim_failure("시뮬 실행 중 내부 오류(panic)"));
+    rust_to_c_string(response)
+}
+
+fn sim_failure(message: &str) -> String {
+    serde_json::json!({ "ok": false, "error": message }).to_string()
+}
+
+#[cfg(feature = "physics")]
+fn sim_dispatch(request: &str) -> String {
+    forge_core::sim::handle_request(request)
+}
+
+#[cfg(not(feature = "physics"))]
+fn sim_dispatch(_request: &str) -> String {
+    serde_json::json!({
+        "ok": false,
+        "unavailable": true,
+        "error": "이 빌드에는 물리 시뮬레이션이 없다(Apple Silicon 전용 기능)",
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod sim_tests {
+    use super::*;
+
+    unsafe fn call(request: &str) -> serde_json::Value {
+        let c = CString::new(request).unwrap();
+        let out = fc_sim_run(c.as_ptr());
+        assert!(!out.is_null());
+        let text = CStr::from_ptr(out).to_str().unwrap().to_owned();
+        fc_string_free(out);
+        serde_json::from_str(&text).expect("응답은 JSON 이어야 한다")
+    }
+
+    #[test]
+    fn null_and_garbage_requests_return_json_errors() {
+        unsafe {
+            let out = fc_sim_run(ptr::null());
+            let text = CStr::from_ptr(out).to_str().unwrap().to_owned();
+            fc_string_free(out);
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(v["ok"], false);
+            assert_eq!(call("not json")["ok"], false);
+            assert_eq!(call(r#"{"kind":"nope"}"#)["ok"], false);
+        }
+    }
+
+    #[cfg(not(feature = "physics"))]
+    #[test]
+    fn without_physics_reports_unavailable() {
+        assert!(!fc_sim_available());
+        let v = unsafe { call(r#"{"kind":"version"}"#) };
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["unavailable"], true);
+    }
+
+    #[cfg(feature = "physics")]
+    #[test]
+    fn with_physics_runs_a_reference_motion() {
+        assert!(fc_sim_available());
+        let v = unsafe { call(r#"{"kind":"version"}"#) };
+        assert_eq!(v["mujoco"], "4.2.0");
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let request = serde_json::json!({
+            "kind": "motion",
+            "model": repo.join("models/op2/scene.xml"),
+            "motions": repo.join("research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin"),
+            "start": "stand",
+            "pages": [9, 12],
+        });
+        let v = unsafe { call(&request.to_string()) };
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["passed"], true);
+        assert_eq!(v["pages"].as_array().unwrap().len(), 2);
+        assert_eq!(v["pages"][1]["name"], "rk");
+    }
+}

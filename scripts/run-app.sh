@@ -69,6 +69,16 @@ if [[ -f "$SWITCH_PKG_SCRIPT" ]]; then
     fi
 fi
 
+# 3a-3) 물리 시뮬레이션: MuJoCo 프레임워크를 Contents/Frameworks 에 넣는다.
+#       build-mac.sh 가 Vendor/CForgeCore/lib 에 둔 것이 있을 때만(= 물리 포함 빌드).
+#       실행 파일은 @executable_path/../Frameworks 에서 찾는다(Package.swift 의 rpath).
+MUJOCO_FW="$PKG/Vendor/CForgeCore/lib/mujoco.framework"
+if [[ -d "$MUJOCO_FW" ]]; then
+    mkdir -p "$APP_PATH/Contents/Frameworks"
+    cp -R "$MUJOCO_FW" "$APP_PATH/Contents/Frameworks/"
+    echo "▶ 물리 시뮬레이션 프레임워크 포함: Contents/Frameworks/mujoco.framework"
+fi
+
 cat > "$APP_PATH/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"

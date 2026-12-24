@@ -690,3 +690,74 @@ pub fn run_fuzz(
         finite: runner.engine.qpos().iter().all(|q| q.is_finite()),
     })
 }
+
+/// 시나리오 하나를 여러 번 돌린 집계.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScenarioTally {
+    /// 시작 자세.
+    pub start: StartPose,
+    /// 재생한 쪽들.
+    pub pages: &'static [usize],
+    /// 돌린 횟수.
+    pub runs: usize,
+    /// 서서 끝난 횟수.
+    pub passed: usize,
+    /// 수치 경고가 났거나 실행 자체가 실패한 횟수(넘어진 것과 구분한다).
+    pub errors: usize,
+}
+
+/// 기준 시나리오 22개([`SCENARIOS`])를 `runs` 의 선택 사항마다 한 번씩 돌린다.
+/// 실행마다 엔진을 따로 만들어 모든 코어에서 나눠 돌린다. 결과는 실행 순서와 무관하게 같다.
+pub fn run_sweep(model: &Path, motion_bin: &[u8], runs: &[ReferenceOptions]) -> Vec<ScenarioTally> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let jobs: Vec<(usize, &ReferenceOptions)> = (0..SCENARIOS.len())
+        .flat_map(|s| runs.iter().map(move |options| (s, options)))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism()
+        .map_or(4, usize::from)
+        .min(jobs.len().max(1));
+    // Some(true) 통과, Some(false) 넘어짐, None 수치 경고·오류.
+    let results: Vec<(usize, Option<bool>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut out = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(s, options)) = jobs.get(k) else {
+                            break;
+                        };
+                        let (start, pages) = SCENARIOS[s];
+                        let verdict = run_reference_with(model, motion_bin, start, pages, options)
+                            .ok()
+                            .filter(|o| o.warnings == 0 && o.finite)
+                            .map(|o| o.passed());
+                        out.push((s, verdict));
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    SCENARIOS
+        .iter()
+        .enumerate()
+        .map(|(s, (start, pages))| {
+            let mine = results.iter().filter(|(k, _)| *k == s);
+            ScenarioTally {
+                start: *start,
+                pages,
+                runs: runs.len(),
+                passed: mine.clone().filter(|(_, v)| *v == Some(true)).count(),
+                // 일꾼이 죽어 결과가 빠진 실행도 오류로 센다.
+                errors: runs.len() - mine.filter(|(_, v)| v.is_some()).count(),
+            }
+        })
+        .collect()
+}

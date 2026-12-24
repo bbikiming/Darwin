@@ -19,17 +19,24 @@ dmg 안 `MuJoCo.app/Contents/Frameworks/mujoco.framework` 에서 필요한 것�
 - `mujoco.framework/Versions/A/libmujoco.4.2.0.dylib`
 - `mujoco.framework/Versions/A/Headers/*.h`
 - `Headers`, `Versions/Current` 심볼릭 링크 — `-F vendor/mujoco` 로 `<mujoco/mujoco.h>` 를 찾으려면 필요하다
+- `mujoco.framework/Versions/A/Resources/Info.plist` 와 `Resources` 링크 — 이게 없으면 `codesign --deep` 이
+  프레임워크를 번들로 알아보지 못해 앱 서명이 통째로 실패한다("bundle format unrecognized", 임시 번들로 확인).
 
-뺀 것: 렌더러(`libmujoco_filament.dylib`), 뷰어·예제 실행 파일, 번들 서명 폴더. 프레임워크 폴더 구조를
+뺀 것: 렌더러(`libmujoco_filament.dylib`), 뷰어·예제 실행 파일, 번들 서명 폴더, `Resources/assets`, 모듈맵, `.tbd`. 프레임워크 폴더 구조를
 남긴 이유는 라이브러리의 설치 이름이 `@rpath/mujoco.framework/Versions/A/libmujoco.4.2.0.dylib` 라서다.
 실행 파일의 rpath 에 `vendor/mujoco` 를 넣으면 찾는다.
 
 ## 아직 없는 것
 
-- **제3자 고지문**: MuJoCo 는 다른 오픈소스(qhull, tinyxml2 등)를 품고 있다. 릴리스 dmg 에는 라이선스 파일이
-  없어서 여기에도 없다. 앱을 배포하기 전에 MuJoCo 저장소의 `LICENSE` 와 제3자 고지를 받아 넣어야 한다.
-- 앱 번들에 넣고 서명하는 절차(설계서 §17). 지금 실행 파일은 리포의 `vendor/mujoco` 를 절대 경로와
-  실행 파일 기준 상대 경로로 찾는다 — 개발용이다.
+- MarchingCubeCpp 의 라이선스 확인(`THIRD_PARTY_NOTICES.md` 끝). 그 밖의 라이선스 원문은 `LICENSE`(MuJoCo, Apache-2.0)와
+  `THIRD_PARTY_NOTICES.md`(내장 라이브러리 6종)에 있다 — 릴리스 dmg 에는 없어서 저장소에서 따로 받았다.
+
+## 앱에 들어가는 길
+
+`scripts/build-mac.sh` 가 Apple Silicon 빌드에서 이 프레임워크를 `app/ui/DarwinForge/Vendor/CForgeCore/lib/` 에
+복사하고 그 라이브러리를 가리키는 `libmujoco_link.dylib` 링크를 둔다. `Package.swift` 는 늘 `-lmujoco_link` 로
+링크한다(표준 이름의 실행 파일이 없어 `-framework mujoco` 는 통하지 않는다. 물리 없는 빌드에서는 같은 이름의 빈 대역). `scripts/run-app.sh`·`build-app.sh` 는 `.app/Contents/Frameworks/` 에
+넣고 앱 서명으로 다시 서명한다 — 그때 DeepMind 서명은 앱의 서명으로 바뀐다.
 
 ## 버전을 올릴 때
 

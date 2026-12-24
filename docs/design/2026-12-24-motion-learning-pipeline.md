@@ -405,7 +405,7 @@ MotionTrajectory {
 - **흔들기 시험**: 22개 시나리오를 모델 값을 바꿔 50번씩 돌렸다. 마찰·게인·감쇠·토크는 하나도 넘어뜨리지 못했고, 넘어짐의 거의 전부가 관절 영점 오차(±2.9° 에서 1015 / 1100)에서 왔다. 패스 70·71 은 영점을 흔들지 않아도 가끔 넘어진다 — 무게중심을 실기에서 재야 가릴 수 있다. §6.3 의 영역 무작위화에서 영점 범위를 가장 신중히 잡아야 한다는 뜻이다.
 - **Rust 코어 연결**: 재생기(`motion::action_player`)와 기준 실행(`sim::reference`)을 옮기고 C 기준값과 대조했다. 재생기는 틱 수·목표값 해시가, 시뮬은 아홉 지표가 비트 단위로 같다. fmt·clippy·기존 테스트 통과. Swift 앱은 건드리지 않았고 빌드해 보지 않았다(기본 기능에서는 링크가 달라지지 않는다).
 - **독립 검수(커밋 뒤)**: 펌웨어 대조·연결 계층·문서 모순을 따로 검수해 재생기의 펌웨어 차이 3건, 시간 간격 검증 누락, 액추에이터 수가 어긋난 모델에서의 배열 밖 접근, 문서의 낡은 수치를 고쳤다. 목록은 `models/op2/README.md` 끝 절. 공식 파일의 "sit down" 237·239 는 실제로는 빠른 스쿼트 반복이고 시뮬에서 넘어진다(토크 한계를 8 N·m 로 올려야 선다) — 실제 로봇 확인 대상.
-- **2차 처리(로봇 없이 가능한 것)**: 흔들기·마구잡이 시험의 Rust 이식(C 와 비트 단위 일치, `forge sim sweep/fuzz`), MuJoCo 치명 오류를 오류 값으로 돌려주기, 리포를 옮겨도 도는 라이브러리 경로, 불안정하던 TCP 시험 수정, Swift 앱 빌드·테스트 확인(3985개 실패 0), 앱 연결 설계(§17).
+- **2차 처리(로봇 없이 가능한 것)**: 흔들기·마구잡이 시험의 Rust 이식(C 와 비트 단위 일치, `forge sim sweep/fuzz`), MuJoCo 치명 오류를 오류 값으로 돌려주기, 리포를 옮겨도 도는 라이브러리 경로, 불안정하던 TCP 시험 수정, Swift 앱 빌드·테스트 확인(3985개 실패 0), 앱 연결 설계(§18).
 - **하지 않은 것**: 로봇 접속, Swift 앱 코드 변경.
 
 ---
@@ -428,10 +428,10 @@ MotionTrajectory {
 - Choreonoid: https://github.com/choreonoid · R+ Motion 2: https://emanual.robotis.com/docs/en/software/rplus2/motion/
 - RoboCup 기립 동작 CMA-ES: https://www.cs.utexas.edu/~AustinVilla/papers/LNAI12-MacAlpine2.pdf
 
-## 17. 앱 연결 설계 (다음 단계, 로봇 불필요)
+## 18. 앱 연결 (1단계 구현됨, 로봇 불필요)
 
-코어 쪽은 끝났다(§9 L1). 남은 것은 Swift 앱이 그것을 부르게 하는 일이다. 아래는 구현 전 설계이고
-아직 만들지 않았다.
+코어 쪽은 끝났고(§9 L1), Swift 앱이 그것을 부르는 1단계를 만들었다. 아래 표는 구현 전에 쓴 설계이고,
+표 뒤의 "구현 상태"가 실제로 만든 것과 설계에서 달라진 점이다.
 
 | 조각 | 설계 | 근거·주의 |
 |---|---|---|
@@ -447,4 +447,31 @@ MotionTrajectory {
 
 순서: FFI 함수 + Rust 단위 시험 → 빌드 스크립트 `--physics` → Swift 래퍼와 버튼 → 번들·서명. 앞의 둘은
 화면 없이 검증할 수 있다. 뒤의 둘은 앱을 띄워 봐야 한다.
+
+### 구현 상태 (2026-12-24)
+
+| 조각 | 만든 것 | 설계와 달라진 점 |
+|---|---|---|
+| FFI | `fc_sim_available()`, `fc_sim_run(json) -> char*`(해제는 기존 `fc_string_free`). 요청 종류: `motion` / `official` / `sweep` / `fuzz` / `version`. 형식은 `forge-core/src/sim/request.rs` | 이름을 기존 규칙(`fc_`)에 맞췄다. 물리 없는 빌드에도 함수는 있고 `unavailable` 을 돌려준다 — Swift 코드가 한 벌이면 된다 |
+| 공식 쪽 맥락 | `official` 요청은 기준 시나리오에서 그 쪽으로 끝나는 가장 짧은 맥락을 골라 돌린다(일어서기 10 → 엎드린 자세). 시나리오에 없는 쪽은 선 자세에서 그 쪽만 돌리고 `in_reference_set:false` | 설계에 없던 것. 쪽 하나를 아무 자세에서나 돌리면 판정이 틀리게 읽힌다 |
+| 빌드 | `scripts/build-mac.sh`: Apple Silicon·호스트 아키 빌드면 **기본으로** 물리를 넣는다. `--no-physics` 로 빼고, `--physics` 는 못 넣을 때 실패시킨다. 인텔·`-u` 는 자동으로 빠진다 | 선택(`--physics`)이 아니라 기본으로 했다 — 켜는 법을 몰라 기능이 안 보이는 일을 막으려고 |
+| 링크 | `Package.swift` 는 늘 `-lmujoco_link` 로 링크한다. 스크립트가 그 이름으로 `Vendor/CForgeCore/lib` 에 MuJoCo 라이브러리를 가리키는 링크(물리 포함) 또는 빈 대역 라이브러리(물리 제외)를 놓는다. 코어 라이브러리 내용이 바뀌면 스크립트가 앱·시험 실행 파일을 지워 다시 링크시킨다 | 세 번 고쳤다. ① `Package.swift` 에서 파일 유무로 분기 → SwiftPM 이 평가를 캐시해 옛 설정으로 링크. ② 모듈맵의 `link` 줄 + 헤더에 표시 → Swift 가 다시 컴파일되지 않아 전환 때 링크 실패. ③ 지금 방식 — 링크 시점의 파일만 본다. 그 과정에서 **Rust 만 바뀌면 SwiftPM 이 앱을 다시 링크하지 않는다**는 기존 문제도 드러나 함께 고쳤다. `-framework mujoco` 는 통하지 않는다(프레임워크에 표준 이름의 실행 파일이 없다) |
+| 번들 | `run-app.sh`·`build-app.sh` 가 `Contents/Frameworks/mujoco.framework` 로 복사, 기존 `codesign --deep` 이 다시 서명 | 프레임워크의 `Resources/Info.plist` 가 없으면 서명이 통째로 실패한다 — `vendor/mujoco` 에 그 파일을 되살렸다 |
+| 자료 | `Resources/Simulation/`(산출물): `scene.xml`, `op2.xml`(메시 경로 한 줄만 `../Meshes` 로), 공식 `motion_4096.bin`, 라이선스 3개. 메시는 기존 `Resources/Meshes` 를 같이 쓴다 | 생성기 `--meshdir` 대신 복사할 때 그 한 줄만 바꾼다. 시험이 "그 한 줄만 다르다"를 확인한다 |
+| Swift | `ForgeCore/MotionSim.swift`(래퍼·결과 타입), `Motion/MotionSimController.swift`(백그라운드 실행·상태), `Motion/MotionSimReportView.swift`(결과 시트) | — |
+| 화면 | 동작 라이브러리의 공식 동작 상세에 "공식 원본 N번을 시뮬에서 확인" 버튼. 결과 시트에 쪽별 판정·최대 기울기·끝 높이·최대 토크·토크 한계 시간 | **편집 중인 동작은 아직 못 돌린다.** 앱의 "공식" 목록은 Swift 에서 다시 만든 값이라 공식 파일과 바이트가 다르다. 그래서 버튼과 결과 모두 "공식 원본"이라고 적었다 |
+| 라이선스 | `vendor/mujoco/LICENSE`, `THIRD_PARTY_NOTICES.md`(내장 라이브러리 6종 원문) → 번들 `Simulation/` | MarchingCubeCpp 는 라이선스 문구를 찾지 못했다(미확인) |
+
+검증한 것: Rust 시험(요청 6, FFI 2+1), Swift 시험(래퍼 8, 컨트롤러 7, 번들 5 — 번들 자료만으로 실제 시뮬을 돌려
+저장소 모델과 같은 숫자가 나오는지 포함), 물리 없는 빌드(링크에 MuJoCo 가 없고 시험은 건너뜀),
+물리 켬 → 끔 → 켬 전환(매번 실행 파일의 링크가 맞게 바뀌는지),
+임시 `.app` 에 프레임워크를 넣고 `codesign --deep` 서명·검증.
+
+검증하지 못한 것: **화면을 눈으로 보지 못했다**(작업 중 Mac 이 잠겨 있었다). `run-app.sh` 도 돌리지 않았다
+(실행 중인 앱을 끄고 새로 띄우기 때문). 묶인 앱이 `Contents/Frameworks` 의 라이브러리만으로 뜨는지는
+구조와 서명만 확인했다 — 개발 빌드의 실행 파일에는 Vendor 절대 경로도 들어 있어서, 앱을 다른 Mac 으로
+옮겼을 때의 동작은 직접 확인해야 한다.
+
+남은 것(2단계): 편집 중인 동작을 쪽 바이트로 바꿔 돌리기(`forge-cli` 의 `encode_page_to_raw` 를 코어로 옮기고
+7스텝 초과를 거부), 흔들기 진행률·취소(`fc_sim_sweep_start/poll/cancel`), 틱별 관절각을 돌려받아 뷰포트에서 재생.
 

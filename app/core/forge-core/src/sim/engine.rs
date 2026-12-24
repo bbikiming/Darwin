@@ -36,6 +36,16 @@ extern "C" {
     fn fmj_scale_body_mass(h: *mut RawHandle, body: c_int, k: c_double);
     fn fmj_total_mass(h: *const RawHandle) -> c_double;
     fn fmj_worst_range_violation(h: *const RawHandle) -> c_double;
+    fn fmj_enable_self_scan(h: *mut RawHandle, margin: c_double);
+    fn fmj_contact_count(h: *const RawHandle) -> c_int;
+    fn fmj_contact(
+        h: *const RawHandle,
+        i: c_int,
+        body1: *mut c_int,
+        body2: *mut c_int,
+        dist: *mut c_double,
+    ) -> c_int;
+    fn fmj_body_name(h: *const RawHandle, body: c_int) -> *const c_char;
     fn fmj_qpos(h: *mut RawHandle) -> *mut c_double;
     fn fmj_ctrl(h: *mut RawHandle) -> *mut c_double;
     fn fmj_xpos(h: *const RawHandle) -> *const c_double;
@@ -233,6 +243,41 @@ impl Engine {
     /// 관절이 허용 범위를 벗어난 정도의 최대(rad). 벗어나지 않았으면 음수.
     pub fn worst_range_violation(&self) -> f64 {
         unsafe { fmj_worst_range_violation(self.handle.as_ptr()) }
+    }
+
+    /// 진단용: 로봇의 모든 형상을 서로 부딪히게 하고 `margin`(m) 안이면 접촉으로 잡게 한다.
+    /// 이렇게 바꾼 엔진으로 물리를 굴리지는 않는다 — 자세를 넣고 [`Engine::contacts`] 로 거리를 읽는다.
+    pub fn enable_self_collision_scan(&mut self, margin: f64) {
+        unsafe { fmj_enable_self_scan(self.handle.as_ptr(), margin) }
+    }
+
+    /// 지금 잡힌 접촉들: (몸체, 몸체, 거리 m). 거리가 음수면 겹친 것이다. [`Engine::forward`] 뒤에 읽는다.
+    pub fn contacts(&self) -> Vec<(usize, usize, f64)> {
+        let count = unsafe { fmj_contact_count(self.handle.as_ptr()) };
+        (0..count)
+            .filter_map(|i| {
+                let (mut a, mut b, mut dist) = (0 as c_int, 0 as c_int, 0.0);
+                let ok = unsafe { fmj_contact(self.handle.as_ptr(), i, &mut a, &mut b, &mut dist) };
+                (ok == 1).then_some((usize::try_from(a).ok()?, usize::try_from(b).ok()?, dist))
+            })
+            .collect()
+    }
+
+    /// 몸체 이름. 이름이 없으면 `None`.
+    pub fn body_name(&self, body: usize) -> Option<String> {
+        if body >= self.nbody {
+            return None;
+        }
+        let name = unsafe { fmj_body_name(self.handle.as_ptr(), body as c_int) };
+        if name.is_null() {
+            return None;
+        }
+        // SAFETY: MuJoCo 가 모델 안에 가진 0 종료 문자열이고 엔진이 살아 있는 동안 유효하다.
+        Some(
+            unsafe { std::ffi::CStr::from_ptr(name) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 
     /// 일반화 좌표. 자유 관절이 있으면 앞 7개가 위치(3)+쿼터니언(4, w x y z)이다.

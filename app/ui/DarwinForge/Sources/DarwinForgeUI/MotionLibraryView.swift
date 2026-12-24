@@ -236,6 +236,13 @@ struct StarterEntry: Identifiable {
 /// starter motion (사용자 import 가 아닌 in-app 합성) 의 detail view.
 struct StarterMotionDetailView: View {
     let entry: StarterEntry
+    @StateObject private var sim = MotionSimController()
+
+    /// 공식 카탈로그 쪽이면 그 번호. 공식 원본만 시뮬에서 돌릴 수 있다(편집용 동작은 아직 아님).
+    private var officialPage: Int? {
+        let id = Int(entry.page.id)
+        return OfficialCatalogReference.allOfficialIDs.contains(id) ? id : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DFSpace.sm3) {
@@ -290,11 +297,32 @@ struct StarterMotionDetailView: View {
 
             Spacer()
 
+            if sim.isAvailable, let page = officialPage {
+                HStack(spacing: DFSpace.sm) {
+                    DFButton(.secondary, size: .small, action: { sim.check(officialPage: page) }) {
+                        Label("공식 원본 \(page)번을 시뮬에서 확인", systemImage: "figure.stand")
+                    }
+                    .disabled(sim.runningPage != nil)
+                    .help("ROBOTIS 공식 동작 파일의 \(page)번을 물리 시뮬레이션에서 돌려 서서 끝나는지 봅니다. 로봇에는 아무것도 보내지 않아요.")
+                    .accessibilityLabel("공식 원본 \(page)번을 시뮬레이션에서 확인")
+                    if sim.runningPage != nil {
+                        ProgressView().controlSize(.small)
+                        Text("계산 중…")
+                            .font(DFFont.caption)
+                            .foregroundStyle(DFColor.textSecondary)
+                    }
+                }
+            }
+
             Text("💡 Motion Studio (⌘3) 에서 이 페이지를 선택하면 3D 뷰어로 재생 가능. 실 robot 송출은 `forge motion play` CLI.")
                 .font(DFFont.caption)
                 .foregroundStyle(DFColor.textSecondary)
         }
         .padding(DFSpace.md)
+        .sheet(item: $sim.sheet) { sheet in
+            MotionSimReportView(sheet: sheet, onClose: { sim.sheet = nil })
+        }
+        .onDisappear { sim.cancel() }
     }
 
     private var totalMs: Int {

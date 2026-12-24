@@ -509,6 +509,24 @@ int fc_motion_play_cancel(struct fc_bus *handle);
  */
 int fc_motion_play_is_running(struct fc_bus *handle);
 
+/*
+ 이 빌드에 물리 시뮬레이션이 들어 있는가. `physics` 기능 없이 빌드했으면(인텔 맥, 리눅스) `false`.
+ */
+bool fc_sim_available(void);
+
+/*
+ 시뮬 요청 하나를 처리한다. 입력·출력 모두 UTF-8 JSON 이고, 형식은
+ `forge_core::sim::request` 의 설명을 따른다. 로봇에는 아무것도 보내지 않는다.
+
+ 반환값은 언제나 `{"ok":true,…}` 또는 `{"ok":false,"error":"…"}` 인 문자열이고
+ 호출자가 `fc_string_free` 로 푼다. 메모리 부족일 때만 null 이다.
+ 오래 걸릴 수 있으니(흔들기 1100번 ≈ 13초) 주 스레드에서 부르지 않는다.
+
+ # Safety
+ `request_json` 은 null 이거나 0 으로 끝나는 유효한 C 문자열이어야 한다.
+ */
+char *fc_sim_run(const char *request_json);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

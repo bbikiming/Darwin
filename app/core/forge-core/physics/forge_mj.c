@@ -168,6 +168,32 @@ void fmj_scale_body_mass(fmj* h, int body, double k) {
   for (int i = 0; i < 3; i++) h->m->body_inertia[3 * body + i] *= k;
 }
 double fmj_total_mass(const fmj* h) { return mj_getTotalmass(h->m); }
+
+// ── 자기충돌 훑기(진단) ────────────────────────────────────────────────────
+// 로봇의 모든 형상을 서로 부딪히게 하고 `margin` 거리 안이면 접촉으로 잡는다. 3번 그룹(발바닥 상자 등
+// 보조 형상)은 그대로 둔다. 물리를 굴리는 용도가 아니다 — 자세만 넣고 거리를 읽는다.
+void fmj_enable_self_scan(fmj* h, double margin) {
+  for (int g = 0; g < h->m->ngeom; g++)
+    if (h->m->geom_bodyid[g] != 0 && h->m->geom_group[g] != 3) {
+      h->m->geom_contype[g] = 1;
+      h->m->geom_conaffinity[g] = 1;
+      h->m->geom_margin[g] = margin;
+    }
+}
+int fmj_contact_count(const fmj* h) { return (int)h->d->ncon; }
+// i 번째 접촉의 두 몸체와 거리(음수면 겹침). 범위를 벗어나면 0.
+int fmj_contact(const fmj* h, int i, int* body1, int* body2, double* dist) {
+  if (i < 0 || i >= h->d->ncon) return 0;
+  *body1 = h->m->geom_bodyid[h->d->contact[i].geom[0]];
+  *body2 = h->m->geom_bodyid[h->d->contact[i].geom[1]];
+  *dist = h->d->contact[i].dist;
+  return 1;
+}
+// 몸체 이름. 이름이 없거나 범위를 벗어나면 NULL.
+const char* fmj_body_name(const fmj* h, int body) {
+  if (body < 0 || body >= h->m->nbody) return 0;
+  return mj_id2name(h->m, mjOBJ_BODY, body);
+}
 // 관절이 허용 범위를 벗어난 정도의 최대(rad). 뿌리 관절은 빼고 본다. 벗어나지 않았으면 음수.
 double fmj_worst_range_violation(const fmj* h) {
   double worst = -1e9;

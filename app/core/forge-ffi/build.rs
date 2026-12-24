@@ -8,9 +8,10 @@ fn main() {
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=cbindgen.toml");
 
-    // forge-core 가 `physics` 기능으로 빌드됐을 때만 있다: 동적 라이브러리가 MuJoCo 를 찾을 rpath.
+    // forge-core 가 `physics` 기능으로 빌드됐을 때만 있다: MuJoCo 를 찾을 rpath.
     if let Ok(rpath) = env::var("DEP_FORGE_MJ_RPATH") {
-        println!("cargo:rustc-cdylib-link-arg=-Wl,-rpath,{rpath}");
+        // 동적 라이브러리와 이 패키지의 시험 실행 파일 모두에 넣는다.
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
     }
 
     // Generate header into OUT_DIR (will be copied to dist/ by build-mac.sh).

@@ -425,7 +425,7 @@ int main(int argc, char** argv) {
     printf("seed=%llu 마찰 x%.2f 게인 x%.2f 감쇠 x%.2f 토크 x%.2f 총질량 %.3f kg\n", seed, fr, kp, dmp, frc, mj_getTotalmass(m));
   }
 
-  if (g_scan) {                                    // 로봇의 모든 형상이 서로 충돌하게 하고 1.5 cm 까지 본다.
+  if (g_scan) {                                    // 로봇의 모든 형상이 서로 충돌하게 하고 3 cm(여유 1.5 cm × 2)까지 본다.
     for (int g = 0; g < m->ngeom; g++)
       if (m->geom_bodyid[g] != 0 && m->geom_group[g] != 3) { m->geom_contype[g] = 1; m->geom_conaffinity[g] = 1; m->geom_margin[g] = 0.015; }
     for (int i = 0; i < MAXB; i++) for (int j = 0; j < MAXB; j++) g_minDist[i][j] = 1e9;

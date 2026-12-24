@@ -171,6 +171,15 @@ for bundle in "DarwinForge_DarwinForgeUI.bundle" "DarwinForge_DarwinForgeApp.bun
     fi
 done
 
+# 물리 시뮬레이션: MuJoCo 프레임워크를 Contents/Frameworks 에 넣는다 (물리 포함 빌드일 때만).
+# 서명은 Step 5 의 codesign --deep 이 앱 서명으로 다시 한다.
+MUJOCO_FW="$PKG_ROOT/Vendor/CForgeCore/lib/mujoco.framework"
+if [ -d "$MUJOCO_FW" ]; then
+    mkdir -p "$APP_BUNDLE/Contents/Frameworks"
+    cp -R "$MUJOCO_FW" "$APP_BUNDLE/Contents/Frameworks/"
+    echo "  ✓ framework: mujoco.framework (Contents/Frameworks)"
+fi
+
 # ===== Step 3b: Switch 에이전트 패키지 임베드 (R2 — 앱 내 자동배포) =====
 # tools/switch-pilot/package.sh 산출 tarball 을 Contents/Resources 에 임베드 →
 # 앱의 "에이전트 자동 배포" 카드가 Bundle.main 에서 찾아 scp 한다. codesign(Step 5)

@@ -79,6 +79,10 @@ app/ui/DarwinForge/Vendor/CForgeCore/lib/
 app/ui/DarwinForge/Vendor/CForgeCore/include/forge_core.h
 app/ui/DarwinForge/Vendor/CForgeCore/include/module.modulemap
 
+# 물리 시뮬레이션 자료 (scripts/build-mac.sh 가 models/op2 등에서 동기화하는 산출물)
+app/ui/DarwinForge/Sources/DarwinForgeUI/Resources/Simulation/*
+!app/ui/DarwinForge/Sources/DarwinForgeUI/Resources/Simulation/.gitkeep
+
 # Python (for any utility scripts)
 __pycache__/
 *.py[cod]

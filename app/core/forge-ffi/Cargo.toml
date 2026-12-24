@@ -11,6 +11,11 @@ description = "C-ABI bindings for forge-core (used by Swift via cbindgen-generat
 name = "forge_core"
 crate-type = ["staticlib", "cdylib"]
 
+[features]
+# 물리 시뮬레이션(MuJoCo). Apple Silicon macOS 전용, 기본으로는 꺼져 있다.
+# 꺼져 있어도 `fc_sim_*` 함수는 있고, "쓸 수 없음"을 돌려준다 — Swift 쪽 코드가 한 벌이면 된다.
+physics = ["forge-core/physics"]
+
 [dependencies]
 forge-core = { path = "../forge-core" }
 serde_json.workspace = true

@@ -2,6 +2,7 @@
 //!
 //! - [`engine`]: MuJoCo 모델 하나를 싣고 굴리는 안전한 포장.
 //! - [`reference`]: 공식 모션 파일을 OP2 모델에서 재생하고 "서서 끝나는가"를 판정한다.
+//! - [`request`]: 같은 기능을 JSON 요청·응답으로 내준다(앱이 FFI 로 쓰는 창구).
 //!
 //! MuJoCo 4.2.0 의 macOS 빌드가 arm64 전용이라 Apple Silicon 에서만 쓸 수 있다
 //! (설계서 `docs/design/2026-12-24-motion-learning-pipeline.md` §15).
@@ -13,9 +14,14 @@ compile_error!(
 
 pub mod engine;
 pub mod reference;
+pub mod request;
+pub mod scan;
 
 pub use engine::{Engine, SimError};
 pub use reference::{
-    run_fuzz, run_reference, run_reference_with, AppliedPerturbation, FuzzOutcome, PageOutcome,
-    PerturbFactors, Perturbation, ReferenceOptions, ReferenceOutcome, StartPose, SCENARIOS,
+    run_fuzz, run_reference, run_reference_with, run_sweep, AppliedPerturbation, FuzzOutcome,
+    PageOutcome, PerturbFactors, Perturbation, ReferenceOptions, ReferenceOutcome, ScenarioTally,
+    StartPose, SCENARIOS,
 };
+pub use request::handle_request;
+pub use scan::{scan_self_collision, PairDistance, SCAN_MARGIN};
