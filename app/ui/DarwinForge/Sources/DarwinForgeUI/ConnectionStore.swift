@@ -2285,8 +2285,13 @@ public final class ConnectionStore: ObservableObject {
     /// 텔레메트리에서 frame-to-frame 동일 값을 매번 재대입하면 SwiftUI 가 view graph 를 헛돌려
     /// (`objectWillChange` 발화 → onChange/overlay 재평가) 레이턴시를 낭비한다. 같으면 건드리지
     /// 않아 불필요한 publish 를 막는다(immutable — 새 값을 만들어 넘기고, 같을 때만 무시).
-    private func setIfChanged<T: Equatable>(_ target: inout T, to newValue: T) {
-        if target != newValue { target = newValue }
+    ///
+    /// 키패스로 받는다 — `inout` 으로 `@Published` 를 넘기면 함수가 아무것도 대입하지 않아도
+    /// 호출이 끝날 때 값이 되써져(get→set) **항상** 게시된다. 그래서 종전 구현은 막지 못했다.
+    private func setIfChanged<T: Equatable>(
+        _ keyPath: ReferenceWritableKeyPath<ConnectionStore, T>, to newValue: T
+    ) {
+        if self[keyPath: keyPath] != newValue { self[keyPath: keyPath] = newValue }
     }
 
     /// onboard 샘플 1개를 기존 파이프라인에 주입 — HUD + L0/L3 게이트 동작 (contract §D.3 PINNED).
@@ -2321,7 +2326,7 @@ public final class ConnectionStore: ObservableObject {
         let board = sample.toBoardSnapshot() ?? lastTelemetry?.board
         // **A4** — 값이 실제로 바뀐 경우에만 @Published 재대입(setIfChanged). 30Hz TEL2 스트림에서
         // board/imu 가 frame-to-frame 동일하면 view graph 재평가를 건너뛴다(레이턴시 절약).
-        setIfChanged(&lastTelemetry, to: TelemetrySnapshot(board: board, joints: [:], imu: imu))
+        setIfChanged(\.lastTelemetry, to: TelemetrySnapshot(board: board, joints: [:], imu: imu))
         // codex HIGH fix: 로봇 낙상 표면화 + 재낙상 루프 차단 (아래 helper).
         updateOnboardFallen(sample.fallen)
         // **O4** — TEL2(v2)면 디지털 트윈 정합: 래치/위상/소스 노출 + FSR 오버레이 주입.
@@ -2329,7 +2334,7 @@ public final class ConnectionStore: ObservableObject {
         if sample.isTel2 {
             // **A4** — `OnboardLatchSnapshot.==` 는 `at`(Date) 을 제외하므로, 래치값이 동일하면
             // ts/at 만 전진해도 identity 가 churn 하지 않는다(onChange/overlay 불필요 재발화 차단).
-            setIfChanged(&onboardLatch, to: OnboardLatchSnapshot(
+            setIfChanged(\.onboardLatch, to: OnboardLatchSnapshot(
                 phase: sample.phase, seqApplied: sample.seqApplied,
                 strideMm: sample.latStrideMm ?? 0, sideMm: sample.latSideMm ?? 0,
                 turnDeg: sample.latTurnDeg ?? 0, periodMs: sample.latPeriodMs ?? 0,

@@ -94,7 +94,10 @@ public final class MotionPlayer: ObservableObject {
         // CI fix (PR #42, 2026-05-25): inner Task 가 outer closure 의 `weak self`
         // 를 다시 reference 하면 Swift 5.10 sendable check 가 "captured var" 로
         // 거절한다. inner closure 에 `[weak self]` 를 명시 재캡쳐.
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0/60.0, repeats: true) { [weak self] _ in
+        // 화면을 떠나 player 가 해제되면 타이머가 스스로 멈춘다 — 종전에는 약참조라
+        // 누수는 없었지만 60Hz 로 빈 Task 를 계속 만들었다(재생 중 메뉴를 바꾸면 영원히).
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0/60.0, repeats: true) { [weak self] timer in
+            guard self != nil else { timer.invalidate(); return }
             Task { @MainActor [weak self] in self?.tick() }
         }
     }

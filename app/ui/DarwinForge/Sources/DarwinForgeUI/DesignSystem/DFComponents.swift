@@ -589,20 +589,27 @@ public struct DFProgressDots: View {
         self.tint = tint
     }
 
-    @State private var phase: Int = 0
+    /// 한 칸이 켜져 있는 시간(초).
+    static let stepSeconds: TimeInterval = 0.35
+
+    /// 주어진 시각에 켜질 점 번호(0...2).
+    static func phase(at date: Date) -> Int {
+        let step = Int((date.timeIntervalSinceReferenceDate / stepSeconds).rounded(.down))
+        return ((step % 3) + 3) % 3
+    }
 
     public var body: some View {
-        HStack(spacing: 3) {
-            ForEach(0..<3) { i in
-                Circle()
-                    .fill(tint)
-                    .frame(width: 5, height: 5)
-                    .opacity(phase == i ? 1 : 0.3)
-            }
-        }
-        .onAppear {
-            Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { _ in
-                phase = (phase + 1) % 3
+        // TimelineView 는 화면에 있을 때만 돈다. 종전의 `Timer.scheduledTimer` 는 보관도
+        // 해제도 하지 않아, 점이 한 번 나타날 때마다 타이머가 하나씩 영원히 남았다.
+        TimelineView(.periodic(from: .now, by: Self.stepSeconds)) { context in
+            let phase = Self.phase(at: context.date)
+            HStack(spacing: 3) {
+                ForEach(0..<3) { i in
+                    Circle()
+                        .fill(tint)
+                        .frame(width: 5, height: 5)
+                        .opacity(phase == i ? 1 : 0.3)
+                }
             }
         }
     }

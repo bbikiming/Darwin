@@ -13,6 +13,42 @@ public final class CockpitChaseSCNView: SCNView {
     /// 렌더 델리게이트가 위치를 lerp 추종). coordinator 가 follower 를 소유.
     public weak var coordinator: CockpitChaseSceneView.Coordinator?
 
+    // MARK: 창이 가려지면 그리기를 쉰다
+    //
+    // 이 뷰는 `rendersContinuously` 로 30fps 를 계속 그린다. 창이 다른 창에 완전히 가려지거나
+    // 최소화돼도 그대로 그려 GPU·CPU 를 썼다. 가려진 동안만 연속 렌더를 끄고 1fps 로 낮춘다.
+    // 조종 입력·E-STOP·시뮬 적분은 이 뷰와 무관한 타이머라 영향받지 않는다.
+    static let visibleFramesPerSecond = 30
+    private var occlusionObserver: NSObjectProtocol?
+    private(set) var isOccluded = false
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let occlusionObserver {
+            NotificationCenter.default.removeObserver(occlusionObserver)
+            self.occlusionObserver = nil
+        }
+        guard let window else { return }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshOcclusion() }
+        }
+        refreshOcclusion()
+    }
+
+    private func refreshOcclusion() {
+        setOccluded(!(window?.occlusionState.contains(.visible) ?? true))
+    }
+
+    /// 테스트 가시성 위해 internal.
+    func setOccluded(_ occluded: Bool) {
+        guard occluded != isOccluded else { return }
+        isOccluded = occluded
+        rendersContinuously = !occluded
+        preferredFramesPerSecond = occluded ? 1 : Self.visibleFramesPerSecond
+    }
+
     public override func scrollWheel(with event: NSEvent) {
         guard let coordinator else { return super.scrollWheel(with: event) }
 
@@ -86,7 +122,7 @@ public struct CockpitChaseSceneView: NSViewRepresentable {
         view.scene = context.coordinator.scene
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling2X
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = CockpitChaseSCNView.visibleFramesPerSecond
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.pointOfView = context.coordinator.cameraNode

@@ -29,7 +29,10 @@ public struct TorqueLoadSidebar: View {
             }
         }
         .background(DFColor.canvas)
-        .onReceive(pulseTimer) { _ in pulse.toggle() }
+        // 깜빡임은 위험 부하 표시에만 쓰인다 — 평소에는 상태를 바꾸지 않아 다시 그리지 않는다.
+        .onReceive(pulseTimer) { _ in
+            if dangerJoint != nil { pulse.toggle() } else if pulse { pulse = false }
+        }
     }
 
     // MARK: - Toggle handle

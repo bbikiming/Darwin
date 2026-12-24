@@ -161,7 +161,11 @@ public struct MotionStudioView: View {
         // 화면을 떠나면 로봇 송신을 멈춘다. 종전(게이트 이전)에는 송신이 이 view 의
         // onChange 에 매여 있어 저절로 멈췄지만, 실행 Task 로 옮기면서 view 보다 오래
         // 살게 됐었다 — 정지 버튼이 없는 화면에서 로봇이 계속 움직였다.
-        .onDisappear { send.viewDisappeared() }
+        .onDisappear {
+            send.viewDisappeared()
+            // 미리보기 재생도 멈춘다 — 안 보이는 화면에서 60Hz 로 자세를 계속 계산하지 않게.
+            player.stop()
+        }
         .onChange(of: send.busError) { _, message in
             if let message {
                 lastError = message

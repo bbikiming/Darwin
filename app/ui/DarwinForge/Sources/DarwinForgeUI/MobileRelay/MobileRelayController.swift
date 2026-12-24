@@ -384,8 +384,13 @@ public final class MobileRelayController: ObservableObject {
                         } else if connectedAt == nil {
                             self.pairedSince = nil
                         }
-                        self.lastHeartbeatAt = heartbeatAt
-                        self.hasActiveSocket = activeSocket
+                        // 같은 값을 다시 넣으면 그것만으로 창 전체가 다시 그려진다.
+                        if heartbeatAt != self.lastHeartbeatAt {
+                            self.lastHeartbeatAt = heartbeatAt
+                        }
+                        if activeSocket != self.hasActiveSocket {
+                            self.hasActiveSocket = activeSocket
+                        }
                     }
                 }
                 // lockout 으로 인해 pairing 내부에서 code 가 회전한 경우
