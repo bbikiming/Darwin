@@ -40,7 +40,9 @@ fn golden_fixture_exercises_every_rule() {
     let request = std::fs::read_to_string(fixture("gate_golden_request.json")).unwrap();
     let report = validate_request(&request).unwrap();
     assert_eq!(report.verdict, GateVerdict::Blocked);
-    assert!(report.entry_checked);
+    // 픽스처는 세 페이지 묶음이다 — 주어진 자세는 첫 페이지의 출발점일 뿐이라
+    // 둘째·셋째 페이지의 진입은 검사하지 못했다고 보고한다.
+    assert!(!report.entry_checked);
     let seen = |rule: GateRule, sev: GateSeverity| {
         report
             .pages

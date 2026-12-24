@@ -3,7 +3,7 @@
   "verdict": "blocked",
   "hard_count": 6,
   "advisory_count": 2,
-  "entry_checked": true,
+  "entry_checked": false,
   "pages": [
     {
       "page_id": 100,

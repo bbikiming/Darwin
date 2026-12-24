@@ -165,6 +165,9 @@ pub struct GateReport {
     /// 하나라도 있으면 true" 여서, 머리 자세만 넘기고 팔을 크게 움직이는 요청이
     /// 검사받은 것처럼 보였다.
     ///
+    /// 페이지가 여럿이면 주어진 자세는 첫 페이지의 출발점일 뿐이다 — 둘째 페이지부터
+    /// 관절을 하나라도 명령하면 그 진입은 검사하지 못한 것이므로 `false` 다.
+    ///
     /// `false` 면 "진입 소견 없음" 은 "안전" 이 아니라 "보지 못함" 이다 — 호출자가
     /// 이 값을 보고 송신을 거부할지 정한다 (Motion Studio 는 거부한다).
     pub entry_checked: bool,
@@ -861,15 +864,22 @@ pub fn gate_motion(pages: &[MotionPage], options: &GateOptions) -> Result<GateRe
         return Err(GateError::EmptyMotion);
     }
     let pose = options.current_pose.as_deref();
-    // 진입은 첫 페이지의 문제다. 자세가 주어졌고, 첫 페이지가 명령하는 관절 중
-    // 출발점을 모르는 것이 하나도 없을 때만 "검사했다" 고 말한다.
+    // 자세가 주어졌고, **어느 페이지에서도** 출발점을 모르는 채 명령되는 관절이 하나도
+    // 없을 때만 "검사했다" 고 말한다.
+    //
+    // 주어진 자세는 첫 페이지의 출발점이다. 둘째 페이지부터는 출발점을 모른다 — 입력이
+    // 이어서 재생되는 순서인지, 서로 무관한 페이지 묶음(라이브러리 조사)인지 게이트는 알 수
+    // 없으므로 앞 페이지의 끝 자세를 이어 붙이지 않는다. 대신 그 페이지들의 진입을 검사하지
+    // 못했다는 사실을 숨기지 않는다: 종전에는 첫 페이지만 보고 `entry_checked: true` 를 냈다
+    // (통합 리뷰, 2026-12). 페이지 사이 전이를 검사하려면 페이지마다 따로 부르고 그때의
+    // 자세를 넘긴다.
     let mut entry_checked = pose.is_some();
     let page_reports: Vec<GatePageReport> = pages
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let (report, unchecked) = gate_page_inner(p, options, if i == 0 { pose } else { None });
-            if i == 0 && unchecked > 0 {
+            if unchecked > 0 {
                 entry_checked = false;
             }
             report
@@ -1583,6 +1593,27 @@ mod tests {
             .filter(|f| f.rule == GateRule::Velocity && f.step == Some(1))
             .count();
         assert_eq!(at_step1, 1, "{r:?}");
+    }
+
+    #[test]
+    fn entry_is_not_reported_checked_when_a_later_page_starts_from_an_unknown_pose() {
+        let options = GateOptions {
+            current_pose: Some(pose_all(2048)),
+            ..Default::default()
+        };
+        let one = gate_motion(&[page(vec![step(125, &[])])], &options).unwrap();
+        assert!(one.entry_checked, "한 페이지 + 자세 → 진입 검사함");
+
+        // 둘째 페이지의 출발점은 주어진 자세가 아니다 — 검사하지 못했다고 말한다.
+        let two = gate_motion(
+            &[
+                page(vec![step(125, &[])]),
+                page(vec![step(125, &[(19, 3000)])]),
+            ],
+            &options,
+        )
+        .unwrap();
+        assert!(!two.entry_checked, "{two:?}");
     }
 
     #[test]
