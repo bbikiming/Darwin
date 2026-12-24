@@ -188,8 +188,7 @@ mod tests {
         let mut worst_margin: i32 = i32::MAX;
         let mut worst_joint: Option<JointId> = None;
         for (step_idx, step) in p.steps.iter().enumerate() {
-            for slot in 1..=20usize {
-                let raw = step.positions[slot];
+            for (slot, &raw) in step.positions.iter().enumerate().take(21).skip(1) {
                 if raw == SKIP_MARKER || (raw & FLAG_INVALID) != 0 || (raw & FLAG_TORQUE_OFF) != 0 {
                     continue;
                 }

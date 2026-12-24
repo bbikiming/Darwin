@@ -169,8 +169,14 @@ fn load_from_json(path: &std::path::Path) -> anyhow::Result<Vec<MotionPage>> {
 /// ROBOTIS PageData 의 `positions[0]` 은 reserved 라 `slot in 1..=20`.
 pub fn step_to_targets(step: &MotionStep) -> Vec<(JointId, u16)> {
     let mut out = Vec::new();
-    for slot in 1..=NUM_JOINTS_IN_STEP.min(20) {
-        let raw = step.positions[slot];
+    let last_slot = NUM_JOINTS_IN_STEP.min(20);
+    for (slot, &raw) in step
+        .positions
+        .iter()
+        .enumerate()
+        .take(last_slot + 1)
+        .skip(1)
+    {
         // INVALID / TORQUE_OFF flag bit 만 체크. raw==0 은 valid 12-bit position.
         if (raw & INVALID_BIT) != 0 || (raw & TORQUE_OFF_BIT) != 0 {
             continue;

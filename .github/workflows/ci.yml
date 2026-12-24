@@ -73,15 +73,16 @@ jobs:
         working-directory: app/core
         run: cargo fmt --all --check
 
-      # 2026-05-17: 점진적 clippy 회복 — production code 만 strict, test/example
-      # warning 은 일단 허용 (T3.8 backlog). 다음 sprint 에서 -D warnings 통일.
+      # lib · 테스트 · 예제 모두 strict. 전역 `RUSTFLAGS: -D warnings` 가 clippy 에도 적용되므로
+      # 종전의 "all-targets — warn-only" 단계는 이름과 달리 경고에서 실패했다 (2026-12 첫 실행에서
+      # 확인). 이름을 실제 동작에 맞추고 플래그를 명시한다.
       - name: cargo clippy (lib only — strict)
         working-directory: app/core
         run: cargo clippy --workspace --lib -- -D warnings
 
-      - name: cargo clippy (all-targets — warn-only)
+      - name: cargo clippy (all-targets — strict)
         working-directory: app/core
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: cargo build
         working-directory: app/core
