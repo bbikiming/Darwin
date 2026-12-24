@@ -135,6 +135,10 @@ jobs:
         # mobileRelay.preferredHost, df.walklab.* 등 프로세스 전역 키)를 공유해
         # --parallel 시 클래스 간 상태 오염으로 flaky. 직렬은 100% 그린.
         # (병렬 격리는 각 테스트에 고유 UserDefaults suite 주입으로 후속 개선 가능)
+        # NSUnbufferedIO: 테스트 프로세스가 죽을 때 stdout 버퍼가 잘려 마지막으로 돌던 테스트가
+        # 로그에 남지 않는다 — 버퍼링을 끈다.
+        env:
+          NSUnbufferedIO: 'YES'
         run: swift test
 
       # 테스트 프로세스가 죽으면(abort 등) swift test 출력만으로는 원인을 알 수 없다 —
@@ -149,6 +153,12 @@ jobs:
             head -c 60000 "$f"
             echo "::endgroup::"
           done
+          ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>&1 || true
+          echo "::group::unified log (xctest / tccd / ReportCrash, last 5m)"
+          log show --last 5m --style compact --predicate \
+            'process == "xctest" OR process == "tccd" OR process == "ReportCrash" OR eventMessage CONTAINS[c] "xctest"' \
+            2>&1 | tail -n 300 || true
+          echo "::endgroup::"
 
       # 경고만 — 기존 코드의 위반이 남아 있어 아직 실패 조건으로 쓰지 않는다.
       # 서드파티 액션 없이 러너의 Homebrew 로 설치 (이미지에 이미 있으면 그대로 사용).
