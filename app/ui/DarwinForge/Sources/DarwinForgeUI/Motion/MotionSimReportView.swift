@@ -136,7 +136,8 @@ struct MotionSimReportView: View {
     }
 
     static func detail(_ page: MotionSimPage) -> String {
-        String(format: "재생 %.1f초 · 최대 기울기 %.0f° · 끝 높이 %.0f cm · 최대 토크 %.1f N·m · 토크 한계 %.1f초",
+        // 두 줄로 나눈다 — 한 줄이면 시트 폭(520)에서 마지막 값만 다음 줄로 떨어진다(실제 화면에서 확인).
+        String(format: "재생 %.1f초 · 최대 기울기 %.0f° · 끝 높이 %.0f cm\n최대 토크 %.1f N·m · 토크 한계에 닿은 시간 %.1f초",
                page.seconds, page.maxTiltDeg, page.endHeight * 100, page.maxTorque, page.saturatedSeconds)
     }
 
