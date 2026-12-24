@@ -158,7 +158,10 @@ final class HarnessRealRobotSmokeTests: XCTestCase {
         try await waitForFlush()
 
         let events = try loadEvents()
-        let hbs = events.filter { $0.k.rawValue == "heartbeat.tick" }
+        // 이 테스트가 넣은 것만 센다 ('i' payload 가 있는 것). 공유 Harness 의 실제 heartbeat
+        // 타이머가 그 사이에 한 번 뛰면 payload 없는 tick 이 섞인다 — 느린 CI 러너에서 1001 개로
+        // 실패했다 (2026-12-24, macos-15-intel).
+        let hbs = events.filter { $0.k.rawValue == "heartbeat.tick" && $0.d.raw["i"] != nil }
         XCTAssertEqual(hbs.count, 1000, "큰 burst 에서 손실 발생")
 
         // seq 가 단조 증가 (1, 2, 3, ...) 인지 — record 호출 순서가 보존.
