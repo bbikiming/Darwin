@@ -7,6 +7,14 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Core library for DarwinForge — Dynamixel Protocol 1.0 + control loops for ROBOTIS DARwIn-OP / OP2."
+build = "build.rs"
+# build.rs 가 `cargo:rpath=…` 로 내보내는 값을 의존 패키지가 DEP_FORGE_MJ_RPATH 로 읽는다.
+links = "forge_mj"
+
+[features]
+# 물리 시뮬레이션(MuJoCo). Apple Silicon macOS 전용이고 기본으로는 꺼져 있다.
+# 켜면 vendor/mujoco 의 라이브러리를 링크한다. CI(리눅스·인텔)는 켜지 않는다.
+physics = []
 
 [lib]
 name = "forge_core"

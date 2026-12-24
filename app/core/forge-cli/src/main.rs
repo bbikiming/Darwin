@@ -3,6 +3,8 @@
 //! Sprint 1: ping/scan 실 작동.
 
 mod motion_play;
+#[cfg(feature = "physics")]
+mod sim;
 mod synth;
 
 use std::time::Duration;
@@ -293,6 +295,13 @@ enum Command {
         #[command(subcommand)]
         action: synth::SynthCmd,
     },
+
+    /// 물리 시뮬레이션(MuJoCo) — `motion`, `version`. `--features physics` 빌드에만 있다.
+    #[cfg(feature = "physics")]
+    Sim {
+        #[command(subcommand)]
+        action: sim::SimCmd,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -539,6 +548,9 @@ fn main() -> anyhow::Result<()> {
         )?,
 
         Command::Synth { action } => synth::handle(action)?,
+
+        #[cfg(feature = "physics")]
+        Command::Sim { action } => sim::handle(action)?,
     }
     Ok(())
 }

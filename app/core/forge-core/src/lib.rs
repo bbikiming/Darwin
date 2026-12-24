@@ -30,6 +30,8 @@ pub mod joint;
 pub mod motion;
 pub mod safety;
 pub mod serial;
+#[cfg(feature = "physics")]
+pub mod sim;
 pub mod strategy;
 pub mod synth;
 pub mod vision;

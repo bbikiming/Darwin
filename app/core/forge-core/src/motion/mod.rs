@@ -2,6 +2,7 @@
 //!
 //! Sprint 3.
 
+pub mod action_player;
 pub mod bin4096;
 pub mod library;
 pub mod page;

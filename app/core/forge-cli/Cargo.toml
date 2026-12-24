@@ -6,6 +6,11 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "Headless CLI for DarwinForge — ping, scan, motion, walk."
+build = "build.rs"
+
+[features]
+# `forge sim …` 명령(MuJoCo). Apple Silicon macOS 전용, 기본으로는 꺼져 있다.
+physics = ["forge-core/physics"]
 
 [[bin]]
 name = "forge"

@@ -1,0 +1,249 @@
+//! MuJoCo 모델 하나를 싣고 굴린다.
+//!
+//! MuJoCo 의 구조체는 C 층(`physics/forge_mj.c`)에서만 만진다. 여기서는 핸들과
+//! 접근 함수만 쓰고, 배열은 길이를 아는 슬라이스로 감싸 내준다.
+
+use std::ffi::{c_char, c_double, c_int, c_long, CStr, CString};
+use std::path::Path;
+use std::ptr::NonNull;
+
+#[repr(C)]
+struct RawHandle {
+    _private: [u8; 0],
+}
+
+extern "C" {
+    fn fmj_load(path: *const c_char, err: *mut c_char, errlen: c_int) -> *mut RawHandle;
+    fn fmj_free(h: *mut RawHandle);
+    fn fmj_version() -> c_int;
+    fn fmj_nu(h: *const RawHandle) -> c_int;
+    fn fmj_nq(h: *const RawHandle) -> c_int;
+    fn fmj_nbody(h: *const RawHandle) -> c_int;
+    fn fmj_timestep(h: *const RawHandle) -> c_double;
+    fn fmj_set_timestep(h: *mut RawHandle, dt: c_double);
+    fn fmj_time(h: *const RawHandle) -> c_double;
+    fn fmj_reset(h: *mut RawHandle);
+    fn fmj_forward(h: *mut RawHandle);
+    fn fmj_step(h: *mut RawHandle, n: c_int);
+    fn fmj_qpos(h: *mut RawHandle) -> *mut c_double;
+    fn fmj_ctrl(h: *mut RawHandle) -> *mut c_double;
+    fn fmj_xpos(h: *const RawHandle) -> *const c_double;
+    fn fmj_xmat(h: *const RawHandle) -> *const c_double;
+    fn fmj_actuator_force(h: *const RawHandle) -> *const c_double;
+    fn fmj_body_id(h: *const RawHandle, name: *const c_char) -> c_int;
+    fn fmj_actuator_qposadr(h: *const RawHandle, act: c_int) -> c_int;
+    fn fmj_actuator_ctrl_min(h: *const RawHandle, act: c_int) -> c_double;
+    fn fmj_actuator_ctrl_max(h: *const RawHandle, act: c_int) -> c_double;
+    fn fmj_actuator_force_max(h: *const RawHandle, act: c_int) -> c_double;
+    fn fmj_actuator_kp(h: *const RawHandle, act: c_int) -> c_double;
+    fn fmj_set_actuator_kp(h: *mut RawHandle, act: c_int, kp: c_double);
+    fn fmj_warning_count(h: *const RawHandle) -> c_long;
+}
+
+/// 시뮬레이션 오류.
+#[derive(Debug, thiserror::Error)]
+pub enum SimError {
+    /// 모델을 싣지 못했다. MuJoCo 가 준 설명이 들어 있다.
+    #[error("모델을 싣지 못했다: {0}")]
+    Load(String),
+    /// 경로를 C 문자열로 바꿀 수 없다(중간에 0 바이트).
+    #[error("경로에 0 바이트가 있다")]
+    BadPath,
+    /// 모델에 그 이름의 몸체가 없다.
+    #[error("모델에 몸체 `{0}` 가 없다")]
+    NoBody(String),
+    /// 모델이 기대한 모양이 아니다.
+    #[error("모델이 기대와 다르다: {0}")]
+    Model(String),
+    /// 모션 파일을 읽지 못했거나 재생할 수 없는 페이지다.
+    #[error("모션: {0}")]
+    Motion(String),
+}
+
+/// MuJoCo 모델과 그 상태. 버리면 MuJoCo 쪽 메모리도 풀린다.
+#[derive(Debug)]
+pub struct Engine {
+    handle: NonNull<RawHandle>,
+    nu: usize,
+    nq: usize,
+    nbody: usize,
+}
+
+// 핸들은 이 값만 가리키고, 바꾸는 함수는 전부 &mut self 를 받는다.
+unsafe impl Send for Engine {}
+
+impl Engine {
+    /// MJCF(XML) 파일을 싣는다.
+    pub fn load(path: &Path) -> Result<Self, SimError> {
+        let c_path =
+            CString::new(path.to_string_lossy().as_bytes()).map_err(|_| SimError::BadPath)?;
+        let mut err = [0 as c_char; 1000];
+        // SAFETY: 두 포인터 모두 호출 동안 살아 있고, err 는 넘긴 길이만큼의 버퍼다.
+        let raw = unsafe { fmj_load(c_path.as_ptr(), err.as_mut_ptr(), err.len() as c_int) };
+        let Some(handle) = NonNull::new(raw) else {
+            // SAFETY: fmj_load 는 실패 때 err 에 0 으로 끝나는 문자열을 쓴다(버퍼는 0 으로 시작).
+            let message = unsafe { CStr::from_ptr(err.as_ptr()) }
+                .to_string_lossy()
+                .into_owned();
+            return Err(SimError::Load(message));
+        };
+        // SAFETY: handle 은 방금 fmj_load 가 준 유효한 핸들이다.
+        let (nu, nq, nbody) = unsafe {
+            (
+                fmj_nu(handle.as_ptr()),
+                fmj_nq(handle.as_ptr()),
+                fmj_nbody(handle.as_ptr()),
+            )
+        };
+        Ok(Self {
+            handle,
+            nu: nu as usize,
+            nq: nq as usize,
+            nbody: nbody as usize,
+        })
+    }
+
+    /// 링크된 MuJoCo 의 버전(예: 4002000 = 4.2.0).
+    pub fn mujoco_version() -> i32 {
+        // SAFETY: 인자가 없는 순수 조회다.
+        unsafe { fmj_version() }
+    }
+
+    /// 액추에이터 수.
+    pub fn actuator_count(&self) -> usize {
+        self.nu
+    }
+
+    /// 시뮬 시간 간격(초).
+    pub fn timestep(&self) -> f64 {
+        // SAFETY: handle 은 self 가 사는 동안 유효하다. 아래 모든 호출이 같다.
+        unsafe { fmj_timestep(self.handle.as_ptr()) }
+    }
+
+    /// 시뮬 시간 간격을 바꾼다.
+    pub fn set_timestep(&mut self, dt: f64) {
+        unsafe { fmj_set_timestep(self.handle.as_ptr(), dt) }
+    }
+
+    /// 시뮬 시각(초).
+    pub fn time(&self) -> f64 {
+        unsafe { fmj_time(self.handle.as_ptr()) }
+    }
+
+    /// 상태를 모델의 초기 자세로 되돌린다.
+    pub fn reset(&mut self) {
+        unsafe { fmj_reset(self.handle.as_ptr()) }
+    }
+
+    /// 지금 상태에서 위치·접촉 등을 다시 계산한다(시간은 가지 않는다).
+    pub fn forward(&mut self) {
+        unsafe { fmj_forward(self.handle.as_ptr()) }
+    }
+
+    /// `n` 스텝 진행한다.
+    pub fn step(&mut self, n: u32) {
+        unsafe { fmj_step(self.handle.as_ptr(), n as c_int) }
+    }
+
+    /// 일반화 좌표. 자유 관절이 있으면 앞 7개가 위치(3)+쿼터니언(4, w x y z)이다.
+    pub fn qpos(&self) -> &[f64] {
+        // SAFETY: 길이 nq 인 배열이고 self 를 빌린 동안 MuJoCo 가 다시 잡지 않는다.
+        unsafe { std::slice::from_raw_parts(fmj_qpos(self.handle.as_ptr()), self.nq) }
+    }
+
+    /// 일반화 좌표(쓰기). 고친 뒤 [`Self::forward`] 나 [`Self::step`] 을 불러야 반영된다.
+    pub fn qpos_mut(&mut self) -> &mut [f64] {
+        unsafe { std::slice::from_raw_parts_mut(fmj_qpos(self.handle.as_ptr()), self.nq) }
+    }
+
+    /// 액추에이터 명령(쓰기). 위치 액추에이터면 목표 각도(rad)다.
+    pub fn ctrl_mut(&mut self) -> &mut [f64] {
+        unsafe { std::slice::from_raw_parts_mut(fmj_ctrl(self.handle.as_ptr()), self.nu) }
+    }
+
+    /// 액추에이터 명령(읽기).
+    pub fn ctrl(&self) -> &[f64] {
+        unsafe { std::slice::from_raw_parts(fmj_ctrl(self.handle.as_ptr()), self.nu) }
+    }
+
+    /// 액추에이터가 지금 내는 힘·토크.
+    pub fn actuator_force(&self) -> &[f64] {
+        unsafe { std::slice::from_raw_parts(fmj_actuator_force(self.handle.as_ptr()), self.nu) }
+    }
+
+    /// 이름으로 몸체를 찾는다.
+    pub fn body_id(&self, name: &str) -> Result<usize, SimError> {
+        let c_name = CString::new(name).map_err(|_| SimError::NoBody(name.to_string()))?;
+        let id = unsafe { fmj_body_id(self.handle.as_ptr(), c_name.as_ptr()) };
+        usize::try_from(id).map_err(|_| SimError::NoBody(name.to_string()))
+    }
+
+    /// 몸체의 세계 좌표 위치.
+    pub fn body_position(&self, body: usize) -> [f64; 3] {
+        assert!(body < self.nbody, "body index out of range");
+        let all =
+            unsafe { std::slice::from_raw_parts(fmj_xpos(self.handle.as_ptr()), 3 * self.nbody) };
+        [all[3 * body], all[3 * body + 1], all[3 * body + 2]]
+    }
+
+    /// 몸체의 세계 좌표 회전 행렬(행 우선 3×3).
+    pub fn body_rotation(&self, body: usize) -> [f64; 9] {
+        assert!(body < self.nbody, "body index out of range");
+        let all =
+            unsafe { std::slice::from_raw_parts(fmj_xmat(self.handle.as_ptr()), 9 * self.nbody) };
+        let mut out = [0.0; 9];
+        out.copy_from_slice(&all[9 * body..9 * body + 9]);
+        out
+    }
+
+    /// 액추에이터가 움직이는 관절의 `qpos` 위치. 관절형이 아니면 `None`.
+    pub fn actuator_qpos_index(&self, actuator: usize) -> Option<usize> {
+        if actuator >= self.nu {
+            return None;
+        }
+        let adr = unsafe { fmj_actuator_qposadr(self.handle.as_ptr(), actuator as c_int) };
+        usize::try_from(adr).ok().filter(|a| *a < self.nq)
+    }
+
+    /// 액추에이터 명령의 허용 범위 (최소, 최대).
+    pub fn actuator_ctrl_range(&self, actuator: usize) -> (f64, f64) {
+        assert!(actuator < self.nu, "actuator index out of range");
+        let a = actuator as c_int;
+        unsafe {
+            (
+                fmj_actuator_ctrl_min(self.handle.as_ptr(), a),
+                fmj_actuator_ctrl_max(self.handle.as_ptr(), a),
+            )
+        }
+    }
+
+    /// 액추에이터의 최대 힘·토크.
+    pub fn actuator_force_limit(&self, actuator: usize) -> f64 {
+        assert!(actuator < self.nu, "actuator index out of range");
+        unsafe { fmj_actuator_force_max(self.handle.as_ptr(), actuator as c_int) }
+    }
+
+    /// 위치 액추에이터의 비례 게인.
+    pub fn actuator_kp(&self, actuator: usize) -> f64 {
+        assert!(actuator < self.nu, "actuator index out of range");
+        unsafe { fmj_actuator_kp(self.handle.as_ptr(), actuator as c_int) }
+    }
+
+    /// 위치 액추에이터의 비례 게인을 바꾼다.
+    pub fn set_actuator_kp(&mut self, actuator: usize, kp: f64) {
+        assert!(actuator < self.nu, "actuator index out of range");
+        unsafe { fmj_set_actuator_kp(self.handle.as_ptr(), actuator as c_int, kp) }
+    }
+
+    /// MuJoCo 수치 경고의 누적 횟수. 0 이 아니면 결과를 믿지 않는다.
+    pub fn warning_count(&self) -> u64 {
+        unsafe { fmj_warning_count(self.handle.as_ptr()) }.max(0) as u64
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // SAFETY: handle 은 fmj_load 가 준 것이고 여기서 한 번만 푼다.
+        unsafe { fmj_free(self.handle.as_ptr()) }
+    }
+}

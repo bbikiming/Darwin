@@ -14,6 +14,7 @@
 //             --offset-deg <x> 영점 오차의 범위 ±x° (기본 2.9)
 //             --fuzz <초>     마구잡이 목표를 넣어 수치 안정성만 본다(페이지 없이)
 //             --dt <초>       시뮬 시간 간격 덮어쓰기(기본은 모델의 0.002)
+//             --golden        Rust 이식본 대조용 값을 GOLD 줄로 찍는다(틱 수·목표값 해시·판정 지표)
 //             --scan          물리 없이 자세만 넣어 몸 부위 쌍별 최소 거리를 잰다(PAIR 줄 출력)
 //
 // 재생 로직은 로봇 펌웨어의 Action::Process() 를 그대로 옮긴 것이다
@@ -342,6 +343,7 @@ int main(int argc, char** argv) {
   unsigned long long seed = 0;
   const char* perturb = "fomgdt";
   double offsetDeg = 2.9, fuzzSeconds = 0, dt = 0;
+  int golden = 0;
   for (int i = 4; i < argc; i++) {
     if (!strcmp(argv[i], "--trace")) trace = 1;
     else if (!strcmp(argv[i], "--pose")) posePage = atoi(argv[++i]);
@@ -354,6 +356,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--offset-deg")) offsetDeg = atof(argv[++i]);
     else if (!strcmp(argv[i], "--fuzz")) fuzzSeconds = atof(argv[++i]);
     else if (!strcmp(argv[i], "--dt")) dt = atof(argv[++i]);
+    else if (!strcmp(argv[i], "--golden")) golden = 1;
     else if (npages < 64) pages[npages++] = atoi(argv[i]);
   }
   FILE* f = fopen(argv[2], "rb");
@@ -453,7 +456,16 @@ int main(int argc, char** argv) {
     double yaw0 = atan2(d->xmat[9*torso+3], d->xmat[9*torso]);
     if (trace) printf("  page %d '%s'\n", pages[k], head.name);
     int guard = 0;
-    while (a.playing && guard++ < 20000) { action_process(&a); tick(m, d, &a, torso, &st, trace); }
+    unsigned long long hash = 14695981039346656037ULL;     // FNV-1a: 틱마다 20개 목표값과 게인을 섞는다.
+    while (a.playing && guard++ < 20000) {
+      action_process(&a);
+      for (int id = 1; id < NJ; id++) {
+        unsigned char b[3] = { (unsigned char)(a.value[id] & 0xff), (unsigned char)(a.value[id] >> 8), (unsigned char)a.pgain[id] };
+        for (int k = 0; k < 3; k++) { hash ^= b[k]; hash *= 1099511628211ULL; }
+      }
+      tick(m, d, &a, torso, &st, trace);
+    }
+    long playTicks = st.ticks;
     double playTime = st.time;
     for (int i = 0; i < 188; i++) tick(m, d, &a, torso, &st, trace);   // 1.5초 유지
     double tl = tilt_deg(d, torso), z = d->xpos[3*torso+2];
@@ -468,6 +480,10 @@ int main(int argc, char** argv) {
            pages[k], head.name, playTime, tl, z, st.maxTilt, st.minZ, st.maxTau,
            100.0 * st.satTime / st.time, st.clipped, 100 * drift, dyaw,
            st.maxErr * 180 / M_PI, st.maxErrJoint, upright ? "서 있음" : "넘어짐/누움");
+    // --golden: Rust 이식본(forge-core 의 sim)이 한 자리까지 같은지 대조할 값.
+    if (golden)
+      printf("GOLD %d %ld %016llx %.17g %.17g %.17g %.17g %.17g %.17g %ld %.17g %.17g %.17g %d\n", pages[k], playTicks, hash,
+             tl, z, st.maxTilt, st.minZ, st.maxTau, st.satTime, st.clipped, drift, dyaw, st.maxErr, st.maxErrJoint);
   }
   if (g_scan)
     for (int i = 1; i < m->nbody && i < MAXB; i++) for (int j = i + 1; j < m->nbody && j < MAXB; j++)

@@ -1,6 +1,7 @@
 #!/bin/bash
 # 공식 motion_4096.bin 의 모든 모션 사슬을 의도된 시작 자세에서 재생한다.
 #   run_reference_motions.sh <motiontest> [motiontest 옵션...]      기준 모델로 22개 시나리오
+#   run_reference_motions.sh <motiontest> --golden                   Rust 이식본 대조용 기준값 출력
 #   run_reference_motions.sh <motiontest> --seeds N [--perturb fo…]  모델 값을 흔들어 시나리오마다 N 번
 #
 # init(1) 에서 시작: 제스처·춤·물구나무.  walkready(9) 에서 시작: 킥·패스·앉기/서기·눕기.
@@ -31,6 +32,15 @@ if [ "$1" = "--seeds" ]; then
   done
   echo "합계: $passed / $total"
   [ "$passed" -eq "$total" ]; exit $?
+fi
+
+if [ "$1" = "--golden" ]; then
+  # Rust 이식본 대조용 기준값. app/core/forge-core/tests/data/op2_reference_golden.txt 로 저장한다.
+  for sc in "${SCENARIOS[@]}"; do
+    echo "SCENARIO $sc"
+    "$T" "$M" "$B" $sc --golden | grep "^GOLD"
+  done
+  exit 0
 fi
 
 fail=0

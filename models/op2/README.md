@@ -38,11 +38,11 @@ python3 scripts/sim/gen_op2_mjcf.py models/op2/op2_expanded.urdf models/op2/op2.
 
 ## 점검 (2026-12-24, MuJoCo 4.2.0 macOS arm64, Apple M1 Max)
 
-MuJoCo 는 리포에 들어 있지 않다. 공식 릴리스의 `MuJoCo.app` 안 프레임워크에 링크해 돌렸다.
+MuJoCo 는 `vendor/mujoco` 에 들어 있다(4.2.0, arm64). 리포 루트에서:
 
 ```sh
-F=<MuJoCo.app>/Contents/Frameworks
-clang -O2 -F$F $F/mujoco.framework/Versions/A/libmujoco.4.2.0.dylib -Wl,-rpath,$F \
+F=vendor/mujoco
+clang -O2 -F$F $F/mujoco.framework/Versions/A/libmujoco.4.2.0.dylib -Wl,-rpath,$PWD/$F \
   -o standtest scripts/sim/standtest.c
 ./standtest models/op2/scene.xml 10        # 가만히 서 있기
 ./standtest models/op2/scene.xml 6 10      # 2초 시점에 0.1초 동안 10 N 으로 밀기
@@ -226,5 +226,37 @@ MX-28 의 실제 게인을 재면 이 표의 어디에 놓이는지가 정해진
 
 - 재생기(`Action::Process()` 이식)와 판정은 C 로 돼 있다. Rust 로 옮길 때 이 22개 시나리오의 출력을
   기준값으로 삼아 한 줄씩 대조한다.
-- MuJoCo 는 아직 리포에 없다. 넣는 방식(직접 포함 또는 빌드 때 내려받기)은 정하지 않았다.
+- MuJoCo 는 `vendor/mujoco` 에 직접 넣었다(아래 「Rust 코어」 절).
 - 시험은 M1 Max 한 대에서만 돌렸다. 다른 CPU 에서 출력이 바이트 단위로 같은지는 확인하지 않았다.
+
+## Rust 코어 (2026-12-24)
+
+재생기와 기준 실행을 Rust 로 옮겼다. `physics` 기능은 기본으로 꺼져 있고 Apple Silicon 에서만 켤 수 있다.
+
+```sh
+cd app/core
+cargo test -p forge-core --test action_player_golden                        # 재생기 — 모든 플랫폼
+cargo test -p forge-core --features physics --test sim_reference_golden     # 시뮬 — Apple Silicon
+cargo run -p forge-cli --features physics -- sim motion --start stand 9 12  # 리포 루트에서 실행
+```
+
+| 조각 | 위치 | 하는 일 |
+|---|---|---|
+| 재생기 | `forge-core/src/motion/action_player.rs` | 펌웨어 `Action::Process()` 이식. 물리와 무관해 어디서나 컴파일된다 |
+| C 층 | `forge-core/physics/forge_mj.c` | MuJoCo 구조체를 C 에서만 만지고 접근 함수만 내준다 |
+| 엔진 | `forge-core/src/sim/engine.rs` | 모델 싣기·스텝·상태 읽기의 안전한 포장 |
+| 기준 실행 | `forge-core/src/sim/reference.rs` | 시작 자세 → 안정화 → 페이지 재생 → 판정 |
+| 명령 | `forge sim motion`, `forge sim version` | 넘어지면 종료 코드 3, 수치 경고면 오류 |
+
+**대조 결과**: C 도구가 낸 기준값(`forge-core/tests/data/op2_reference_golden.txt`)과 22개 시나리오 전부에서
+
+- 재생기: 페이지별 틱 수와 "틱마다 20개 관절 목표값·게인"의 해시가 같다.
+- 시뮬: 끝 기울기·높이, 최대 기울기, 최저 높이, 최대 토크, 포화 시간, 이동, 회전, 추종 오차가
+  **비트 단위로** 같다. 디버그·릴리스 빌드 모두.
+
+기존 검사도 그대로 통과한다: `cargo fmt --check`, `clippy -D warnings`(기능을 켠 것과 끈 것 둘 다),
+`cargo test --workspace` 456개, 기능을 켠 `forge-core` 379개.
+
+아직 Rust 로 옮기지 않은 것: 무작위 흔들기(`--seed`), 마구잡이 입력(`--fuzz`), 자기충돌 훑기(`--scan`).
+이 셋은 C 도구에만 있다. 앱(Swift)과의 연결, 뷰포트 물리 재생, 앱 번들에 라이브러리를 넣는 절차도 아직이다.
+CI 는 리눅스와 인텔 맥이라 `physics` 시험을 돌리지 않는다 — 재생기 대조만 CI 에서 돈다.

@@ -25,6 +25,10 @@ make headers         # regenerate forge-ffi/forge_core.h.in via cbindgen
 make clean
 ```
 
+물리 시뮬레이션(MuJoCo, `vendor/mujoco`)은 `physics` 기능 뒤에 있고 기본으로 꺼져 있다. Apple Silicon 전용.
+`cargo test -p forge-core --features physics` / `cargo run -p forge-cli --features physics -- sim motion 9 12`
+(리포 루트에서). 모델·시험·기준값은 `models/op2/README.md`.
+
 The build pipeline is `scripts/build-mac.sh`: it builds the Rust static lib, runs
 cbindgen, and fills `app/ui/DarwinForge/Vendor/CForgeCore/{lib,include}` that the
 Swift package links against. Flags: `-u` universal (arm64+x86_64), `--swift` also
