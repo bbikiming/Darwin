@@ -182,6 +182,61 @@ final class TrialFinalizeOrderTests: XCTestCase {
         XCTAssertTrue(store.allIndex().isEmpty)
     }
 
+    /// 통합 리뷰 수정 — 늦게 도착한 **이전** cycle 의 종료 처리가 새 보행의 세션 로그를 닫지
+    /// 않고, 새 보행의 상태(`isRobotWalking`)도 건드리지 않는다. 종전에는 trial 에만 token
+    /// 보호가 있었고 바로 다음 줄의 `finalizeSessionLog()` 는 무방비였다.
+    func testStaleCycleEndLeavesTheNewWalksSessionLogOpen() async throws {
+        let session = try makeWalkingSession()
+        let staleGeneration = session.beginWalkCycleGeneration()   // 이전 cycle
+        let staleToken = session.trialStartCapture?.token
+        _ = session.beginWalkCycleGeneration()                     // 정지 직후 새 cycle 시작
+        session.isRobotWalking = true
+        let liveLogger = try XCTUnwrap(session.sessionLogger)
+
+        session.swcHandleCycleEnded(result: cycleResult(.userCancelled), presetLabel: "march",
+                                    trialToken: staleToken, generation: staleGeneration)
+
+        XCTAssertTrue(session.sessionLogger === liveLogger, "새 보행의 세션 로그가 닫혔다")
+        XCTAssertTrue(session.isRobotWalking, "새 보행이 '걷지 않음' 으로 바뀌었다")
+    }
+
+    /// 같은 보호가 콕핏 자유 조종 경로에도 있다 — 이쪽은 종전에 token 조차 없어 새 trial 을
+    /// `.maxDuration` 으로 확정하고 새 task 핸들까지 지웠다.
+    func testStaleFreeformEndLeavesTheNewWalkUntouched() async throws {
+        let session = try makeWalkingSession()
+        let staleGeneration = session.beginWalkCycleGeneration()
+        _ = session.beginWalkCycleGeneration()
+        session.isRobotWalking = true
+        let newTask = Task<Void, Never> {}
+        session.walkCycleTask = newTask
+        let liveLogger = try XCTUnwrap(session.sessionLogger)
+        let token = try XCTUnwrap(session.trialStartCapture?.token)
+
+        session.mfHandleFreeformEnded(result: cycleResult(.userCancelled),
+                                      generation: staleGeneration)
+        await session.recorder.lastTrialFinalizeTask?.value
+
+        XCTAssertTrue(session.sessionLogger === liveLogger, "새 보행의 세션 로그가 닫혔다")
+        XCTAssertNotNil(session.walkCycleTask, "새 task 의 핸들이 지워졌다")
+        XCTAssertTrue(session.isRobotWalking)
+        XCTAssertEqual(session.trialStartCapture?.token, token, "새 trial 이 조기 확정됐다")
+        XCTAssertTrue(store.allIndex().isEmpty)
+    }
+
+    /// 최신 cycle 의 종료 처리는 종전대로 로그를 닫는다 (보호가 정상 경로를 막지 않는다).
+    func testCurrentCycleEndStillClosesTheLog() async throws {
+        let session = try makeWalkingSession()
+        let generation = session.beginWalkCycleGeneration()
+        let token = try XCTUnwrap(session.trialStartCapture?.token)
+
+        session.swcHandleCycleEnded(result: cycleResult(.completedMaxDuration),
+                                    presetLabel: "march", trialToken: token,
+                                    generation: generation)
+
+        XCTAssertNil(session.sessionLogger)
+        _ = try await savedTrial(session)
+    }
+
     // MARK: - 자동 취소 (cancelWalkCycle)
 
     /// 기울기 경고가 지속돼 균형 완화가 보행을 자동 정지하면, 그 자리에서 trial 이 확정된다.

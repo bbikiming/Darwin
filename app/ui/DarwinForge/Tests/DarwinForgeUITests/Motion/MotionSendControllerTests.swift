@@ -182,6 +182,37 @@ final class MotionSendControllerTests: XCTestCase {
         XCTAssertTrue(interlock(), "물어볼 곳이 없으면 보내지 않는다")
     }
 
+    /// 통합 리뷰 수정 — 보행이 아니어도 같은 서보를 움직이는 송신자가 있으면 막는다.
+    /// 종전 조건은 `isWalkActive` 뿐이라 자동 기립 중에도 Motion Studio 프레임이 나갔다.
+    func testOtherWriterTermCoversAutoRecoveryAndSmoothPoseMove() {
+        typealias S = ConnectionStore
+        XCTAssertFalse(S.motionSendBlockedByOtherWriter(
+            walkActive: false, recoveryPhase: .idle, movingPose: false))
+        XCTAssertTrue(S.motionSendBlockedByOtherWriter(
+            walkActive: true, recoveryPhase: .idle, movingPose: false))
+        XCTAssertTrue(S.motionSendBlockedByOtherWriter(
+            walkActive: false, recoveryPhase: .idle, movingPose: true))
+        let busy: [AutoFallRecovery.RecoveryPhase] =
+            [.fallen(.forward), .fallen(.backward), .settling, .gettingUp, .done, .failed]
+        for phase in busy {
+            XCTAssertTrue(S.motionSendBlockedByOtherWriter(
+                walkActive: false, recoveryPhase: phase, movingPose: false),
+                "자동 기립 단계 \(phase) 에서는 보내지 않는다")
+        }
+    }
+
+    /// 실제 `ConnectionStore` 가 그 항을 보행 세션의 기립 단계에서 가져온다 (배선 확인).
+    func testRealStoreInterlockTripsWhileAutoRecoveryRuns() {
+        let store = ConnectionStore(harness: RecordingHarness())
+        let session = WalkLabSession()
+        store.walkSession = session
+        XCTAssertFalse(store.motionSendWalkActive)
+        session.autoRecoveryPhase = .gettingUp
+        XCTAssertTrue(store.motionSendWalkActive, "자동 기립 중")
+        session.autoRecoveryPhase = .idle
+        XCTAssertFalse(store.motionSendWalkActive)
+    }
+
     /// 실제 `ConnectionStore` 의 E-STOP 래치가 인터록으로 이어진다.
     func testConnectionStoreEStopLatchInterlocksSending() {
         let store = ConnectionStore(harness: RecordingHarness())

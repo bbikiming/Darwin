@@ -190,6 +190,7 @@ extension WalkLabSession {
                    "mode": AnyCodable("mobileFreeform")]
         )
 
+        let generation = beginWalkCycleGeneration()
         walkCycleTask = Task.detached(priority: .userInitiated) { [weak self] in
             await prev?.value
             let result = await Self.runMobileFreeformWalk(
@@ -225,39 +226,53 @@ extension WalkLabSession {
                 denseStreaming: denseStreaming
             )
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isRobotWalking = false
-                self.store?.imuFastPollActive = false
-                self.activeRobotPreset = nil
-                self.mobileFreeformActive = false
-                self.mobileFreeformTuning = nil
-                // **냉정 점검 HIGH fix (4.8)**: maxDurationSec 등으로 task 가 스스로
-                // 종료될 때 `current`/`walkCycleTask` 를 reset 하지 않으면
-                // `isActuallyWalking` (current != .idle || walkCycleTask != nil) 가
-                // 잔존 true → cockpit re-ARM 이 `startOrUpdateMobileFreeform` 의
-                // alreadyWalking 가드에 영구 차단 (60초 time bomb). 본 task 가 곧
-                // 닫히므로 (closure 마지막) self 참조 nil 화는 안전 — 다음 start 의
-                // `await prev?.value` 는 nil → 즉시 통과.
-                self.current = .idle
-                self.walkCycleTask = nil
-                // **M-pendingHead-clear fix (2026-05-30)**: walk 종료 시 stale head raw 제거.
-                // pendingHeadPanRaw/TiltRaw 가 nil 되지 않으면 다음 walk 의 첫 sendStep 이
-                // 이전 walk 에서 마지막으로 버퍼된 머리 raw 값을 flush → 갑작스러운 머리 움직임.
-                self.pendingHeadPanRaw = nil
-                self.pendingHeadTiltRaw = nil
-                self.lastCycleResult = result
-                self.lastRobotEvent = result.isSuccess
-                    ? "✅ 자유 조종 종료 — walkReady 복귀"
-                    : "🛑 \(result.userMessage) (자유 조종)"
-                // **로그 갭 수정 (2026-05-31, 검증)**: 콕핏 스틱/자유 조종이 maxDuration 으로
-                // 자동 종료되면 종전엔 finalizeSessionLog 만 호출 → **WalkTrial 미기록**(가장
-                // 풍부한 실험 레코드 유실). 명시 stop() 경로만 trial 을 finalize 했었다.
-                // → 자동 종료에도 trial 을 확정(idempotent)해, 콕핏에서 테스트한 걸음 로직이
-                //   trials/ 에 engine/balance/preset+outcome 으로 남아 비교 가능해진다.
-                self.finalizeTrialIfPending(endReason: .maxDuration)
-                self.finalizeSessionLog()
+                self?.mfHandleFreeformEnded(result: result, generation: generation)
             }
         }
+    }
+
+    /// 자유 조종 cycle task 가 끝났을 때의 뒷정리. closure 에서 꺼낸 것은 테스트하려고.
+    ///
+    /// - Parameter generation: 이 cycle 을 띄울 때의 세대. 그사이 새 cycle 이 시작됐으면
+    ///   아무것도 하지 않는다 — 종전에는 늦게 도착한 이전 cycle 의 종료 처리가 새 cycle 의
+    ///   task 핸들을 지우고, 새 trial 을 `.maxDuration` 으로 확정하고, 새 세션 로그를 닫았다
+    ///   (콕핏에서 정지 뒤 바로 다시 ARM 하는 것이 이 경로의 보통 흐름이다).
+    @MainActor
+    internal func mfHandleFreeformEnded(result: WalkCycleResult, generation: UInt64? = nil) {
+        guard isCurrentWalkCycle(generation) else {
+            DFLog.walkLab.notice("이전 자유 조종 cycle 의 늦은 종료 처리 무시")
+            return
+        }
+        isRobotWalking = false
+        store?.imuFastPollActive = false
+        activeRobotPreset = nil
+        mobileFreeformActive = false
+        mobileFreeformTuning = nil
+        // **냉정 점검 HIGH fix (4.8)**: maxDurationSec 등으로 task 가 스스로
+        // 종료될 때 `current`/`walkCycleTask` 를 reset 하지 않으면
+        // `isActuallyWalking` (current != .idle || walkCycleTask != nil) 가
+        // 잔존 true → cockpit re-ARM 이 `startOrUpdateMobileFreeform` 의
+        // alreadyWalking 가드에 영구 차단 (60초 time bomb). 본 task 가 곧
+        // 닫히므로 (closure 마지막) self 참조 nil 화는 안전 — 다음 start 의
+        // `await prev?.value` 는 nil → 즉시 통과.
+        current = .idle
+        walkCycleTask = nil
+        // **M-pendingHead-clear fix (2026-05-30)**: walk 종료 시 stale head raw 제거.
+        // pendingHeadPanRaw/TiltRaw 가 nil 되지 않으면 다음 walk 의 첫 sendStep 이
+        // 이전 walk 에서 마지막으로 버퍼된 머리 raw 값을 flush → 갑작스러운 머리 움직임.
+        pendingHeadPanRaw = nil
+        pendingHeadTiltRaw = nil
+        lastCycleResult = result
+        lastRobotEvent = result.isSuccess
+            ? "✅ 자유 조종 종료 — walkReady 복귀"
+            : "🛑 \(result.userMessage) (자유 조종)"
+        // **로그 갭 수정 (2026-05-31, 검증)**: 콕핏 스틱/자유 조종이 maxDuration 으로
+        // 자동 종료되면 종전엔 finalizeSessionLog 만 호출 → **WalkTrial 미기록**(가장
+        // 풍부한 실험 레코드 유실). 명시 stop() 경로만 trial 을 finalize 했었다.
+        // → 자동 종료에도 trial 을 확정(idempotent)해, 콕핏에서 테스트한 걸음 로직이
+        //   trials/ 에 engine/balance/preset+outcome 으로 남아 비교 가능해진다.
+        finalizeTrialIfPending(endReason: .maxDuration)
+        finalizeSessionLog()
     }
 
     @MainActor

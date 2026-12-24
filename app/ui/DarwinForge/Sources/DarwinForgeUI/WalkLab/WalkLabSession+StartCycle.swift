@@ -544,6 +544,7 @@ extension WalkLabSession {
         // error. `[weak self]` 만 캡쳐하고 inner 가 self?.store 통해 access.
         // cycle 이 스스로 끝날 때 확정할 trial 을 지금 못 박아 둔다(`swcHandleCycleEnded`).
         let trialToken = trialStartCapture?.token
+        let generation = beginWalkCycleGeneration()
         walkCycleTask = Task.detached(priority: .userInitiated) { [weak self] in
             await prev?.value
             let result = await Self.runContinuousWalk(
@@ -572,7 +573,7 @@ extension WalkLabSession {
             )
             await MainActor.run { [weak self] in
                 self?.swcHandleCycleEnded(result: result, presetLabel: presetLabel,
-                                          trialToken: trialToken)
+                                          trialToken: trialToken, generation: generation)
             }
         }
         return true
@@ -624,6 +625,7 @@ extension WalkLabSession {
         // v1.11.2 (2026-05-18): CI Swift 5.9 strict concurrency 호환 (line 960 와 동일).
         // cycle 이 스스로 끝날 때 확정할 trial 을 지금 못 박아 둔다(`swcHandleCycleEnded`).
         let trialToken = trialStartCapture?.token
+        let generation = beginWalkCycleGeneration()
         walkCycleTask = Task.detached(priority: .userInitiated) { [weak self] in
             await prev?.value
             let result = await Self.runWalkCycle(
@@ -653,7 +655,7 @@ extension WalkLabSession {
                 // v1.11.24 audit iter3-A — jog 단발 cycle 도 cleanup 일치 (loop=false →
                 // kick chain 끝나면 외부 stop() 없어도 cycle 종료 → log finalize).
                 self?.swcHandleCycleEnded(result: result, presetLabel: presetLabel,
-                                          trialToken: trialToken)
+                                          trialToken: trialToken, generation: generation)
             }
         }
     }
@@ -671,7 +673,13 @@ extension WalkLabSession {
     /// - Parameter trialToken: 이 cycle 을 띄울 때 걸려 있던 trial capture 의 token.
     @MainActor
     internal func swcHandleCycleEnded(result: WalkCycleResult, presetLabel: String,
-                                      trialToken: UUID?) {
+                                      trialToken: UUID?, generation: UInt64? = nil) {
+        // 그사이 새 cycle 이 시작됐다 — 지금의 상태(세션 로그·isRobotWalking·preset)는 새
+        // cycle 의 것이다. 이전 cycle 의 뒷정리는 취소한 쪽(`cancelWalkCycle`/`stop`)이 이미 했다.
+        guard isCurrentWalkCycle(generation) else {
+            DFLog.walkLab.notice("이전 보행 cycle 의 늦은 종료 처리 무시 (\(presetLabel, privacy: .public))")
+            return
+        }
         isRobotWalking = false
         // 사이클 159 (P0-1 fix): walk 종료 → IMU slow polling 복원 (perf).
         store?.imuFastPollActive = false

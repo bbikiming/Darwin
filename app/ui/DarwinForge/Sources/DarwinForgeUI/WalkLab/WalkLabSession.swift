@@ -1274,6 +1274,29 @@ public final class WalkLabSession {
     /// 필요. module 내부 접근만 허용, 외부 module 은 여전히 not visible.
     internal var walkCycleTask: Task<Void, Never>?
 
+    /// 보행 cycle task 를 띄울 때마다 1 씩 오르는 세대 번호. task 는 자기 세대를 들고 있다가
+    /// 끝날 때 `isCurrentWalkCycle` 로 "아직 내가 최신인가" 를 확인한다.
+    ///
+    /// 통합 리뷰 수정 (2026-12): `cancelWalkCycle` 은 task 를 기다리지 않고 핸들만 nil 로
+    /// 만들므로, 정지 직후 다시 시작하면 **이전 task 의 종료 처리가 새 보행이 시작된 뒤에**
+    /// 도착할 수 있다. 종전에는 그 늦은 종료 처리가 새 보행의 세션 로그를 닫고
+    /// (`finalizeSessionLog`), `isRobotWalking` 을 false 로 돌리고, 자유 조종 경로에서는
+    /// 새 task 의 핸들까지 지웠다 — 실기 세션이 헤더와 샘플 몇 개만 남고 잘렸다.
+    internal var walkCycleGeneration: UInt64 = 0
+
+    /// 새 cycle task 를 띄우기 직전에 부른다. 반환값을 task 가 캡쳐한다.
+    internal func beginWalkCycleGeneration() -> UInt64 {
+        walkCycleGeneration &+= 1
+        return walkCycleGeneration
+    }
+
+    /// `generation` 이 가장 최근에 띄운 cycle 의 것인가. nil 은 "확인하지 않는다"
+    /// (세대 개념이 없는 호출자 — 테스트가 종료 처리를 직접 부를 때).
+    internal func isCurrentWalkCycle(_ generation: UInt64?) -> Bool {
+        guard let generation else { return true }
+        return generation == walkCycleGeneration
+    }
+
     /// **H1/H2/M1 — smooth walkReady return Task handle**.
     ///
     /// `cancelWalkCycle` 의 fire-and-forget smooth return Task 를 저장한다.

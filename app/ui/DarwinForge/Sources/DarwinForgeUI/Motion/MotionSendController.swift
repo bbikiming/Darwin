@@ -11,12 +11,36 @@ public protocol MotionSendInterlockSource: AnyObject {
     var emergencyStopActive: Bool { get }
     /// 지금 연결된 버스 (재연결하면 다른 인스턴스가 된다).
     var bus: (any BusInterface)? { get }
-    /// 같은 버스로 보행 스트리밍이 나가고 있다.
+    /// 같은 버스의 서보를 **다른 무언가가 움직이고 있다** — 보행 스트리밍, 넘어짐 뒤 자동
+    /// 기립, 부드러운 자세 이동. (이름은 처음 조건이 보행뿐이던 때의 것.)
     var motionSendWalkActive: Bool { get }
 }
 
 extension ConnectionStore: MotionSendInterlockSource {
-    public var motionSendWalkActive: Bool { walkSession?.isWalkActive ?? false }
+    public var motionSendWalkActive: Bool {
+        Self.motionSendBlockedByOtherWriter(
+            walkActive: walkSession?.isWalkActive ?? false,
+            recoveryPhase: walkSession?.autoRecoveryPhase ?? .idle,
+            movingPose: isMovingPose)
+    }
+
+    /// 인터록의 "다른 송신자" 항. 순수 함수로 둔 것은 조건 조합을 `ConnectionStore` 와
+    /// 보행 세션을 띄우지 않고 테스트하려고.
+    ///
+    /// - `walkActive` 만으로는 부족하다: 자동 기립 중에는 `isWalkActive` 가 false 다
+    ///   (E-STOP 위임 조건이 `isWalkActive || autoRecoveryPhase != .idle` 인 이유와 같다).
+    ///   기립 모션은 `bus.motionPlaySlot` 으로 serialLock 을 거치지 않고 나가므로, 여기서
+    ///   막지 않으면 Motion Studio 프레임과 기립 모션이 같은 서보에 번갈아 쓴다.
+    /// - `.done`(2초 표시) · `.failed`(RECOVER 전까지 유지)도 막는다 — motorGate 와 같은 기준.
+    /// - `movingPose`: `applyPoseSmoothly` 가 진행 중 (Motion Studio 송신은 이 경로를 쓰지
+    ///   않으므로 자기 자신을 막지 않는다).
+    nonisolated static func motionSendBlockedByOtherWriter(
+        walkActive: Bool,
+        recoveryPhase: AutoFallRecovery.RecoveryPhase,
+        movingPose: Bool
+    ) -> Bool {
+        walkActive || recoveryPhase != .idle || movingPose
+    }
 }
 
 /// Motion Studio 의 로봇 송신 **흐름** — 실행 Task 의 수명, 정지, HighRisk 확인,

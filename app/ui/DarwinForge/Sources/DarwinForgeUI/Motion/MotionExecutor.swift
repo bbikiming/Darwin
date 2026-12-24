@@ -378,7 +378,7 @@ extension MotionExecutor.Refusal {
         case .nothingToSend:
             return "보낼 관절이 없습니다 (모두 제외됐거나 비어 있는 동작)."
         case .interlocked:
-            return "비상정지(E-STOP) 상태이거나, 연결이 바뀌었거나, 보행 중이라 로봇으로 보내지 않았습니다."
+            return "비상정지(E-STOP) 상태이거나, 연결이 바뀌었거나, 보행·자동 기립·자세 이동 중이라 로봇으로 보내지 않았습니다."
         }
     }
 
