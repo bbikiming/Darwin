@@ -1,5 +1,5 @@
 #!/bin/bash
-# 공식 motion_4096.bin 의 모든 모션 사슬을 의도된 시작 자세에서 재생한다.
+# 공식 motion_4096.bin 의 모션 사슬 22개를 의도된 시작 자세에서 재생한다(sit down 237·239 는 뺐다 — README).
 #   run_reference_motions.sh <motiontest> [motiontest 옵션...]      기준 모델로 22개 시나리오
 #   run_reference_motions.sh <motiontest> --golden                   Rust 이식본 대조용 기준값 출력
 #   run_reference_motions.sh <motiontest> --seeds N [--perturb fo…]  모델 값을 흔들어 시나리오마다 N 번

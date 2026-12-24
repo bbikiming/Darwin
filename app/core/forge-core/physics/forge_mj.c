@@ -10,13 +10,26 @@
 
 typedef struct { mjModel* m; mjData* d; } fmj;
 
+// MuJoCo 는 경고가 날 때마다 작업 폴더에 MUJOCO_LOG.TXT 를 쓴다. 경고는 횟수로 세고 있으니
+// (fmj_warning_count) 파일은 남기지 않는다.
+static void fmj_quiet_warning(const char* msg) { (void)msg; }
+
 fmj* fmj_load(const char* path, char* err, int errlen) {
+  mju_user_warning = fmj_quiet_warning;
   if (mj_version() != mjVERSION_HEADER) {
     snprintf(err, (size_t)errlen, "MuJoCo header %d != library %d", mjVERSION_HEADER, mj_version());
     return NULL;
   }
   mjModel* m = mj_loadXML(path, NULL, err, errlen);
   if (!m) return NULL;
+  // 이 층은 제어·액추에이터·출력의 수가 같은 모델만 다룬다(PID·다자유도 액추에이터는 셋이 달라
+  // 배열 길이가 어긋난다). 다르면 싣지 않는다.
+  if (m->nu != m->nactuator || m->nu != m->nout) {
+    snprintf(err, (size_t)errlen, "unsupported actuators: nu=%lld nactuator=%lld nout=%lld must be equal",
+             (long long)m->nu, (long long)m->nactuator, (long long)m->nout);
+    mj_deleteModel(m);
+    return NULL;
+  }
   mjData* d = mj_makeData(m);
   if (!d) { mj_deleteModel(m); snprintf(err, (size_t)errlen, "mj_makeData failed"); return NULL; }
   fmj* h = (fmj*)malloc(sizeof(fmj));
@@ -44,7 +57,12 @@ void fmj_reset(fmj* h) { mj_resetData(h->m, h->d); }
 void fmj_forward(fmj* h) { mj_forward(h->m, h->d); }
 void fmj_step(fmj* h, int n) { for (int i = 0; i < n; i++) mj_step(h->m, h->d); }
 
-// 길이: qpos = nq, ctrl·actuator_force = nu, xpos = 3·nbody, xmat = 9·nbody.
+// 뿌리가 자유 관절이고 그 좌표가 qpos 의 맨 앞 7개인가(위치 3 + 쿼터니언 4).
+int fmj_has_free_root(const fmj* h) {
+  return h->m->njnt > 0 && h->m->nq >= 7 && h->m->jnt_type[0] == mjJNT_FREE && h->m->jnt_qposadr[0] == 0;
+}
+
+// 길이: qpos = nq, ctrl·actuator_force = nu (fmj_load 가 nu = nactuator = nout 을 보장한다), xpos = 3·nbody, xmat = 9·nbody.
 double* fmj_qpos(fmj* h) { return h->d->qpos; }
 double* fmj_ctrl(fmj* h) { return h->d->ctrl; }
 const double* fmj_xpos(const fmj* h) { return h->d->xpos; }

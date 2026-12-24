@@ -75,7 +75,8 @@ fn player_matches_firmware_port_tick_for_tick() {
                     for byte in [
                         (value & 0xff) as u8,
                         (value >> 8) as u8,
-                        player.p_gain[id] as u8,
+                        (player.p_gain[id] & 0xff) as u8,
+                        (player.p_gain[id] >> 8) as u8,
                     ] {
                         hash ^= u64::from(byte);
                         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);

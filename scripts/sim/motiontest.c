@@ -28,7 +28,7 @@
 #include <mujoco/mujoco.h>
 
 enum { NJ = 21, MAXSTEP = 7, PAGE_BYTES = 512 };
-enum { TIME_BASE_SCHEDULE = 0x0a, INVALID_BIT = 0x4000 };
+enum { SPEED_BASE_SCHEDULE = 0, TIME_BASE_SCHEDULE = 0x0a, INVALID_BIT = 0x4000 };
 enum { PRE_SECTION, MAIN_SECTION, POST_SECTION, PAUSE_SECTION };
 enum { ZERO_FINISH, NONE_ZERO_FINISH };
 
@@ -43,10 +43,11 @@ typedef struct {
 static unsigned char g_bin[256 * PAGE_BYTES];
 
 static int load_page(int index, Page* p) {
+  memset(p, 0, sizeof *p);
+  if (index < 0 || index >= 256) return 0;      // 파일 밖.
   const unsigned char* b = g_bin + index * PAGE_BYTES;
   unsigned char sum = 0;
   for (int i = 0; i < PAGE_BYTES; i++) sum += b[i];
-  memset(p, 0, sizeof *p);
   if (sum != 0xff) return 0;                    // 펌웨어는 체크섬이 틀리면 빈 페이지로 만든다.
   memcpy(p->name, b, 13);
   p->repeat = b[15]; p->schedule = b[16]; p->stepnum = b[20]; p->speed = b[22];
@@ -74,9 +75,24 @@ typedef struct {
   int pgain[NJ];
 } Action;
 
+// 재생할 수 있는 페이지인가. 스텝 수 7 초과와 속도 0 은 펌웨어에서 정의되지 않은 동작
+// (배열 밖 읽기, 0 나누기)이라 받지 않는다. Rust 재생기(action_player.rs)와 같은 규칙.
+static int playable(const Page* p) {
+  return p->repeat != 0 && p->stepnum != 0 && p->stepnum <= 7 && p->speed != 0;
+}
+
+// JointData::SetValue: 내보내는 값은 0..4095 로 잘린다.
+static unsigned short set_value(int v) {
+  if (v < 0) return 0;
+  if (v >= 4095) return 4095;
+  return (unsigned short)v;
+}
+
 static int action_start(Action* a, int index) {
-  if (!load_page(index, &a->play)) return 0;
-  if (a->play.repeat == 0 || a->play.stepnum == 0) return 0;
+  if (index < 1 || a->playing) return 0;        // 펌웨어: 0번 쪽과 재생 중 시작은 거부.
+  Page p;
+  if (!load_page(index, &p) || !playable(&p)) return 0;
+  a->play = p;
   a->index = index; a->first = 1; a->playing = 1;
   return 1;
 }
@@ -99,25 +115,25 @@ static void action_process(Action* a) {
     if (a->section != PAUSE_SECTION) {
       for (int id = 1; id < NJ; id++) {
         if (a->moving[id] == 0) {
-          a->value[id] = a->start[id];
+          a->value[id] = set_value(a->start[id]);
         } else if (a->section == PRE_SECTION) {
           short n = (short)(((long)(a->mainSpeed[id] - a->lastOut[id]) * a->unitCount) / a->unitNum);
           a->goalSpeed[id] = (short)(a->lastOut[id] + n);
           a->accelAngle[id] = (short)((((long)(a->lastOut[id] + (n >> 1)) * a->unitCount * 144) / 15) >> 9);
-          a->value[id] = (unsigned short)(a->start[id] + a->accelAngle[id]);
+          a->value[id] = set_value(a->start[id] + a->accelAngle[id]);
         } else if (a->section == MAIN_SECTION) {
-          a->value[id] = (unsigned short)(a->start[id] + (short)(((long)a->mainAngle[id] * a->unitCount) / a->unitNum));
+          a->value[id] = set_value(a->start[id] + (short)(((long)a->mainAngle[id] * a->unitCount) / a->unitNum));
           a->goalSpeed[id] = a->mainSpeed[id];
         } else {                                  // POST_SECTION
           if (a->unitCount == (a->unitNum - 1)) {
-            a->value[id] = a->target[id];
+            a->value[id] = set_value(a->target[id]);
           } else if (a->finishType[id] == ZERO_FINISH) {
             short n = (short)(((long)(0 - a->lastOut[id]) * a->unitCount) / a->unitNum);
             a->goalSpeed[id] = (short)(a->lastOut[id] + n);
-            a->value[id] = (unsigned short)(a->start[id] +
+            a->value[id] = set_value(a->start[id] +
                 (short)((((long)(a->lastOut[id] + (n >> 1)) * a->unitCount * 144) / 15) >> 9));
           } else {
-            a->value[id] = (unsigned short)(a->start[id] + (short)(((long)a->mainAngle[id] * a->unitCount) / a->unitNum));
+            a->value[id] = set_value(a->start[id] + (short)(((long)a->mainAngle[id] * a->unitCount) / a->unitNum));
             a->goalSpeed[id] = a->mainSpeed[id];
           }
         }
@@ -172,7 +188,7 @@ static void action_process(Action* a) {
     else {
       if (a->index != a->nextPage) load_page(a->nextPage, &a->next);
       else a->next = a->play;
-      if (a->next.repeat == 0 || a->next.stepnum == 0) a->finished = 1;
+      if (!playable(&a->next)) a->finished = 1;
     }
   }
 
@@ -200,7 +216,7 @@ static void action_process(Action* a) {
     int same = (prev < cur && cur < nxt) || (prev > cur && cur > nxt);
     a->finishType[id] = (!same || a->pauseTime || a->finished) ? ZERO_FINISH : NONE_ZERO_FINISH;
 
-    if (a->play.schedule != TIME_BASE_SCHEDULE) {
+    if (a->play.schedule == SPEED_BASE_SCHEDULE) {   // 펌웨어: 0 일 때만. 그 밖의 값은 최대각 0 으로 남는다.
       unsigned short t = (unsigned short)(a->moving[id] < 0 ? -a->moving[id] : a->moving[id]);
       if (t > maxAngle) maxAngle = t;
     }
@@ -227,10 +243,11 @@ static void action_process(Action* a) {
   for (int id = 1; id < NJ; id++) {
     long startSpeed = (long)a->lastOut[id] * (long)pre;
     long movingScaled = (((long)a->moving[id]) * 2560L) / 12;
-    long v = (movingScaled - startSpeed) / (a->finishType[id] == ZERO_FINISH ? div2 : div1);
+    // 펌웨어는 short 로 먼저 줄인 뒤 ±1023 으로 자른다(순서가 바뀌면 큰 값에서 부호가 달라진다).
+    short v = (short)((movingScaled - startSpeed) / (a->finishType[id] == ZERO_FINISH ? div2 : div1));
     if (v > 1023) v = 1023;
     if (v < -1023) v = -1023;
-    a->mainSpeed[id] = (short)v;
+    a->mainSpeed[id] = v;
   }
   a->unitNum = a->accelStep;
 }
@@ -252,7 +269,7 @@ typedef struct {
 
 // --seed: 모델 값을 실제 로봇에서 있을 법한 범위로 흔든다(결정적 난수).
 //   바닥 마찰 ×0.5~1.0, 관절 영점 ±2.9°, 링크 질량 ×0.9~1.1, 위치 게인 ×0.8~1.25,
-//   감쇠 ×0.8~1.25, 토크 한계 ×0.92~1.0(배터리가 내려간 쪽). 범위의 앞 셋은 OP3 축구 논문의 것.
+//   감쇠 ×0.8~1.25, 토크 한계 ×0.92~1.0(배터리가 내려간 쪽). 마찰과 ±2.9° 는 OP3 축구 논문의 것, 나머지는 어림.
 static unsigned long long g_rng;
 static double g_offset[NJ];                  // 관절 영점 오차(rad) — 목표에 더해진다.
 static double rnd(double lo, double hi) {
@@ -337,7 +354,7 @@ static void tick(const mjModel* m, mjData* d, const Action* a, int torso, Stats*
 }
 
 int main(int argc, char** argv) {
-  if (argc < 4) { fprintf(stderr, "usage: motiontest scene.xml motion.bin stand|prone|supine page...\n"); return 2; }
+  if (argc < 4) { fprintf(stderr, "usage: motiontest scene.xml motion.bin stand|prone|supine [page...] [options]\n(옵션은 이 파일 머리의 설명 참고)\n"); return 2; }
   int trace = 0, posePage = 9, pages[64], npages = 0;
   double forceOverride = 0;
   unsigned long long seed = 0;
@@ -366,6 +383,13 @@ int main(int argc, char** argv) {
   mjModel* m = mj_loadXML(argv[1], NULL, err, sizeof err);
   if (!m) { fprintf(stderr, "load error: %s\n", err); return 1; }
   if (dt > 0) m->opt.timestep = dt;
+  {                                                // 8 ms 틱이 시뮬 스텝의 정수배여야 한다.
+    double r = 0.008 / m->opt.timestep;
+    if (!(m->opt.timestep > 0) || !isfinite(r) || r < 0.5 || r > 1000 || fabs(r - round(r)) > 1e-6) {
+      fprintf(stderr, "시간 간격 %g 초는 쓸 수 없다: 8 ms 를 나누어 떨어지게 해야 한다\n", m->opt.timestep);
+      return 2;
+    }
+  }
   mjData* d = mj_makeData(m);
   int torso = mj_name2id(m, mjOBJ_BODY, "body_link");
   for (int id = 1; id < NJ; id++) g_kp0[id] = m->actuator_gainprm[mjNGAIN * (id - 1)];
@@ -460,8 +484,9 @@ int main(int argc, char** argv) {
     while (a.playing && guard++ < 20000) {
       action_process(&a);
       for (int id = 1; id < NJ; id++) {
-        unsigned char b[3] = { (unsigned char)(a.value[id] & 0xff), (unsigned char)(a.value[id] >> 8), (unsigned char)a.pgain[id] };
-        for (int k = 0; k < 3; k++) { hash ^= b[k]; hash *= 1099511628211ULL; }
+        unsigned char b[4] = { (unsigned char)(a.value[id] & 0xff), (unsigned char)(a.value[id] >> 8),
+                               (unsigned char)(a.pgain[id] & 0xff), (unsigned char)(a.pgain[id] >> 8) };
+        for (int k = 0; k < 4; k++) { hash ^= b[k]; hash *= 1099511628211ULL; }
       }
       tick(m, d, &a, torso, &st, trace);
     }

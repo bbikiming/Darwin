@@ -4,6 +4,7 @@
 //! 접근 함수만 쓰고, 배열은 길이를 아는 슬라이스로 감싸 내준다.
 
 use std::ffi::{c_char, c_double, c_int, c_long, CStr, CString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -19,6 +20,7 @@ extern "C" {
     fn fmj_nu(h: *const RawHandle) -> c_int;
     fn fmj_nq(h: *const RawHandle) -> c_int;
     fn fmj_nbody(h: *const RawHandle) -> c_int;
+    fn fmj_has_free_root(h: *const RawHandle) -> c_int;
     fn fmj_timestep(h: *const RawHandle) -> c_double;
     fn fmj_set_timestep(h: *mut RawHandle, dt: c_double);
     fn fmj_time(h: *const RawHandle) -> c_double;
@@ -75,8 +77,8 @@ unsafe impl Send for Engine {}
 impl Engine {
     /// MJCF(XML) 파일을 싣는다.
     pub fn load(path: &Path) -> Result<Self, SimError> {
-        let c_path =
-            CString::new(path.to_string_lossy().as_bytes()).map_err(|_| SimError::BadPath)?;
+        // 경로는 바이트 그대로 넘긴다(UTF-8 이 아닌 이름도 바뀌지 않게).
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| SimError::BadPath)?;
         let mut err = [0 as c_char; 1000];
         // SAFETY: 두 포인터 모두 호출 동안 살아 있고, err 는 넘긴 길이만큼의 버퍼다.
         let raw = unsafe { fmj_load(c_path.as_ptr(), err.as_mut_ptr(), err.len() as c_int) };
@@ -120,9 +122,18 @@ impl Engine {
         unsafe { fmj_timestep(self.handle.as_ptr()) }
     }
 
-    /// 시뮬 시간 간격을 바꾼다.
-    pub fn set_timestep(&mut self, dt: f64) {
+    /// 시뮬 시간 간격을 바꾼다. 양의 유한한 값이 아니면 거부한다.
+    pub fn set_timestep(&mut self, dt: f64) -> Result<(), SimError> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(SimError::Model(format!("시간 간격 {dt} 초는 쓸 수 없다")));
+        }
         unsafe { fmj_set_timestep(self.handle.as_ptr(), dt) }
+        Ok(())
+    }
+
+    /// 뿌리가 자유 관절인가. 참이면 `qpos` 의 앞 7개가 몸통의 위치(3)+쿼터니언(4)이다.
+    pub fn has_free_root(&self) -> bool {
+        unsafe { fmj_has_free_root(self.handle.as_ptr()) != 0 }
     }
 
     /// 시뮬 시각(초).
@@ -142,7 +153,12 @@ impl Engine {
 
     /// `n` 스텝 진행한다.
     pub fn step(&mut self, n: u32) {
-        unsafe { fmj_step(self.handle.as_ptr(), n as c_int) }
+        let mut left = n;
+        while left > 0 {
+            let chunk = left.min(1 << 20);
+            unsafe { fmj_step(self.handle.as_ptr(), chunk as c_int) }
+            left -= chunk;
+        }
     }
 
     /// 일반화 좌표. 자유 관절이 있으면 앞 7개가 위치(3)+쿼터니언(4, w x y z)이다.

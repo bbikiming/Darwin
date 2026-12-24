@@ -120,6 +120,25 @@ struct Runner {
     /// 모델에 적힌 게인. 페이지의 slope 로 정해지는 P 게인(기본 32)에 비례해 바꾼다.
     base_kp: [f64; NUM_JOINT_SLOTS],
     qpos_index: [usize; NUM_JOINT_SLOTS],
+    /// 8 ms 틱 하나에 들어가는 시뮬 스텝 수.
+    substeps: u32,
+}
+
+/// 8 ms 틱이 시뮬 스텝의 정수배인지 확인하고 그 배수를 준다. 아니면(0, 음수, NaN, 8 ms 초과,
+/// 나누어 떨어지지 않음) 시간이 어긋나거나 시뮬이 돌지 않으므로 거부한다.
+fn substeps_per_tick(dt: f64) -> Result<u32, SimError> {
+    let ratio = TICK_SECONDS / dt;
+    let usable = dt.is_finite()
+        && dt > 0.0
+        && ratio.is_finite()
+        && (0.5..=1000.0).contains(&ratio)
+        && (ratio - ratio.round()).abs() <= 1e-6;
+    if !usable {
+        return Err(SimError::Model(format!(
+            "시간 간격 {dt} 초는 쓸 수 없다: 8 ms 를 나누어 떨어지게 해야 한다"
+        )));
+    }
+    Ok(ratio.round() as u32)
 }
 
 impl Runner {
@@ -165,8 +184,7 @@ impl Runner {
         st.ticks += 1;
 
         let dt = self.engine.timestep();
-        let substeps = (TICK_SECONDS / dt).round() as u32;
-        for _ in 0..substeps {
+        for _ in 0..self.substeps {
             self.engine.step(1);
             let tilt = self.tilt_deg();
             let mut max_force = 0.0f64;
@@ -223,6 +241,10 @@ pub fn run_reference(
             engine.actuator_count()
         )));
     }
+    if !engine.has_free_root() {
+        return Err(SimError::Model("뿌리가 자유 관절이 아니다".into()));
+    }
+    let substeps = substeps_per_tick(engine.timestep())?;
     let torso = engine.body_id("body_link")?;
     let mut base_kp = [0.0; NUM_JOINT_SLOTS];
     let mut qpos_index = [0usize; NUM_JOINT_SLOTS];
@@ -237,6 +259,7 @@ pub fn run_reference(
         torso,
         base_kp,
         qpos_index,
+        substeps,
     };
     let mut player = ActionPlayer::new(motion_bin).ok_or_else(|| {
         SimError::Motion("motion_4096.bin 의 크기가 131072 바이트가 아니다".into())
@@ -290,7 +313,8 @@ pub fn run_reference(
                 for byte in [
                     (value & 0xff) as u8,
                     (value >> 8) as u8,
-                    player.p_gain[id] as u8,
+                    (player.p_gain[id] & 0xff) as u8,
+                    (player.p_gain[id] >> 8) as u8,
                 ] {
                     hash ^= u64::from(byte);
                     hash = hash.wrapping_mul(0x0000_0100_0000_01b3);

@@ -1,5 +1,5 @@
 <!-- 생성 파일: scripts/sim/gen_op2_mjcf.py. 직접 고치지 말 것. -->
-<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터는 OP3 논문 값. -->
+<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터 게인·마찰은 OP3 논문 값, 토크·감쇠는 MX-28 사양. -->
 <mujoco model="robotis_op2">
   <compiler angle="radian" meshdir="../../vendor/robotis-op2-common/meshes" autolimits="true"/>
   <option timestep="0.002"/>

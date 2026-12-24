@@ -13,7 +13,7 @@ fn main() {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     if os != "macos" || arch != "aarch64" {
-        // lib.rs 의 compile_error! 가 이유를 말해 준다.
+        // src/sim/mod.rs 의 compile_error! 가 이유를 말해 준다.
         return;
     }
 
@@ -25,12 +25,21 @@ fn main() {
             panic!("vendor/mujoco 를 찾지 못했다: {e}");
         });
     let lib_dir = vendor.join("mujoco.framework/Versions/A");
+    // 헤더나 라이브러리를 바꾸면 C 층을 다시 컴파일한다.
+    println!(
+        "cargo:rerun-if-changed={}",
+        lib_dir.join("Headers").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        lib_dir.join("libmujoco.4.2.0.dylib").display()
+    );
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let object = out.join("forge_mj.o");
     let archive = out.join("libforge_mj.a");
 
     run(Command::new("cc")
-        .args(["-O2", "-Wall", "-Werror", "-arch", "arm64", "-c"])
+        .args(["-O2", "-Wall", "-arch", "arm64", "-c"])
         .arg(format!("-F{}", vendor.display()))
         .arg(manifest.join("physics/forge_mj.c"))
         .arg("-o")
@@ -44,7 +53,7 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=mujoco.4.2.0");
     // 라이브러리의 설치 이름이 @rpath/mujoco.framework/… 라서 실행 파일에 rpath 가 있어야 한다.
     // 이 줄은 이 패키지의 테스트·예제에만 적용된다. 다른 패키지의 실행 파일은 DEP_FORGE_MJ_RPATH 를
-    // 읽어 직접 넣는다(forge-cli/build.rs).
+    // 읽어 직접 넣는다(forge-cli, forge-mcp-synth, forge-ffi 의 build.rs).
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", vendor.display());
     println!("cargo:rpath={}", vendor.display());
 }

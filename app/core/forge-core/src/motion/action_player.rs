@@ -21,6 +21,14 @@ pub const MAX_STEPS: usize = 7;
 pub const TICK_SECONDS: f64 = 0.008;
 
 const TIME_BASE_SCHEDULE: u8 = 0x0a;
+const SPEED_BASE_SCHEDULE: u8 = 0;
+/// 서보 값의 상한. 펌웨어 `JointData::SetValue` 가 내보내는 값을 0..=4095 로 자른다.
+const MAX_VALUE: i64 = 4095;
+
+/// 펌웨어 `JointData::SetValue`: 범위를 벗어난 값은 끝값으로 자른다.
+fn set_value(value: i64) -> u16 {
+    value.clamp(0, MAX_VALUE) as u16
+}
 const INVALID_BIT: u16 = 0x4000;
 const POSITION_SLOTS: usize = 31;
 
@@ -185,9 +193,8 @@ impl<'a> ActionPlayer<'a> {
 
     /// 페이지 하나를 읽는다. 범위 밖이거나 체크섬이 틀리면 `None`.
     pub fn page(&self, index: usize) -> Option<ActionPage> {
-        let raw = self
-            .bin
-            .get(index * PAGE_SIZE_BYTES..(index + 1) * PAGE_SIZE_BYTES)?;
+        let begin = index.checked_mul(PAGE_SIZE_BYTES)?;
+        let raw = self.bin.get(begin..begin.checked_add(PAGE_SIZE_BYTES)?)?;
         ActionPage::decode(raw)
     }
 
@@ -197,7 +204,11 @@ impl<'a> ActionPlayer<'a> {
     }
 
     /// 페이지 재생을 시작한다. 재생할 수 없는 페이지면 `false` 이고 상태는 그대로다.
+    /// 펌웨어처럼 0번 쪽과 재생 도중의 시작은 받지 않는다.
     pub fn start(&mut self, index: usize) -> bool {
+        if index == 0 || self.playing {
+            return false;
+        }
         match self.page(index) {
             Some(page) if page.is_playable() => {
                 self.play = Some(page);
@@ -269,7 +280,7 @@ impl<'a> ActionPlayer<'a> {
             let start = i64::from(self.start[id]);
             let last = i64::from(self.last_out[id]);
             if self.moving[id] == 0 {
-                self.values[id] = self.start[id];
+                self.values[id] = set_value(i64::from(self.start[id]));
             } else {
                 match self.section {
                     Section::Pre => {
@@ -277,25 +288,25 @@ impl<'a> ActionPlayer<'a> {
                         self.goal_speed[id] = (last + i64::from(n)) as i16;
                         self.accel_angle[id] =
                             ((((last + i64::from(n >> 1)) * count * 144) / 15) >> 9) as i16;
-                        self.values[id] = (start + i64::from(self.accel_angle[id])) as u16;
+                        self.values[id] = set_value(start + i64::from(self.accel_angle[id]));
                     }
                     Section::Main => {
                         let delta = ((i64::from(self.main_angle[id]) * count) / num) as i16;
-                        self.values[id] = (start + i64::from(delta)) as u16;
+                        self.values[id] = set_value(start + i64::from(delta));
                         self.goal_speed[id] = self.main_speed[id];
                     }
                     Section::Post | Section::Pause => {
                         if count == num - 1 {
-                            self.values[id] = self.target[id];
+                            self.values[id] = set_value(i64::from(self.target[id]));
                         } else if self.zero_finish[id] {
                             let n = (((-last) * count) / num) as i16;
                             self.goal_speed[id] = (last + i64::from(n)) as i16;
                             let delta =
                                 ((((last + i64::from(n >> 1)) * count * 144) / 15) >> 9) as i16;
-                            self.values[id] = (start + i64::from(delta)) as u16;
+                            self.values[id] = set_value(start + i64::from(delta));
                         } else {
                             let delta = ((i64::from(self.main_angle[id]) * count) / num) as i16;
-                            self.values[id] = (start + i64::from(delta)) as u16;
+                            self.values[id] = set_value(start + i64::from(delta));
                             self.goal_speed[id] = self.main_speed[id];
                         }
                     }
@@ -444,7 +455,9 @@ impl<'a> ActionPlayer<'a> {
                 || (previous > current && current > upcoming);
             self.zero_finish[id] = !same_direction || self.pause_time != 0 || self.finished;
 
-            if play.schedule != TIME_BASE_SCHEDULE {
+            // 펌웨어: 스케줄이 0(속도 기준)일 때만 최대각을 잰다. 0 도 0x0a 도 아닌 값이면
+            // 최대각이 0 으로 남아 그 스텝은 움직이지 않는다.
+            if play.schedule == SPEED_BASE_SCHEDULE {
                 max_angle = max_angle.max(self.moving[id].unsigned_abs());
             }
         }
@@ -480,7 +493,9 @@ impl<'a> ActionPlayer<'a> {
             } else {
                 divider_through
             };
-            self.main_speed[id] = ((moving - start_speed) / divider).clamp(-1023, 1023) as i16;
+            // 펌웨어는 short 로 먼저 줄인 뒤 ±1023 으로 자른다. 순서를 바꾸면 몫이 16비트를
+            // 넘을 때(짧은 시간에 큰 각도) 부호가 달라진다.
+            self.main_speed[id] = (((moving - start_speed) / divider) as i16).clamp(-1023, 1023);
         }
         self.unit_num = self.accel_step;
         self.play = Some(play);
@@ -508,6 +523,77 @@ mod tests {
     #[test]
     fn rejects_wrong_file_size() {
         assert!(ActionPlayer::new(&[0u8; 100]).is_none());
+    }
+
+    /// 시험용 한 쪽짜리 모션 파일: 1번 쪽에 스텝 하나, 관절 1 만 `target` 으로 간다.
+    fn one_step_file(schedule: u8, speed: u8, accel: u8, time: u8, target: u16) -> Vec<u8> {
+        let mut bin = vec![0u8; FILE_SIZE_BYTES];
+        let page = &mut bin[PAGE_SIZE_BYTES..2 * PAGE_SIZE_BYTES];
+        page[15] = 1; // repeat
+        page[16] = schedule;
+        page[20] = 1; // stepnum
+        page[22] = speed;
+        page[24] = accel;
+        for slope in &mut page[32..63] {
+            *slope = 0x55;
+        }
+        for id in 0..31 {
+            let value = if id == 1 { target } else { 2048 };
+            page[64 + 2 * id] = (value & 0xff) as u8;
+            page[64 + 2 * id + 1] = (value >> 8) as u8;
+        }
+        page[64 + 63] = time;
+        let sum: u32 = page.iter().map(|b| u32::from(*b)).sum();
+        page[31] = (0xffu32.wrapping_sub(sum) & 0xff) as u8;
+        bin
+    }
+
+    fn play(bin: &[u8]) -> Vec<u16> {
+        let mut player = ActionPlayer::new(bin).expect("file size");
+        assert!(player.start(1));
+        let mut out = Vec::new();
+        while player.is_playing() && out.len() < 5000 {
+            player.process();
+            out.push(player.values[1]);
+        }
+        out
+    }
+
+    #[test]
+    fn start_rejects_page_zero_and_restart_while_playing() {
+        let bin = one_step_file(TIME_BASE_SCHEDULE, 32, 32, 50, 3000);
+        let mut player = ActionPlayer::new(&bin).expect("file size");
+        assert!(!player.start(0));
+        assert!(!player.start(256));
+        assert!(!player.start(usize::MAX));
+        assert!(player.start(1));
+        assert!(!player.start(1), "재생 중에는 다시 시작할 수 없다");
+    }
+
+    #[test]
+    fn output_is_clamped_like_firmware_set_value() {
+        // 0x2800: 토크 끄기 비트가 섞인 값. 펌웨어는 내보낼 때 4095 로 자른다.
+        let out = play(&one_step_file(TIME_BASE_SCHEDULE, 32, 32, 50, 0x2800));
+        assert!(out.iter().all(|v| *v <= 4095), "max {:?}", out.iter().max());
+        assert_eq!(out.last().copied(), Some(4095));
+    }
+
+    #[test]
+    fn unknown_schedule_does_not_move() {
+        // 스케줄이 0 도 0x0a 도 아니면 펌웨어는 최대각을 재지 않아 그 스텝이 움직이지 않는다.
+        let out = play(&one_step_file(1, 32, 32, 50, 3000));
+        assert!(out.len() < 10, "ticks {}", out.len());
+        // 마지막 틱만 목표로 건너뛴다(구간 끝의 "목표값 대입").
+        assert!(out[..out.len() - 1].iter().all(|v| *v == 2048), "{out:?}");
+    }
+
+    #[test]
+    fn main_speed_wraps_to_16_bits_before_clamping() {
+        // 3틱에 2047 을 가라는 무리한 요구: 몫 54586 이 short 로 줄며 음수(-10950)가 되고
+        // -1023 으로 잘린다. 그래서 펌웨어는 처음에 반대쪽으로 움직인다.
+        let out = play(&one_step_file(TIME_BASE_SCHEDULE, 32, 32, 3, 4095));
+        // 검수 때 펌웨어 식을 따로 옮긴 모형이 낸 값과 같다.
+        assert_eq!(out[..6], [2048, 2038, 2038, 4095, 4095, 4085]);
     }
 
     #[test]

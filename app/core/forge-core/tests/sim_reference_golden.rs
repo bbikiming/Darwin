@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use forge_core::sim::{run_reference, StartPose};
+use forge_core::sim::{run_reference, Engine, StartPose};
 
 const GOLDEN: &str = include_str!("data/op2_reference_golden.txt");
 
@@ -134,4 +134,70 @@ fn rejects_missing_model_and_bad_motion_file() {
         &[1]
     )
     .is_err());
+}
+
+/// 메시 없이 만든 작은 모델: 자유 관절 몸통 + 경첩 20개 + 위치 액추에이터 20개.
+fn tiny_model(name: &str, timestep: &str, actuator: &str) -> PathBuf {
+    let mut joints = String::new();
+    let mut actuators = String::new();
+    for i in 0..20 {
+        joints += &format!(
+            r#"<body pos="0 0 {z}"><joint name="j{i}" axis="0 1 0"/><geom size="0.01"/></body>"#,
+            z = 0.02 * f64::from(i + 1)
+        );
+        actuators += &actuator.replace("{i}", &i.to_string());
+    }
+    let xml = format!(
+        r#"<mujoco><option timestep="{timestep}"/><worldbody><geom type="plane" size="1 1 0.1"/>
+<body name="body_link" pos="0 0 0.5"><freejoint/><geom size="0.05"/>{joints}</body></worldbody>
+<actuator>{actuators}</actuator></mujoco>"#
+    );
+    let path =
+        std::env::temp_dir().join(format!("forge-sim-test-{}-{name}.xml", std::process::id()));
+    std::fs::write(&path, xml).expect("write model");
+    path
+}
+
+const POSITION: &str = r#"<position joint="j{i}" kp="5" ctrlrange="-1 1"/>"#;
+
+#[test]
+fn rejects_timesteps_that_do_not_divide_the_8ms_tick() {
+    let bin = std::fs::read(repo(
+        "research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin",
+    ))
+    .expect("official motion file");
+    // 0 은 예전에 끝나지 않는 반복을, 0.02 는 "한 스텝도 돌지 않은 결과"를 냈다.
+    for dt in ["0", "0.02", "0.003", "-0.002"] {
+        let model = tiny_model(&format!("dt{dt}"), dt, POSITION);
+        let result = run_reference(&model, &bin, StartPose::Stand, &[9]);
+        let _ = std::fs::remove_file(&model);
+        assert!(result.is_err(), "timestep {dt} 는 거부해야 한다");
+    }
+    // 같은 모델이라도 8 ms 를 나누는 간격이면 돈다.
+    let model = tiny_model("dt-ok", "0.004", POSITION);
+    let result = run_reference(&model, &bin, StartPose::Stand, &[9]);
+    let _ = std::fs::remove_file(&model);
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[test]
+fn rejects_models_whose_control_and_actuator_counts_differ() {
+    // PID 액추에이터는 제어 입력이 둘이라 배열 길이가 어긋난다. 싣는 단계에서 거부해야 한다.
+    let pid = r#"<general joint="j{i}" gaintype="pid" biastype="affine" gainprm="0 10 1"/>"#;
+    let model = tiny_model("pid", "0.002", pid);
+    let result = Engine::load(&model);
+    let _ = std::fs::remove_file(&model);
+    assert!(result.is_err());
+}
+
+#[test]
+fn engine_rejects_bad_timestep_and_handles_large_step_counts() {
+    let mut engine = Engine::load(&repo("models/op2/scene.xml")).expect("model");
+    assert!(engine.set_timestep(0.0).is_err());
+    assert!(engine.set_timestep(f64::NAN).is_err());
+    assert!(engine.set_timestep(-1.0).is_err());
+    assert!(engine.set_timestep(0.001).is_ok());
+    engine.step(8);
+    assert!((engine.time() - 0.008).abs() < 1e-12);
+    assert!(engine.has_free_root());
 }

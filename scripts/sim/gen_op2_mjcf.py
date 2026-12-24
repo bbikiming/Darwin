@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 
 # 관절 범위(±deg). 출발점은 CORE/forge-core/src/joint/state.rs 의 소프트 한계이고,
 # 공식 motion_4096.bin 이 실제로 쓰는 범위를 덮도록 세 관절을 넓혔다(주석의 값이 공식 모션의 최대):
-#   hip_pitch 90 → 110 (기립 10·11 이 101°), hip_roll 45 → 65 (page 18 이 59°),
+#   hip_pitch 90 → 110 (기립 10 이 101°), hip_roll 45 → 65 (page 18 이 59°),
 #   head_tilt 45 → 50 (page 24·25 가 46°).
 # 측정한 기구 한계가 아니다. URDF 의 일괄 ±150° 는 쓰지 않는다.
 SOFT_LIMIT_DEG = [
@@ -85,7 +85,7 @@ def stl_vertices(path, scale, pos, quat):
             for v in raw]
 
 
-# 발바닥 판 두께. 메시의 발바닥은 평면(0.2 mm 이내)이고 그 위 2~3 mm 가 판이다.
+# 발바닥 판 두께. 메시의 발바닥은 평면(0.2 mm 이내)이고 그 위 2 mm 가 판이다(상자는 3 mm).
 SOLE_THICKNESS = 0.003
 MESH_DIR = "../../vendor/robotis-op2-common/meshes"      # op2.xml 기준 상대 경로
 
@@ -94,7 +94,7 @@ def sole_box(vertices):
     """발 메시의 가장 낮은 면에 맞춘 상자 (pos, half-size). 바닥과의 접촉은 이 상자가 맡는다.
 
     메시 볼록 껍질을 바닥에 대면 접촉점이 실제 모서리보다 최대 9 mm 안쪽에 잡히고 좌우가 달랐다
-    (2026-12-24 측정). 상자는 네 모서리에서 정확히 닿는다.
+    (2026-12-24 측정). 상자는 바닥면의 외접 직사각형이라 둥근 모서리에서 실제보다 3~5 mm 넓다.
     """
     zmin = min(v[2] for v in vertices)
     bottom = [v for v in vertices if v[2] < zmin + 0.0002]
@@ -112,7 +112,7 @@ def limit_for(joint):
 
 
 # 자기충돌에서 빼는 쌍 — 구조상 이웃(부모-자식은 MuJoCo 가 알아서 빼고, 조부모-손자는 생성기가 뺀다)
-# 말고도 껍질이 겹치는 쌍. 근거는 공식 motion_4096.bin 전체를 자세만 넣어 훑은 최소 거리다
+# 말고도 껍질이 겹치는 쌍. 근거는 공식 motion_4096.bin 의 시나리오 쪽을 자세만 넣어 훑은 최소 거리다
 # (motiontest --scan). 실제 로봇에서 걸리지 않는 동작에서 볼록 껍질이 5 mm 넘게 겹치면,
 # 그 겹침은 껍질이 실제 부품보다 부푼 탓으로 보고 뺀다. 좌우 중 깊은 쪽 값을 적었다.
 #   hip_roll ↔ ank_pitch : −17.1 mm (물구나무 17, 무릎을 완전히 접을 때)
@@ -122,7 +122,11 @@ MEASURED_EXCLUDES = [("{s}_hip_roll_link", "{s}_ank_pitch_link"), ("body_link", 
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    raw = sys.argv[1:]
+    if "--base-z" in raw:                         # 값까지 함께 걷어 낸다.
+        k = raw.index("--base-z")
+        raw = raw[:k] + raw[k + 2:]
+    args = [a for a in raw if not a.startswith("--")]
     base_z = 0.3417
     if "--base-z" in sys.argv:
         base_z = float(sys.argv[sys.argv.index("--base-z") + 1])
@@ -194,7 +198,7 @@ def main():
         raise SystemExit(f"joint set mismatch: {sorted(set(joints) ^ set(JOINT_ORDER))}")
 
     out = ['<!-- 생성 파일: scripts/sim/gen_op2_mjcf.py. 직접 고치지 말 것. -->',
-           '<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터는 OP3 논문 값. -->',
+           '<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터 게인·마찰은 OP3 논문 값, 토크·감쇠는 MX-28 사양. -->',
            '<mujoco model="robotis_op2">',
            f'  <compiler angle="radian" meshdir="{MESH_DIR}" autolimits="true"/>',
            '  <option timestep="0.002"/>',
