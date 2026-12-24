@@ -410,6 +410,15 @@ public enum CommandCatalog {
                 action: .switchSection("motion")
             ),
             CommandEntry(
+                id: "section-learn",
+                title: "모션 학습으로 이동",
+                subtitle: "공식 동작을 시뮬레이션에서 다듬고 3D 로 움직임을 봐요",
+                icon: "brain.head.profile",
+                keywords: ["learn", "학습", "시뮬", "simulation", "ai"],
+                shortcut: "⌘0",
+                action: .switchSection("learn")
+            ),
+            CommandEntry(
                 id: "section-walk",
                 title: "걷기 실험실로 이동",
                 subtitle: "걸음 폭과 회전을 슬라이더로 바꿔보고 발 자취를 봐요",

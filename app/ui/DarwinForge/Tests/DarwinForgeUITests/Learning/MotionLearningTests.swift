@@ -1,0 +1,337 @@
+import ForgeCore
+import SceneKit
+import XCTest
+@testable import DarwinForgeUI
+
+/// 모션 학습 화면: 상태 전이(가짜 엔진), 몸통 자세의 좌표 변환, 문장·그래프·재생 시계.
+@MainActor
+final class MotionLearningTests: XCTestCase {
+
+    private let assets = MotionSimAssets(model: URL(fileURLWithPath: "/tmp/scene.xml"),
+                                         motions: URL(fileURLWithPath: "/tmp/motion.bin"))
+
+    private nonisolated static let task = MotionLearnTask(page: 12, start: "stand", pages: [9, 12], steps: 2,
+                                              joints: [7, 8], dims: 4, inReferenceSet: true)
+
+    private nonisolated static func evaluation(passed: Int, total: Int = 60, tilt: Double = 30) -> MotionLearnEvaluation {
+        MotionLearnEvaluation(cost: 50, total: total, passed: passed, meanSaturatedSeconds: 0.5,
+                              meanMaxTiltDeg: tilt, meanMaxTorque: 2)
+    }
+
+    private nonisolated static func frame(_ i: Int, marker: Double = 0) -> MotionSimFrame {
+        MotionSimFrame(time: Double(i) * 0.032, page: i == 0 ? 0 : 12,
+                       joints: [Double](repeating: 2048 + marker, count: 20),
+                       position: SIMD3(0, 0, 0.34), rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+    }
+
+    private nonisolated static func trajectory(marker: Double = 0, passed: Bool = true) -> MotionSimTrajectory {
+        MotionSimTrajectory(passed: passed, pages: [], task: task, frameSeconds: 0.032,
+                            frames: (0..<10).map { frame($0, marker: marker) })
+    }
+
+    private nonisolated static func step(_ generation: Int, improved: Bool, best: Double) -> MotionLearnStep {
+        MotionLearnStep(generation: generation, centerCost: best + 5, bestCost: best, baselineCost: 100,
+                        improved: improved, sigma: 2, passRate: 0.8,
+                        bestOffsetsDeg: improved ? [1, -2, 3, 0.5] : [], state: "s\(generation)")
+    }
+
+    /// 2세대째에만 나아지는 가짜 엔진.
+    private func backend(improveAt: Set<Int> = [2], failStep: Bool = false,
+                         after: Int = 58) -> MotionLearningBackend {
+        MotionLearningBackend(
+            start: { config, _ in
+                XCTAssertEqual(config.page, 12)
+                return MotionLearnStart(task: Self.task, baseline: Self.evaluation(passed: 10, total: 13),
+                                        bestCost: 100, state: "s0")
+            },
+            step: { state, _ in
+                if failStep { throw MotionSimError.failed("상태가 깨졌다") }
+                Thread.sleep(forTimeInterval: 0.002)   // 실제 엔진처럼 세대에 시간이 든다
+                let generation = (Int(state.dropFirst()) ?? 0) + 1
+                return Self.step(generation, improved: improveAt.contains(generation),
+                                 best: improveAt.contains(generation) ? 40 : 100)
+            },
+            evaluate: { _, offsets, seeds, _ in
+                XCTAssertEqual(seeds, MotionLearningController.validationSeeds)
+                return offsets.allSatisfy { $0 == 0 } ? Self.evaluation(passed: 44) : Self.evaluation(passed: after, tilt: 20)
+            },
+            trajectory: { _, offsets, _ in Self.trajectory(marker: offsets == nil ? 0 : 7) })
+    }
+
+    private func wait(_ controller: MotionLearningController,
+                      until done: (MotionLearningController) -> Bool) async throws {
+        for _ in 0..<600 {
+            if done(controller) { return }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("끝나지 않음 — phase \(controller.phase)")
+    }
+
+    private func finished(_ controller: MotionLearningController) -> Bool {
+        if case .finished = controller.phase { return true }
+        if case .failed = controller.phase { return true }
+        return false
+    }
+
+    // MARK: 상태 전이
+
+    func testFullRunPublishesHistoryTrajectoriesAndValidation() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets }, backend: backend())
+        controller.generations = 5
+        controller.start()
+        XCTAssertEqual(controller.phase, .preparing)
+        try await wait(controller, until: finished)
+
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(controller.history.map(\.generation), [1, 2, 3, 4, 5])
+        XCTAssertEqual(controller.task, Self.task)
+        XCTAssertEqual(controller.baseline?.passed, 10)
+        XCTAssertEqual(controller.bestOffsets, [1, -2, 3, 0.5])
+        XCTAssertEqual(controller.referenceTrajectory?.frames.first?.joints.first, 2048)
+        XCTAssertEqual(controller.learnedTrajectory?.frames.first?.joints.first, 2055)
+        XCTAssertEqual(controller.track, .learned, "나아지면 학습 결과로 넘어가 보여 준다")
+        XCTAssertEqual(controller.validation?.before.passed, 44)
+        XCTAssertEqual(controller.validation?.after.passed, 58)
+        XCTAssertEqual(controller.progress, 1)
+    }
+
+    func testNoImprovementSkipsValidation() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: backend(improveAt: []))
+        controller.generations = 5
+        controller.start()
+        try await wait(controller, until: finished)
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertNil(controller.validation)
+        XCTAssertNil(controller.learnedTrajectory)
+        XCTAssertEqual(controller.track, .reference)
+        XCTAssertEqual(controller.visibleTrajectory, controller.referenceTrajectory)
+    }
+
+    func testStopEndsEarlyButStillValidates() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: backend(improveAt: [1]))
+        controller.generations = 100
+        controller.start()
+        try await wait(controller) { $0.learnedTrajectory != nil }
+        controller.stop()
+        try await wait(controller, until: finished)
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: true))
+        XCTAssertLessThan(controller.history.count, 100)
+        XCTAssertNotNil(controller.validation)
+    }
+
+    func testEngineFailureBecomesReadableMessage() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: backend(failStep: true))
+        controller.start()
+        try await wait(controller, until: finished)
+        guard case .failed(let message) = controller.phase else { return XCTFail("실패여야 함") }
+        XCTAssertTrue(message.contains("상태가 깨졌다"))
+    }
+
+    func testUnavailableBuildAndMissingAssets() {
+        let unavailable = MotionLearningController(available: false, assets: { [assets] in assets }, backend: backend())
+        unavailable.start()
+        guard case .failed(let why) = unavailable.phase else { return XCTFail("실패여야 함") }
+        XCTAssertTrue(why.contains("Apple Silicon"))
+
+        let noAssets = MotionLearningController(available: true, assets: { nil }, backend: backend())
+        noAssets.start()
+        guard case .failed(let message) = noAssets.phase else { return XCTFail("실패여야 함") }
+        XCTAssertTrue(message.contains("build-mac.sh"))
+    }
+
+    func testCancelDropsLateResults() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets }, backend: backend())
+        controller.generations = 100
+        controller.start()
+        try await wait(controller) { !$0.history.isEmpty }
+        controller.cancel()
+        let count = controller.history.count
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: true))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(controller.history.count, count, "멈춘 뒤에 온 결과는 버린다")
+    }
+
+    func testSelectingAnotherTargetClearsResultsAndLoadsReference() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: MotionLearningBackend(
+                                                    start: { _, _ in throw MotionSimError.failed("안 씀") },
+                                                    step: { _, _ in throw MotionSimError.failed("안 씀") },
+                                                    evaluate: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
+                                                    trajectory: { config, _, _ in
+                                                        Self.trajectory(marker: Double(config.page)) }))
+        controller.select(MotionLearningTarget.all[1])
+        XCTAssertNil(controller.referenceTrajectory)
+        try await wait(controller) { $0.referenceTrajectory != nil }
+        XCTAssertEqual(controller.referenceTrajectory?.frames.first?.joints.first, 2048 + 13)
+        XCTAssertEqual(controller.config.page, 13)
+        XCTAssertEqual(controller.phase, .idle)
+    }
+
+    func testTargetsAreDistinct() {
+        let pages = MotionLearningTarget.all.map(\.page)
+        XCTAssertEqual(Set(pages).count, pages.count)
+        XCTAssertFalse(pages.isEmpty)
+    }
+
+    /// 목록의 동작은 전부 검증된 기준 시나리오에 들어 있고, 원본이 시뮬에서 서서 끝난다.
+    func testEveryTargetIsAReferenceScenarioThatStands() throws {
+        try XCTSkipUnless(MotionSim.isAvailable, "물리 없는 빌드")
+        for target in MotionLearningTarget.all {
+            let trajectory = try MotionSim.trajectory(
+                page: target.page, group: target.group, offsetsDeg: nil, model: repo("models/op2/scene.xml"),
+                motions: repo("research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin"))
+            XCTAssertTrue(trajectory.task.inReferenceSet, "\(target.page)")
+            XCTAssertTrue(trajectory.passed, "\(target.page) 원본이 넘어진다")
+            XCTAssertEqual(trajectory.task.pages.last, target.page)
+            XCTAssertGreaterThan(trajectory.task.dims, 0, "\(target.page)")
+        }
+    }
+
+    // MARK: 몸통 자세
+
+    func testIdentityBasePoseMatchesDefaultRigRotation() throws {
+        let base = try XCTUnwrap(RobotBasePose(position: SIMD3(0, 0, 0.3), rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1]))
+        let expected = simd_float4x4(MeshRig.defaultRootRotation)
+        let got = base.sceneTransform
+        for column in 0..<3 {
+            for rowIndex in 0..<3 {
+                XCTAssertEqual(got[column][rowIndex], expected[column][rowIndex], accuracy: 1e-5)
+            }
+        }
+        XCTAssertEqual(got.columns.3.y, 0.3, accuracy: 1e-6, "물리의 높이(z)가 화면의 y")
+    }
+
+    func testBasePoseAxisMapping() throws {
+        // 앞으로 0.1, 왼쪽으로 0.2 → 화면에서는 −z 로 0.1, −x 로 0.2.
+        let base = try XCTUnwrap(RobotBasePose(position: SIMD3(0.1, 0.2, 0.3), rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1]))
+        let p = base.sceneTransform.columns.3
+        XCTAssertEqual(p.x, -0.2, accuracy: 1e-6)
+        XCTAssertEqual(p.y, 0.3, accuracy: 1e-6)
+        XCTAssertEqual(p.z, -0.1, accuracy: 1e-6)
+        XCTAssertNil(RobotBasePose(position: SIMD3(0, 0, 0), rotation: [1, 0, 0]))
+        XCTAssertNil(RobotBasePose(position: SIMD3(.nan, 0, 0), rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1]))
+    }
+
+    func testPitchedForwardBodyPointsItsUpAxisForward() throws {
+        // 몸통이 앞으로 90° 넘어짐: 몸통의 위(z)축이 세계의 앞(x)을 가리킨다.
+        let base = try XCTUnwrap(RobotBasePose(position: SIMD3(0, 0, 0.05), rotation: [0, 0, 1, 0, 1, 0, -1, 0, 0]))
+        let bodyUp = base.sceneTransform.columns.2   // 리그 자식 좌표의 z(위)
+        XCTAssertEqual(bodyUp.z, -1, accuracy: 1e-6, "화면에서 앞은 −z")
+        XCTAssertEqual(bodyUp.y, 0, accuracy: 1e-6)
+    }
+
+    func testPoseFromFrameClampsToRawRange() {
+        var joints = [Double](repeating: 2048, count: 20)
+        joints[0] = -50
+        joints[19] = 9000
+        joints[4] = 1000.6
+        let pose = RobotPose(simFrame: MotionSimFrame(time: 0, page: 0, joints: joints, position: SIMD3(0, 0, 0.3),
+                                                      rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1]))
+        XCTAssertEqual(pose.positions[.rShoulderPitch], 0)
+        XCTAssertEqual(pose.positions[.headTilt], 4095)
+        XCTAssertEqual(pose.positions[.rElbow], 1001)
+        XCTAssertEqual(pose.positions.count, 20)
+    }
+
+    private func repo(_ path: String) -> URL {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<7 { url.deleteLastPathComponent() }
+        return url.appendingPathComponent(path)
+    }
+
+    /// 실제 시뮬의 선 자세를 리그에 주면 발바닥이 바닥(y=0)에 닿는다 — 좌표 변환과 모델 치수가 맞다는 뜻.
+    func testSimulatedStandPutsSolesOnTheFloor() throws {
+        try XCTSkipUnless(MotionSim.isAvailable, "물리 없는 빌드")
+        let rig: MeshRig
+        do { rig = try MeshRig(model: RobotModelRigTests.loaded) } catch {
+            throw XCTSkip("MeshRig STL 로드 실패 — 환경 의존: \(error)")
+        }
+        XCTAssertEqual(rig.buildSource, .urdf)
+        let trajectory = try MotionSim.trajectory(
+            page: 12, group: .legs, offsetsDeg: nil, model: repo("models/op2/scene.xml"),
+            motions: repo("research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin"))
+        // 안정화가 끝난 직후(첫 쪽이 시작되는 장)의 선 자세.
+        let frame = try XCTUnwrap(trajectory.frames.first { $0.page != 0 })
+        rig.apply(pose: RobotPose(simFrame: frame))
+        rig.setBasePose(RobotBasePose(frame: frame))
+        let clearance = try XCTUnwrap(rig.soleClearance)
+        XCTAssertEqual(Double(clearance), 0, accuracy: 0.008, "발바닥이 바닥에서 8 mm 안")
+
+        // 몸통 자세를 거두면 종전처럼 바닥에 세운다.
+        rig.setBasePose(nil)
+        XCTAssertNil(rig.basePose)
+        XCTAssertEqual(Double(try XCTUnwrap(rig.soleClearance)), 0, accuracy: 0.002)
+    }
+
+    func testBasePoseDisablesGrounding() throws {
+        let rig: MeshRig
+        do { rig = try MeshRig(model: RobotModelRigTests.loaded) } catch {
+            throw XCTSkip("MeshRig STL 로드 실패 — 환경 의존: \(error)")
+        }
+        XCTAssertEqual(rig.buildSource, .urdf)
+        rig.apply(pose: .walkReady)
+        let lifted = try XCTUnwrap(RobotBasePose(position: SIMD3(0, 0, 1.0), rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1]))
+        rig.setBasePose(lifted)
+        rig.apply(pose: .walkReady)   // 자세를 다시 줘도 바닥으로 끌어내리지 않는다
+        XCTAssertGreaterThan(Double(try XCTUnwrap(rig.soleClearance)), 0.5)
+    }
+
+    // MARK: 문장·그래프·재생
+
+    func testStatusSentences() {
+        let validation = MotionLearningController.Validation(before: Self.evaluation(passed: 44),
+                                                             after: Self.evaluation(passed: 58))
+        let better = MotionLearningResultPanel.status(phase: .finished(stoppedEarly: false), history: [], validation: validation)
+        XCTAssertEqual(better.title, "끝남")
+        XCTAssertTrue(better.detail.contains("44 → 58"))
+
+        let worse = MotionLearningResultPanel.status(
+            phase: .finished(stoppedEarly: true), history: [],
+            validation: .init(before: Self.evaluation(passed: 50), after: Self.evaluation(passed: 41)))
+        XCTAssertEqual(worse.title, "멈춤")
+        XCTAssertTrue(worse.detail.contains("쓰지 않는 편"))
+
+        let none = MotionLearningResultPanel.status(phase: .finished(stoppedEarly: false), history: [], validation: nil)
+        XCTAssertTrue(none.detail.contains("찾지 못했어요"))
+
+        let learning = MotionLearningResultPanel.status(
+            phase: .learning, history: [Self.step(1, improved: false, best: 100), Self.step(2, improved: true, best: 40)],
+            validation: nil)
+        XCTAssertTrue(learning.detail.contains("1번"))
+        XCTAssertTrue(MotionLearningResultPanel.caveat.contains("실제 로봇"))
+        XCTAssertEqual(MotionLearningResultPanel.contextLabel(Self.task), "선 자세 → 9 → 12번")
+    }
+
+    func testChartNormalizationIsLogAndClamped() {
+        let ys = MotionLearningCostChart.normalized([10, 100, 1000], low: 10, high: 1000)
+        XCTAssertEqual(ys[0], 1, accuracy: 1e-9, "가장 좋은 값이 아래")
+        XCTAssertEqual(ys[1], 0.5, accuracy: 1e-9, "로그 눈금의 가운데")
+        XCTAssertEqual(ys[2], 0, accuracy: 1e-9)
+        XCTAssertEqual(MotionLearningCostChart.normalized([5], low: 5, high: 5), [0.5])
+        XCTAssertEqual(MotionLearningCostChart.normalized([0, -3], low: 1, high: 10), [1, 1])
+    }
+
+    func testPlaybackClockAdvancesLoopsAndIgnoresLongGaps() {
+        let playback = MotionPlayback()
+        let t0 = Date(timeIntervalSince1970: 1000)
+        playback.tick(now: t0, duration: 1)
+        XCTAssertEqual(playback.time, 0, "멈춰 있으면 가지 않는다")
+
+        playback.toggle()
+        playback.tick(now: t0, duration: 1)
+        XCTAssertEqual(playback.time, 0, "첫 장은 기준만 잡는다")
+        playback.tick(now: t0.addingTimeInterval(0.05), duration: 1)
+        XCTAssertEqual(playback.time, 0.05, accuracy: 1e-6)
+        playback.tick(now: t0.addingTimeInterval(5), duration: 1)
+        XCTAssertEqual(playback.time, 0.15, accuracy: 1e-6, "가려졌다 돌아와도 0.1초만 간다")
+        playback.time = 0.95
+        playback.tick(now: t0.addingTimeInterval(5.1), duration: 1)
+        XCTAssertEqual(playback.time, 0, "끝에 닿으면 처음으로")
+
+        playback.restart(playing: false)
+        XCTAssertFalse(playback.isPlaying)
+    }
+}

@@ -1063,6 +1063,8 @@ public struct RootView: View {
             TeachModeView()
         case .motion:
             MotionStudioView()
+        case .learn:
+            MotionLearningView()
         case .walk:
             WalkLabView()
         case .conversation:
@@ -1247,6 +1249,9 @@ public struct RootView: View {
             Button("Section 8") { section = .pilot }
                 .keyboardShortcut("8", modifiers: .command)
                 .opacity(0).frame(width: 0, height: 0)
+            Button("Section 0") { section = .learn }
+                .keyboardShortcut("0", modifiers: .command)
+                .opacity(0).frame(width: 0, height: 0)
             Button("Auto Connect") { store.autoConnect() }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .opacity(0).frame(width: 0, height: 0)
@@ -1257,7 +1262,7 @@ public struct RootView: View {
 // MARK: - Sections
 
 private enum Section: String, CaseIterable, Hashable {
-    case studio, teach, motion, walk, conversation, remote, expert, pilot, cockpit
+    case studio, teach, motion, learn, walk, conversation, remote, expert, pilot, cockpit
 
     init?(id: String) {
         self.init(rawValue: id)
@@ -1281,6 +1286,7 @@ private enum Section: String, CaseIterable, Hashable {
         case .studio:        return "스튜디오"
         case .teach:         return "티칭 모드"
         case .motion:        return "모션 스튜디오"
+        case .learn:         return "모션 학습"
         case .walk:          return "워크 랩"
         case .conversation:  return "대화"
         case .pilot:         return "원격 조종"
@@ -1295,6 +1301,7 @@ private enum Section: String, CaseIterable, Hashable {
         case .studio:        return "rectangle.3.group.fill"
         case .teach:         return "hand.point.up.braille.fill"
         case .motion:        return "play.rectangle.on.rectangle"
+        case .learn:         return "brain.head.profile"
         case .walk:          return "figure.walk"
         case .conversation:  return "bubble.left.and.bubble.right.fill"
         case .pilot:         return "gamecontroller.fill"
@@ -1309,6 +1316,7 @@ private enum Section: String, CaseIterable, Hashable {
         case .studio:        return "⌘1"
         case .teach:         return "⌘2"
         case .motion:        return "⌘3"
+        case .learn:         return "⌘0"
         case .walk:          return "⌘4"
         case .conversation:  return "⌘5"
         case .remote:        return "⌘6"
@@ -1323,6 +1331,7 @@ private enum Section: String, CaseIterable, Hashable {
         case .studio:        return DFColor.forge
         case .teach:         return DFColor.info
         case .motion:        return DFColor.accent
+        case .learn:         return DFColor.accent
         case .walk:          return DFColor.success
         case .conversation:  return DFColor.info
         case .pilot:         return DFColor.accent

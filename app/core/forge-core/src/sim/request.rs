@@ -11,7 +11,15 @@
 //! {"kind":"sweep","model":"…","motions":"…","seeds":50,"options":{…}}
 //! {"kind":"fuzz","model":"…","seconds":60,"options":{…}}
 //! {"kind":"version"}
+//! {"kind":"trajectory","model":"…","motions":"…","page":12,"group":"legs","offsets_deg":[…],"every_ticks":4,"options":{…}}
+//! {"kind":"learn_start","model":"…","motions":"…","page":12,"group":"legs","max_offset_deg":8,
+//!  "sigma_deg":2,"population":12,"train_seeds":3,"seed":1,"options":{…}}
+//! {"kind":"learn_step","model":"…","motions":"…","state":"<learn_start 가 준 문자열>"}
+//! {"kind":"learn_eval","model":"…","motions":"…","page":12,"group":"legs","offsets_deg":[…],
+//!  "seeds":40,"first_seed":5000,"options":{…}}
 //! ```
+//! 학습(`learn_*`)은 세대 하나가 요청 하나다 — 앱이 세대 사이에 진행을 보여 주고 멈출 수 있다.
+//! 상태는 응답의 `state`(문자열)에 통째로 들어 있고, 앱은 내용을 보지 않고 그대로 돌려준다.
 //! `official` 은 공식 쪽 하나를 "그 쪽이 쓰이는 맥락"으로 돌린다: 기준 시나리오([`SCENARIOS`])에서
 //! 그 쪽이 든 것을 찾아 같은 시작 자세에서 그 쪽까지 재생한다(예: 일어서기 10 은 엎드린 자세에서).
 //! 기준 시나리오에 없는 쪽은 선 자세에서 그 쪽만 돌리고 `in_reference_set:false` 로 알린다.
@@ -25,9 +33,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::engine::{Engine, SimError};
+use super::learn::{
+    apply_offsets, evaluate, learn_start, learn_step, Evaluation, JointGroup, LearnConfig,
+    LearnState, Randomization, Task, MAX_EVAL_SEEDS,
+};
 use super::reference::{
-    run_fuzz, run_reference_with, run_sweep, PerturbFactors, Perturbation, ReferenceOptions,
-    ReferenceOutcome, StartPose, SCENARIOS,
+    official_context, run_fuzz, run_reference_recorded, run_reference_with, run_sweep,
+    PerturbFactors, Perturbation, ReferenceOptions, ReferenceOutcome, StartPose,
 };
 use crate::motion::action_player::TICK_SECONDS;
 
@@ -65,6 +77,64 @@ enum Request {
         options: OptionsJson,
     },
     Version,
+    Trajectory {
+        model: PathBuf,
+        motions: PathBuf,
+        page: usize,
+        #[serde(default = "default_group")]
+        group: String,
+        #[serde(default)]
+        offsets_deg: Option<Vec<f64>>,
+        #[serde(default = "default_every")]
+        every_ticks: u32,
+        #[serde(default)]
+        options: OptionsJson,
+    },
+    LearnStart {
+        model: PathBuf,
+        motions: PathBuf,
+        page: usize,
+        #[serde(default = "default_group")]
+        group: String,
+        max_offset_deg: f64,
+        sigma_deg: f64,
+        population: usize,
+        train_seeds: usize,
+        #[serde(default)]
+        seed: u64,
+        #[serde(default)]
+        options: OptionsJson,
+    },
+    LearnStep {
+        model: PathBuf,
+        motions: PathBuf,
+        state: String,
+    },
+    LearnEval {
+        model: PathBuf,
+        motions: PathBuf,
+        page: usize,
+        #[serde(default = "default_group")]
+        group: String,
+        offsets_deg: Vec<f64>,
+        seeds: usize,
+        #[serde(default = "default_first_seed")]
+        first_seed: u64,
+        #[serde(default)]
+        options: OptionsJson,
+    },
+}
+
+fn default_group() -> String {
+    "legs".into()
+}
+
+fn default_every() -> u32 {
+    4
+}
+
+fn default_first_seed() -> u64 {
+    5000
 }
 
 fn default_start() -> String {
@@ -100,6 +170,68 @@ impl OptionsJson {
             timestep: self.dt,
         })
     }
+}
+
+impl OptionsJson {
+    fn randomization(&self) -> Result<Randomization, SimError> {
+        let letters = self.perturb.as_deref().unwrap_or("fomgdt");
+        let factors = PerturbFactors::parse(letters).ok_or_else(|| {
+            SimError::Model(format!("perturb 는 fomgdt 의 글자만 쓴다: {letters}"))
+        })?;
+        Ok(Randomization {
+            factors,
+            offset_deg: self.offset_deg.unwrap_or(2.9),
+        })
+    }
+}
+
+fn parse_group(group: &str) -> Result<JointGroup, SimError> {
+    JointGroup::parse(group)
+        .ok_or_else(|| SimError::Model(format!("group 은 arms / legs / all 중 하나다: {group}")))
+}
+
+fn task_json(task: &Task) -> Value {
+    json!({
+        "page": task.page,
+        "start": start_name(task.start),
+        "pages": task.pages,
+        "steps": task.steps,
+        "joints": task.joints,
+        "dims": task.dims(),
+        "in_reference_set": task.in_reference_set,
+    })
+}
+
+fn evaluation_json(evaluation: &Evaluation) -> Value {
+    let runs: Vec<Value> = evaluation
+        .runs
+        .iter()
+        .map(|r| {
+            json!({
+                "seed": r.seed,
+                "passed": r.passed,
+                "cost": r.cost,
+                "max_tilt_deg": r.max_tilt_deg,
+                "saturated_seconds": r.saturated_seconds,
+                "max_torque": r.max_torque,
+            })
+        })
+        .collect();
+    let n = evaluation.runs.len().max(1) as f64;
+    json!({
+        "cost": evaluation.cost,
+        "total": evaluation.runs.len(),
+        "passed": evaluation.passed(),
+        "mean_saturated_seconds": evaluation.runs.iter().map(|r| r.saturated_seconds).sum::<f64>() / n,
+        "mean_max_tilt_deg": evaluation.runs.iter().map(|r| r.max_tilt_deg).sum::<f64>() / n,
+        "mean_max_torque": evaluation.runs.iter().map(|r| r.max_torque).sum::<f64>() / n,
+        "runs": runs,
+    })
+}
+
+fn state_string(state: &LearnState) -> Result<String, SimError> {
+    serde_json::to_string(state)
+        .map_err(|e| SimError::Model(format!("학습 상태를 적지 못했다: {e}")))
 }
 
 /// 한 번에 돌릴 수 있는 흔들기 횟수의 상한(시나리오당). 앱이 실수로 큰 값을 보내도 끝없이 돌지 않게 한다.
@@ -173,15 +305,7 @@ fn run(request: Request) -> Result<Value, SimError> {
             options,
         } => {
             // 그 쪽으로 끝나는 가장 짧은 맥락을 고른다(시나리오를 그 쪽까지만 잘라 쓴다).
-            let found = SCENARIOS
-                .iter()
-                .filter_map(|(start, pages)| {
-                    let at = pages.iter().position(|p| *p == page)?;
-                    Some((*start, pages[..=at].to_vec()))
-                })
-                .min_by_key(|(_, pages)| pages.len());
-            let in_reference_set = found.is_some();
-            let (start_pose, pages) = found.unwrap_or((StartPose::Stand, vec![page]));
+            let (start_pose, pages, in_reference_set) = official_context(page);
             let bin = read_motions(&motions)?;
             let outcome = run_reference_with(
                 &model,
@@ -241,6 +365,149 @@ fn run(request: Request) -> Result<Value, SimError> {
                 "errors": errors,
                 "scenarios": scenarios,
             }))
+        }
+        Request::Trajectory {
+            model,
+            motions,
+            page,
+            group,
+            offsets_deg,
+            every_ticks,
+            options,
+        } => {
+            if !(1..=125).contains(&every_ticks) {
+                return Err(SimError::Model(
+                    "every_ticks 는 1 이상 125 이하로 준다".into(),
+                ));
+            }
+            let bin = read_motions(&motions)?;
+            let task = Task::for_official_page(&bin, page, parse_group(&group)?)?;
+            let played = match &offsets_deg {
+                Some(offsets) => apply_offsets(&bin, &task, offsets)?,
+                None => bin,
+            };
+            let (outcome, frames) = run_reference_recorded(
+                &model,
+                &played,
+                task.start,
+                &task.pages,
+                &options.build(options.seed)?,
+                every_ticks,
+            )?;
+            // 한 장 = [시간, 쪽, 관절 20, 위치 3, 회전 9] — 숫자 34개.
+            let rows: Vec<Value> = frames
+                .iter()
+                .map(|f| {
+                    let mut row = Vec::with_capacity(34);
+                    row.push(f.time);
+                    row.push(f.page as f64);
+                    row.extend_from_slice(&f.joints);
+                    row.extend_from_slice(&f.position);
+                    row.extend_from_slice(&f.rotation);
+                    json!(row)
+                })
+                .collect();
+            let mut value = motion_response(&outcome);
+            value["kind"] = json!("trajectory");
+            value["task"] = task_json(&task);
+            value["frame_seconds"] = json!(f64::from(every_ticks) * TICK_SECONDS);
+            value["frames"] = json!(rows);
+            Ok(value)
+        }
+        Request::LearnStart {
+            model,
+            motions,
+            page,
+            group,
+            max_offset_deg,
+            sigma_deg,
+            population,
+            train_seeds,
+            seed,
+            options,
+        } => {
+            let bin = read_motions(&motions)?;
+            let config = LearnConfig {
+                page,
+                group: parse_group(&group)?,
+                max_offset_deg,
+                sigma_deg,
+                population,
+                train_seeds,
+                seed,
+                randomization: options.randomization()?,
+            };
+            let (state, task, baseline) = learn_start(&model, &bin, &config)?;
+            Ok(json!({
+                "ok": true,
+                "kind": "learn_start",
+                "task": task_json(&task),
+                "baseline": evaluation_json(&baseline),
+                "best_cost": state.best_cost,
+                "best_offsets_deg": state.best_offsets,
+                "sigma": state.sigma,
+                "generation": state.generation,
+                "state": state_string(&state)?,
+            }))
+        }
+        Request::LearnStep {
+            model,
+            motions,
+            state,
+        } => {
+            let bin = read_motions(&motions)?;
+            let mut state: LearnState = serde_json::from_str(&state)
+                .map_err(|e| SimError::Model(format!("학습 상태를 읽지 못했다: {e}")))?;
+            let report = learn_step(&model, &bin, &mut state)?;
+            Ok(json!({
+                "ok": true,
+                "kind": "learn_step",
+                "generation": report.generation,
+                "generation_best": report.generation_best,
+                "generation_mean": report.generation_mean,
+                "center_cost": report.center_cost,
+                "best_cost": report.best_cost,
+                "baseline_cost": state.baseline_cost,
+                "improved": report.improved,
+                "sigma": report.sigma,
+                "pass_rate": report.pass_rate,
+                "best_offsets_deg": state.best_offsets,
+                "state": state_string(&state)?,
+            }))
+        }
+        Request::LearnEval {
+            model,
+            motions,
+            page,
+            group,
+            offsets_deg,
+            seeds,
+            first_seed,
+            options,
+        } => {
+            if seeds == 0 || seeds > MAX_EVAL_SEEDS || first_seed == 0 {
+                return Err(SimError::Model(format!(
+                    "seeds 는 1 이상 {MAX_EVAL_SEEDS} 이하, first_seed 는 0 이 아니어야 한다"
+                )));
+            }
+            let bin = read_motions(&motions)?;
+            let task = Task::for_official_page(&bin, page, parse_group(&group)?)?;
+            let list: Vec<u64> = (0..seeds as u64)
+                .map(|k| first_seed.wrapping_add(k).max(1))
+                .collect();
+            let evaluation = evaluate(
+                &model,
+                &bin,
+                &task,
+                &offsets_deg,
+                &list,
+                &options.randomization()?,
+            )?;
+            let mut value = evaluation_json(&evaluation);
+            value["ok"] = json!(true);
+            value["kind"] = json!("learn_eval");
+            value["task"] = task_json(&task);
+            Ok(value)
         }
         Request::Fuzz {
             model,

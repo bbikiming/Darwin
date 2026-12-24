@@ -123,6 +123,22 @@ pub const SCENARIOS: &[(StartPose, &[usize])] = &[
     (StartPose::Supine, &[11]),
 ];
 
+/// 공식 쪽 하나가 "쓰이는 맥락": 기준 시나리오에서 그 쪽으로 끝나는 가장 짧은 차례와 시작 자세.
+/// 기준 시나리오에 없는 쪽은 선 자세에서 그 쪽만 돌린다(셋째 값이 `false`).
+pub fn official_context(page: usize) -> (StartPose, Vec<usize>, bool) {
+    let found = SCENARIOS
+        .iter()
+        .filter_map(|(start, pages)| {
+            let at = pages.iter().position(|p| *p == page)?;
+            Some((*start, pages[..=at].to_vec()))
+        })
+        .min_by_key(|(_, pages)| pages.len());
+    match found {
+        Some((start, pages)) => (start, pages, true),
+        None => (StartPose::Stand, vec![page], false),
+    }
+}
+
 /// 흔들 요인. 글자 하나가 요인 하나다(`fomgdt`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PerturbFactors {
@@ -507,6 +523,77 @@ impl Runner {
     }
 }
 
+/// 재생 중 한 순간의 로봇 상태(화면 재생용).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    /// 안정화 시작부터의 시간(초).
+    pub time: f64,
+    /// 재생 중인 쪽 번호. 안정화 구간은 0.
+    pub page: usize,
+    /// 관절 20개의 **실제** 각도를 원시값 눈금(2048 이 0 rad)으로. 인덱스 0 이 ID 1.
+    pub joints: [f64; NUM_JOINT_SLOTS - 1],
+    /// 몸통 위치(m, z 가 위).
+    pub position: [f64; 3],
+    /// 몸통 회전 행렬(행 우선 9개).
+    pub rotation: [f64; 9],
+}
+
+/// `every` 틱마다 한 장씩 모은다.
+struct Recorder {
+    every: u64,
+    ticks: u64,
+    frames: Vec<Frame>,
+}
+
+impl Recorder {
+    fn capture(&mut self, runner: &Runner, page: usize) {
+        if self.ticks % self.every == 0 {
+            let qpos = runner.engine.qpos();
+            let mut joints = [0.0; NUM_JOINT_SLOTS - 1];
+            for id in 1..NUM_JOINT_SLOTS {
+                joints[id - 1] = qpos[runner.qpos_index[id]] * 2048.0 / PI + 2048.0;
+            }
+            self.frames.push(Frame {
+                time: self.ticks as f64 * TICK_SECONDS,
+                page,
+                joints,
+                position: runner.engine.body_position(runner.torso),
+                rotation: runner.engine.body_rotation(runner.torso),
+            });
+        }
+        self.ticks += 1;
+    }
+}
+
+/// [`run_reference_with`] 와 같은 실행을 하면서 `every_ticks`(8 ms 단위)마다 상태를 모은다.
+/// 기록은 읽기만 하므로 판정과 지표는 기록하지 않은 실행과 같다.
+pub fn run_reference_recorded(
+    model: &Path,
+    motion_bin: &[u8],
+    start: StartPose,
+    pages: &[usize],
+    options: &ReferenceOptions,
+    every_ticks: u32,
+) -> Result<(ReferenceOutcome, Vec<Frame>), SimError> {
+    if every_ticks == 0 {
+        return Err(SimError::Model("기록 간격은 1틱 이상이어야 한다".into()));
+    }
+    let mut recorder = Recorder {
+        every: u64::from(every_ticks),
+        ticks: 0,
+        frames: Vec::new(),
+    };
+    let outcome = run_scenario(
+        model,
+        motion_bin,
+        start,
+        pages,
+        options,
+        Some(&mut recorder),
+    )?;
+    Ok((outcome, recorder.frames))
+}
+
 /// 시나리오 하나를 기준 모델 그대로 돌린다. [`run_reference_with`] 의 기본 선택 사항 판이다.
 pub fn run_reference(
     model: &Path,
@@ -533,6 +620,17 @@ pub fn run_reference_with(
     start: StartPose,
     pages: &[usize],
     options: &ReferenceOptions,
+) -> Result<ReferenceOutcome, SimError> {
+    run_scenario(model, motion_bin, start, pages, options, None)
+}
+
+fn run_scenario(
+    model: &Path,
+    motion_bin: &[u8],
+    start: StartPose,
+    pages: &[usize],
+    options: &ReferenceOptions,
+    mut recorder: Option<&mut Recorder>,
 ) -> Result<ReferenceOutcome, SimError> {
     let mut runner = Runner::new(model, options)?;
     let mut player = ActionPlayer::new(motion_bin).ok_or_else(|| {
@@ -563,6 +661,9 @@ pub fn run_reference_with(
     let mut settle = Stats::new();
     for _ in 0..250 {
         runner.tick(&player.values, &player.p_gain, &mut settle)?;
+        if let Some(r) = recorder.as_deref_mut() {
+            r.capture(&runner, 0);
+        }
     }
     let settled_height = runner.height();
     let settled_tilt_deg = runner.tilt_deg();
@@ -595,6 +696,9 @@ pub fn run_reference_with(
                 }
             }
             runner.tick(&player.values, &player.p_gain, &mut st)?;
+            if let Some(r) = recorder.as_deref_mut() {
+                r.capture(&runner, page);
+            }
         }
         if player.is_playing() {
             return Err(SimError::Motion(format!(
@@ -604,6 +708,9 @@ pub fn run_reference_with(
         let play_ticks = st.ticks;
         for _ in 0..188 {
             runner.tick(&player.values, &player.p_gain, &mut st)?;
+            if let Some(r) = recorder.as_deref_mut() {
+                r.capture(&runner, page);
+            }
         }
 
         let end_tilt_deg = runner.tilt_deg();

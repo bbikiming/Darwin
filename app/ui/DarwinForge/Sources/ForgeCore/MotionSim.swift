@@ -59,7 +59,7 @@ public enum MotionSim {
         let unavailable: Bool?
     }
 
-    private static func call<T: Decodable>(_ request: [String: Any], as type: T.Type) throws -> T {
+    static func call<T: Decodable>(_ request: [String: Any], as type: T.Type) throws -> T {
         guard isAvailable else { throw MotionSimError.unavailable }
         let requestData: Data
         do {

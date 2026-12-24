@@ -44,6 +44,8 @@ public struct RobotScene3D: NSViewRepresentable {
     public let ikMirror: Bool
     /// 모델의 부위를 클릭했을 때 그 관절을 알린다. nil(기본)이면 클릭 선택 없음.
     public let onJointPick: ((JointID) -> Void)?
+    /// 물리 시뮬이 준 몸통 위치·회전. nil(기본)이면 로봇을 바닥에 세워 둔다.
+    public let basePose: RobotBasePose?
 
     public init(pose: RobotPose,
                 footTrace: [SIMD3<Double>] = [],
@@ -58,7 +60,9 @@ public struct RobotScene3D: NSViewRepresentable {
                 overlayData: SceneOverlayData? = nil,
                 onPoseEdit: ((RobotPose, PoseEditPhase) -> Void)? = nil,
                 ikMirror: Bool = false,
-                onJointPick: ((JointID) -> Void)? = nil) {
+                onJointPick: ((JointID) -> Void)? = nil,
+                basePose: RobotBasePose? = nil) {
+        self.basePose = basePose
         self.onJointPick = onJointPick
         self.onPoseEdit = onPoseEdit
         self.ikMirror = ikMirror
@@ -122,6 +126,7 @@ public struct RobotScene3D: NSViewRepresentable {
         context.coordinator.ikMirror = ikMirror
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3: pose 전 주입.
         context.coordinator.applyPose(pose)
+        context.coordinator.applyBasePose(basePose)
         context.coordinator.applyFootTrace(footTrace)
         context.coordinator.applyHighlight(highlight)
         context.coordinator.applyAxesVisible(showAxes)
@@ -144,6 +149,7 @@ public struct RobotScene3D: NSViewRepresentable {
         context.coordinator.ikMirror = ikMirror
         context.coordinator.applyOverlays(resolvedOverlays(), data: overlayData)  // W3.
         context.coordinator.applyPose(pose)
+        context.coordinator.applyBasePose(basePose)
         context.coordinator.applyFootTrace(footTrace)
         context.coordinator.applyHighlight(highlight)
         context.coordinator.applyAxesVisible(showAxes)

@@ -92,6 +92,37 @@ pub enum SimCmd {
         #[command(flatten)]
         tweaks: Tweaks,
     },
+    /// 궤적 최적화: 공식 쪽 하나의 키프레임을 시뮬에서 다듬는다(로봇으로 보내지 않는다).
+    Learn {
+        /// 다듬을 쪽 번호.
+        page: usize,
+        /// 바꿀 관절 묶음: arms / legs / all.
+        #[arg(long, default_value = "legs")]
+        group: String,
+        /// 세대 수.
+        #[arg(long, default_value_t = 20)]
+        generations: u32,
+        /// 세대당 후보 수.
+        #[arg(long, default_value_t = 12)]
+        population: usize,
+        /// 세대마다 새로 뽑는 흔든 모델 수(기준 모델은 항상 포함).
+        #[arg(long, default_value_t = 6)]
+        train_seeds: usize,
+        /// 보정 한계(도).
+        #[arg(long, default_value_t = 8.0)]
+        max_offset: f64,
+        /// 처음 탐색 폭(도).
+        #[arg(long, default_value_t = 2.0)]
+        sigma: f64,
+        /// 난수 씨앗.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// 학습에 쓰지 않은 흔든 모델로 전후를 비교하는 횟수.
+        #[arg(long, default_value_t = 40)]
+        validate: usize,
+        #[command(flatten)]
+        files: Files,
+    },
     /// 자기충돌 훑기(진단): 물리 없이 동작의 자세만 넣어 몸 부위 쌍별 최소 거리를 잰다.
     Scan {
         /// 훑을 쪽 번호들(재생 순서).
@@ -186,6 +217,95 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
                 // 넘어짐은 오류가 아니라 판정 결과다. 스크립트가 구분할 수 있게 종료 코드 3.
                 std::process::exit(3);
             }
+        }
+        SimCmd::Learn {
+            page,
+            group,
+            generations,
+            population,
+            train_seeds,
+            max_offset,
+            sigma,
+            seed,
+            validate,
+            files,
+        } => {
+            use forge_core::sim::learn::{
+                evaluate, learn_start, learn_step, JointGroup, LearnConfig, Randomization,
+            };
+            let bin = read_motions(&files)?;
+            let group = JointGroup::parse(&group)
+                .with_context(|| format!("group 은 arms / legs / all 중 하나다: {group}"))?;
+            let randomization = Randomization {
+                factors: PerturbFactors::ALL,
+                offset_deg: 2.9,
+            };
+            let config = LearnConfig {
+                page,
+                group,
+                max_offset_deg: max_offset,
+                sigma_deg: sigma,
+                population,
+                train_seeds,
+                seed,
+                randomization,
+            };
+            let (mut state, task, baseline) = learn_start(&files.model, &bin, &config)?;
+            println!(
+                "쪽 {page} ({}) — 변수 {}개(스텝 {} × 관절 {}), 기준 비용 {:.2}",
+                scenario_label(task.start, &task.pages),
+                task.dims(),
+                task.steps,
+                task.joints.len(),
+                baseline.cost
+            );
+            for _ in 0..generations {
+                let r = learn_step(&files.model, &bin, &mut state)?;
+                println!(
+                    "세대 {:3}  최고 {:8.2}  중심 {:8.2}  세대평균 {:9.2}  폭 {:.2}°  통과 {:3.0}%{}",
+                    r.generation,
+                    r.best_cost,
+                    r.center_cost,
+                    r.generation_mean,
+                    r.sigma,
+                    r.pass_rate * 100.0,
+                    if r.improved { "  ↑" } else { "" }
+                );
+            }
+            if validate > 0 {
+                let seeds: Vec<u64> = (0..validate as u64).map(|k| 5000 + k).collect();
+                let zeros = vec![0.0; task.dims()];
+                let before = evaluate(&files.model, &bin, &task, &zeros, &seeds, &randomization)?;
+                let after = evaluate(
+                    &files.model,
+                    &bin,
+                    &task,
+                    &state.best_offsets,
+                    &seeds,
+                    &randomization,
+                )?;
+                let mean =
+                    |e: &forge_core::sim::learn::Evaluation,
+                     f: fn(&forge_core::sim::learn::RunScore) -> f64| {
+                        e.runs.iter().map(f).sum::<f64>() / e.runs.len() as f64
+                    };
+                println!("검증(학습에 쓰지 않은 흔든 모델 {validate}벌)");
+                for (label, e) in [("기준", &before), ("학습", &after)] {
+                    println!(
+                        "  {label}: 통과 {}/{}  토크한계 {:.2}초  최대기울기 {:.1}°  최대토크 {:.2} N·m",
+                        e.passed(),
+                        e.runs.len(),
+                        mean(e, |r| r.saturated_seconds),
+                        mean(e, |r| r.max_tilt_deg),
+                        mean(e, |r| r.max_torque),
+                    );
+                }
+            }
+            let largest = state
+                .best_offsets
+                .iter()
+                .fold(0.0f64, |m, v| m.max(v.abs()));
+            println!("가장 큰 보정 {largest:.1}° — 결과는 로봇으로 보내지 않는다(모델 미보정).");
         }
         SimCmd::Scan { pages, files } => {
             let bin = read_motions(&files)?;

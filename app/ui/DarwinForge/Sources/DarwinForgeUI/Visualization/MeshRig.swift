@@ -75,6 +75,34 @@ final class MeshRig: RigSkeleton {
             if groundsFeet { settleRoot() } else { root.position.y = Self.defaultRootHeight }
         }
     }
+    // MARK: 물리 시뮬의 몸통 자세
+    /// 물리 시뮬이 준 몸통 자세. 있으면 접지·발 고정 보정을 하지 않고 그대로 놓는다 —
+    /// 넘어지는 모습까지 보여야 하기 때문이다.
+    private(set) var basePose: RobotBasePose?
+
+    /// ROS(REP 103: x 앞, y 왼쪽, z 위) → SceneKit(y 위, 앞이 −z) 축 바꿈의 회전.
+    /// axis-angle (120° around (-1,1,1)/√3) 와 같다.
+    static var defaultRootRotation: SCNMatrix4 {
+        let n = CGFloat(1.0 / sqrt(3.0))
+        return SCNMatrix4MakeRotation(2.0 * CGFloat.pi / 3.0, -n, n, n)
+    }
+
+    /// 몸통 자세를 준다. nil 이면 종전(바닥 접지)으로 돌아간다.
+    func setBasePose(_ base: RobotBasePose?) {
+        guard base != basePose else { return }
+        basePose = base
+        if let base {
+            root.simdTransform = base.sceneTransform
+        } else {
+            root.transform = Self.defaultRootRotation
+            root.position = SCNVector3(0, Self.defaultRootHeight, 0)
+            settleRoot()
+        }
+    }
+
+    /// 가장 낮은 발바닥의 높이(scene y). 몸통 자세를 준 상태에서 바닥과 맞는지 확인하는 데 쓴다.
+    var soleClearance: CGFloat? { lowestSoleHeight() }
+
     /// 발 고정 중이면 두 발목 중점이 머물러야 할 위치(루트 부모 좌표의 x·z).
     private var plantedAnchor: (x: CGFloat, z: CGFloat)?
     var feetArePlanted: Bool { plantedAnchor != nil }
@@ -96,11 +124,7 @@ final class MeshRig: RigSkeleton {
         // 변환: ROS X+(정면) → SceneKit Z-,  ROS Y+(좌) → SceneKit X-,  ROS Z+(위) → SceneKit Y+.
         // Maya/3ds Max viewport convention "Front view = looking in -Z" 와 정합.
         // 이 회전행렬은 axis-angle (120° around (-1,1,1)/√3) 와 동치.
-        let n = CGFloat(1.0 / sqrt(3.0))
-        root.transform = SCNMatrix4MakeRotation(
-            2.0 * CGFloat.pi / 3.0,
-            -n, n, n
-        )
+        root.transform = Self.defaultRootRotation
         // 발이 Y=0 평면에 닿도록 들어올림.
         // **Sprint 16 정정**: walkReady 가 deep squat (knee ±53°) 로 변경되면서
         // 발 IK 위치가 더 멀어짐. 이전 0.345 m 은 발이 floor 아래로 침수 →
@@ -150,7 +174,7 @@ final class MeshRig: RigSkeleton {
     /// 루트 위치 보정 — 수평은 발 고정 anchor, 수직은 바닥 접지.
     /// URDF 모델로 만든 리그에서만 동작(내장 폴백은 종전 고정 높이).
     private func settleRoot() {
-        guard buildSource == .urdf else { return }
+        guard buildSource == .urdf, basePose == nil else { return }
         if let anchor = plantedAnchor, let mid = footMidpoint() {
             root.position.x += anchor.x - mid.x
             root.position.z += anchor.z - mid.z

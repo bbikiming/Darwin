@@ -256,6 +256,13 @@ public final class RobotSceneCoordinator {
         refreshOverlays()   // W3: pose 변경과 동일 경로에서 오버레이 갱신(자체 타이머 없음).
     }
 
+    /// 물리 시뮬의 몸통 자세(없으면 종전처럼 바닥에 세운다). mesh 리그에서만 동작한다.
+    public func applyBasePose(_ base: RobotBasePose?) {
+        guard meshRig?.basePose != base else { return }
+        meshRig?.setBasePose(base)
+        refreshOverlays()
+    }
+
     public func applyHighlightPublic(_ joint: JointID?) {
         meshRig?.highlight(joint)
         primitiveRig?.highlight(joint)
