@@ -3,12 +3,33 @@ import ForgeCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 재생 위치. 뷰포트와 재생 막대만 구독해, 초당 30번 바뀌어도 화면 전체가 다시 그려지지 않는다.
+/// 초당 여러 번 바뀌는 값 하나. 이것을 구독한 뷰만 다시 그려진다.
+@MainActor
+final class MotionClock: ObservableObject {
+    @Published var time: Double = 0
+}
+
+/// 재생 상태. 자주 바뀌는 재생 위치는 시계 둘로 따로 둔다 — 재생·멈춤 버튼처럼 위치와 무관한 것이
+/// 매 장 다시 그려지지 않게(2026-12-25 측정: AppKit 슬라이더·버튼을 초당 30번 갱신하는 비용이 컸다).
 @MainActor
 final class MotionPlayback: ObservableObject {
-    @Published var time: Double = 0
     @Published var isPlaying = false
+    /// 매 장(초당 30번) 바뀐다. 뷰포트의 로봇만 구독한다.
+    let clock = MotionClock()
+    /// 0.1초 넘게 움직였을 때만 바뀐다. 재생 막대의 슬라이더와 시각 글이 구독한다.
+    let coarse = MotionClock()
     private var lastTick: Date?
+
+    static let coarseStep = 0.1
+
+    /// 재생 위치. 직접 넣으면(막대를 끌거나 처음으로 돌리면) 두 시계가 함께 맞춰진다.
+    var time: Double {
+        get { clock.time }
+        set {
+            clock.time = newValue
+            coarse.time = newValue
+        }
+    }
 
     /// 화면이 한 장 넘어갈 때마다 부른다. 끝에 닿으면 처음으로 돌아가 이어 재생한다.
     func tick(now: Date, duration: Double) {
@@ -16,7 +37,12 @@ final class MotionPlayback: ObservableObject {
         guard isPlaying, duration > 0, let last = lastTick else { return }
         // 창이 가려졌다 돌아오면 간격이 크게 벌어진다 — 한 번에 0.1초 넘게 건너뛰지 않는다.
         let next = time + min(max(now.timeIntervalSince(last), 0), 0.1)
-        time = next >= duration ? 0 : next
+        if next >= duration {
+            time = 0
+        } else {
+            clock.time = next
+            if abs(next - coarse.time) >= Self.coarseStep { coarse.time = next }
+        }
     }
 
     func toggle() {
@@ -292,61 +318,23 @@ struct MotionLearningViewport: View {
 
     var body: some View {
         let trajectory = controller.visibleTrajectory
+        let label = Self.trackLabel(script: controller.script != nil,
+                                    learned: controller.track == .learned && controller.learnedTrajectory != nil)
         // 재생 중이고 이 창을 쓰고 있을 때만 초당 30번 깨어난다. 다른 앱으로 가면 멈춘다.
         let idle = !playback.isPlaying || activeState == .inactive
-        // 매 장 바뀌는 것(자세·설명 글)이 화면 배치를 다시 계산시키지 않게 한다:
-        // 크기를 정하는 것은 뷰포트 하나뿐이고 나머지는 그 위에 얹는다(overlay 는 부모 크기에 관여하지 않는다).
+        // 시계가 가면 `MotionLearningStage` 만 다시 그려진다. 크기를 정하는 것은 뷰포트 하나뿐이고
+        // 나머지는 그 위에 얹는다(overlay 는 부모 크기에 관여하지 않는다).
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: idle)) { context in
-            let frame = trajectory?.frame(at: playback.time)
-            RobotScene3D(
-                pose: frame.map(RobotPose.init(simFrame:)) ?? .walkReady,
-                showAxes: false,
-                cameraController: camera,
-                preset: .motion,
-                overlays: [],
-                basePose: frame.flatMap(RobotBasePose.init(frame:))
-            )
-            .overlay(alignment: .topLeading) {
-                caption(trajectory: trajectory, frame: frame)
-                    .padding(DFSpace.md)
-            }
-            .onChange(of: context.date) { _, now in
-                playback.tick(now: now, duration: trajectory?.duration ?? 0)
-            }
+            MotionLearningStage(clock: playback.clock, camera: camera, trajectory: trajectory, label: label)
+                .onChange(of: context.date) { _, now in
+                    playback.tick(now: now, duration: trajectory?.duration ?? 0)
+                }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(LinearGradient(colors: [DFColor.scene3DTop, DFColor.scene3DBottom],
                                    startPoint: .top, endPoint: .bottom))
         .dfChartAccent()
         .overlay(alignment: .topTrailing) { ViewportControls(camera: camera) }
-    }
-
-    @ViewBuilder
-    private func caption(trajectory: MotionSimTrajectory?, frame: MotionSimFrame?) -> some View {
-        if let trajectory, let frame {
-            VStack(alignment: .leading, spacing: DFSpace.xs) {
-                HStack(spacing: DFSpace.xs2) {
-                    Image(systemName: trajectory.passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(trajectory.passed ? DFColor.success : DFColor.danger)
-                    Text(Self.trackLabel(script: controller.script != nil,
-                                         learned: controller.track == .learned && controller.learnedTrajectory != nil))
-                        .font(.system(size: DFFontSize.s12, weight: .semibold))
-                    Text(trajectory.passed ? "서서 끝나요" : "넘어져요")
-                        .font(.system(size: DFFontSize.s12))
-                }
-                Text(Self.phaseLabel(frame: frame) + String(format: " · 기울기 %.0f°", frame.tiltDeg))
-                    .font(.system(size: DFFontSize.s11, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.75))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, DFSpace.sm2)
-            .padding(.vertical, DFSpace.xs2)
-            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: DFRadius.sm))
-        } else {
-            Text("원본 동작을 불러오는 중…")
-                .font(.system(size: DFFontSize.s12))
-                .foregroundStyle(.white.opacity(0.75))
-        }
     }
 
     static func trackLabel(script: Bool, learned: Bool) -> String {
@@ -361,6 +349,77 @@ struct MotionLearningViewport: View {
         if frame.page == 0 { return "자세 잡는 중" }
         if frame.page >= scriptFirstPage && frame.page < scriptFirstPage + 26 { return "대본 재생" }
         return "\(frame.page)번 재생"
+    }
+}
+
+/// 지금 시각의 자세를 그린다. 매 장 다시 그려지는 것은 이 뷰뿐이다.
+struct MotionLearningStage: View {
+    @ObservedObject var clock: MotionClock
+    let camera: CameraController
+    let trajectory: MotionSimTrajectory?
+    let label: String
+
+    var body: some View {
+        let frame = trajectory?.frame(at: clock.time)
+        // 크기는 빈 바탕이 정하고 로봇은 그 위에 얹는다 — 로봇이 다시 그려져도 바깥 배치는 그대로다.
+        Color.clear.overlay { scene(frame: frame) }
+            .overlay(alignment: .topLeading) { caption(frame: frame).padding(DFSpace.md) }
+    }
+
+    private func scene(frame: MotionSimFrame?) -> some View {
+        RobotScene3D(
+            pose: frame.map(RobotPose.init(simFrame:)) ?? .walkReady,
+            showAxes: false,
+            cameraController: camera,
+            preset: .motion,
+            overlays: [],
+            basePose: frame.flatMap(RobotBasePose.init(frame:))
+        )
+    }
+
+    /// 글이 바뀔 때만 다시 그린다(기울기는 1° 단위라 대부분의 장에서 그대로다).
+    private func caption(frame: MotionSimFrame?) -> some View {
+        MotionLearningCaption(
+            label: label,
+            passed: trajectory?.passed,
+            detail: frame.map {
+                MotionLearningViewport.phaseLabel(frame: $0) + String(format: " · 기울기 %.0f°", $0.tiltDeg)
+            }
+        )
+        .equatable()
+    }
+}
+
+struct MotionLearningCaption: View, Equatable {
+    let label: String
+    /// nil 이면 아직 불러오는 중.
+    let passed: Bool?
+    let detail: String?
+
+    var body: some View {
+        if let passed, let detail {
+            VStack(alignment: .leading, spacing: DFSpace.xs) {
+                HStack(spacing: DFSpace.xs2) {
+                    Image(systemName: passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(passed ? DFColor.success : DFColor.danger)
+                    Text(label)
+                        .font(.system(size: DFFontSize.s12, weight: .semibold))
+                    Text(passed ? "서서 끝나요" : "넘어져요")
+                        .font(.system(size: DFFontSize.s12))
+                }
+                Text(detail)
+                    .font(.system(size: DFFontSize.s11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, DFSpace.sm2)
+            .padding(.vertical, DFSpace.xs2)
+            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: DFRadius.sm))
+        } else {
+            Text("원본 동작을 불러오는 중…")
+                .font(.system(size: DFFontSize.s12))
+                .foregroundStyle(.white.opacity(0.75))
+        }
     }
 }
 
@@ -384,16 +443,7 @@ struct MotionLearningTransport: View {
             .help(playback.isPlaying ? "멈춤 (Space)" : "재생 (Space)")
             .accessibilityLabel(playback.isPlaying ? "멈춤" : "재생")
 
-            Slider(value: Binding(get: { min(playback.time, duration) },
-                                  set: { playback.time = $0 }),
-                   in: 0...max(duration, 0.001))
-                .accessibilityLabel("재생 위치")
-
-            Text(String(format: "%.1f / %.1f초", min(playback.time, duration), duration))
-                .font(.system(size: DFFontSize.s11, design: .monospaced))
-                .foregroundStyle(DFColor.textSecondary)
-                // 폭을 고정한다 — 숫자가 바뀔 때마다 막대 전체의 배치가 다시 계산되지 않게.
-                .frame(width: Self.clockWidth, alignment: .trailing)
+            MotionLearningScrubber(clock: playback.coarse, playback: playback, duration: duration)
 
             Picker("보기", selection: $controller.track) {
                 Text("원본").tag(MotionLearningController.Track.reference)
@@ -412,8 +462,29 @@ struct MotionLearningTransport: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: Self.barHeight, maxHeight: Self.barHeight)
     }
 
-    static let clockWidth: CGFloat = 96
     static let barHeight: CGFloat = 40
+}
+
+/// 재생 위치 막대와 시각 글. 0.1초마다만 갱신된다 — 매 장 갱신하면 AppKit 슬라이더가 비싸다.
+struct MotionLearningScrubber: View {
+    @ObservedObject var clock: MotionClock
+    let playback: MotionPlayback
+    let duration: Double
+
+    var body: some View {
+        Slider(value: Binding(get: { min(clock.time, duration) },
+                              set: { playback.time = $0 }),
+               in: 0...max(duration, 0.001))
+            .accessibilityLabel("재생 위치")
+
+        Text(String(format: "%.1f / %.1f초", min(clock.time, duration), duration))
+            .font(.system(size: DFFontSize.s11, design: .monospaced))
+            .foregroundStyle(DFColor.textSecondary)
+            // 폭을 고정한다 — 숫자가 바뀔 때마다 막대 전체의 배치가 다시 계산되지 않게.
+            .frame(width: Self.clockWidth, alignment: .trailing)
+    }
+
+    static let clockWidth: CGFloat = 96
 }
 
 // MARK: - 오른쪽: 진행·결과

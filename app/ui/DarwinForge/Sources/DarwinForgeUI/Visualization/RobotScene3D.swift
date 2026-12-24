@@ -156,6 +156,13 @@ public struct RobotScene3D: NSViewRepresentable {
         context.coordinator.applyImuTilt(rollDeg: imuRollDeg, pitchDeg: imuPitchDeg)
     }
 
+    /// 뷰포트는 주는 만큼 채운다. 이것을 정해 두지 않으면 SwiftUI 가 자세가 바뀔 때마다 AppKit 뷰에
+    /// 크기를 다시 묻고, 그 답을 기다리는 바깥 배치가 전부 다시 계산된다(재생 중 초당 30번).
+    public func sizeThatFits(_ proposal: ProposedViewSize, nsView: InteractiveSceneView,
+                             context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 480, height: 360))
+    }
+
     public func makeCoordinator() -> Coordinator {
         Coordinator(preset: preset, quality: .shared)
     }

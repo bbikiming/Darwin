@@ -483,7 +483,17 @@ final class MotionLearningTests: XCTestCase {
         playback.tick(now: t0.addingTimeInterval(5.1), duration: 1)
         XCTAssertEqual(playback.time, 0, "끝에 닿으면 처음으로")
 
+        // 막대용 시계는 0.1초 넘게 움직였을 때만 따라온다. 직접 넣거나 처음으로 돌면 바로 맞춰진다.
+        playback.time = 0.5
+        XCTAssertEqual(playback.coarse.time, 0.5)
+        playback.tick(now: t0.addingTimeInterval(5.14), duration: 1)   // 앞 장(5.1초)에서 0.04초
+        XCTAssertEqual(playback.clock.time, 0.54, accuracy: 1e-6)
+        XCTAssertEqual(playback.coarse.time, 0.5, "0.1초가 안 됐으면 막대는 그대로")
+        playback.tick(now: t0.addingTimeInterval(5.21), duration: 1)
+        XCTAssertEqual(playback.coarse.time, 0.61, accuracy: 1e-6)
+
         playback.restart(playing: false)
+        XCTAssertEqual(playback.coarse.time, 0)
         XCTAssertFalse(playback.isPlaying)
     }
 }
