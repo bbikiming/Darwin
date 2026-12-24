@@ -94,6 +94,7 @@ extension WalkLabSession {
                 data: ["requested_preset": AnyCodable(preset.label),
                        "reason": AnyCodable("noConnectionRace")]
             )
+            downgradeTrialCaptureToPreview()   // capture 뒤에 bus 가 사라졌다.
             return nil
         }
         guard cradleConfirmed else {
@@ -106,6 +107,7 @@ extension WalkLabSession {
                 data: ["requested_preset": AnyCodable(preset.label),
                        "reason": AnyCodable("cradleNotConfirmedRace")]
             )
+            downgradeTrialCaptureToPreview()   // bus 는 있지만 모터 명령은 나가지 않는다.
             return nil
         }
         return (store, bus)

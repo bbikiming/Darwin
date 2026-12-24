@@ -333,3 +333,14 @@ public extension KoreanUX {
         )
     }
 }
+
+extension KoreanUX {
+    /// E-STOP 래치 때문에 관절 목표를 쓰지 않았을 때의 문구.
+    public enum EStopLatch {
+        /// 대화 탭의 관절 명령.
+        public static let jointMoveRefused =
+            "비상정지(E-STOP) 상태라 관절을 움직이지 않았어요. 복구한 뒤 다시 시도해 주세요."
+        /// 패널의 짧은 오류 줄.
+        public static let writeRefused = "비상정지(E-STOP) 상태 — 복구 후 다시 시도"
+    }
+}

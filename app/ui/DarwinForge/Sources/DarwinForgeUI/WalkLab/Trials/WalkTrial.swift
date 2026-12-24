@@ -257,6 +257,18 @@ public struct TrialConfig: Codable, Sendable, Equatable {
         )
     }
 
+    /// 연결 경로만 바꾼 사본 — 시작 guard 에서 막혀 로봇에 명령이 나가지 않은 trial 을
+    /// "기구학 미리보기" 로 되돌릴 때 쓴다 (`downgradeTrialCaptureToPreview`).
+    public func withRobotLink(isRealRobot: Bool, robotLink: TrialRobotLink?) -> TrialConfig {
+        TrialConfig(
+            preset: preset, presetSafety: presetSafety, intensityLevel: intensityLevel,
+            balanceConfig: balanceConfig, enableBalanceCorrection: enableBalanceCorrection,
+            tuning: tuning, customGain: customGain, walkingEngine: walkingEngine,
+            isRealRobot: isRealRobot, pilotInputs: pilotInputs,
+            wasAdvancedMode: wasAdvancedMode, robotLink: robotLink
+        )
+    }
+
     // **v1.20.10 사이클 16-fix CRITICAL** — Codable backward-compat: 기존 trial json
     // (wasAdvancedMode 필드 없음) 디코딩 시 false 로 fallback.
     enum CodingKeys: String, CodingKey {

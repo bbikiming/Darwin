@@ -359,6 +359,8 @@ public final class TeachCapture: ObservableObject {
                    "bus_connected": AnyCodable(store.bus != nil)]
         )
         guard let bus = store.bus else { return }
+        // E-STOP 래치 중에는 쓰지 않는다 (goal position 쓰기는 토크를 다시 켠다).
+        guard !store.emergencyStopActive else { return }
         for (j, raw) in s.pose.positions {
             _ = try? bus.setPosition(j, raw: UInt16(clamping: raw))
         }

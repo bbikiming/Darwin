@@ -184,6 +184,11 @@ struct JointDetailView: View {
     }
 
     private func commitPosition() {
+        // E-STOP 래치 중에는 쓰지 않는다 (goal position 쓰기는 토크를 다시 켠다).
+        guard !store.emergencyStopActive else {
+            lastError = KoreanUX.EStopLatch.writeRefused
+            return
+        }
         runJointAction("set_position") {
             _ = try store.bus?.setPosition(joint, raw: UInt16(goalPosition))
             store.refreshJointState(joint)

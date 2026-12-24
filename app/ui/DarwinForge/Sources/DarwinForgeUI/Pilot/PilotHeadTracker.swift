@@ -107,6 +107,10 @@ public final class PilotHeadTracker: ObservableObject {
             lastSkipReason = "bus 미연결 — skip"
             return
         }
+        guard !store.emergencyStopActive else {
+            lastSkipReason = "비상정지(E-STOP) 래치 — skip"
+            return
+        }
         guard let gate, gate.armed else {
             lastSkipReason = "ARM 필요 — 수동 모드에서 ARM 후 활성"
             return

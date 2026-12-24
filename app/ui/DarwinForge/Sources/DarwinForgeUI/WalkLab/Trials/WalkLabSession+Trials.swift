@@ -25,7 +25,8 @@ import Foundation
 struct TrialStartCapture {
     let startedAt: Date
     let preset: WalkLabPreset
-    let config: TrialConfig
+    /// `var` 인 이유: 시작 guard 에서 막히면 연결 경로를 "명령 안 나감" 으로 되돌린다.
+    var config: TrialConfig
     /// sessionLogger 가 만든 jsonl 파일 경로 snapshot. nil = logger 비활성.
     let loggerFilePath: URL?
     /// sessionLogger 의 sessionId — trial.id 와 동일.
@@ -39,6 +40,22 @@ struct TrialStartCapture {
 }
 
 extension WalkLabSession {
+
+    /// 걸려 있는 trial capture 를 **기구학 미리보기** 로 되돌린다 — 로봇에 보행 명령이
+    /// 나가지 않았을 때 부른다.
+    ///
+    /// `captureTrialStart` 는 하드웨어 guard(dxl power · 토크 · IMU · caution preset)보다
+    /// 먼저 불리고 그때 bus 가 있으면 "실기 · 직결" 로 적는다. 그 뒤 guard 에서 막히면 모터는
+    /// 움직이지 않고 화면의 기구학 타이머만 도는데, 종전에는 그 trial 이 실기로 저장돼
+    /// 영구 보존되고 추천기의 실기 근거에 들어갔다 (통합 리뷰, 2026-12).
+    /// token 은 그대로다 — 같은 trial 이다.
+    @MainActor
+    func downgradeTrialCaptureToPreview() {
+        guard var capture = trialStartCapture else { return }
+        guard capture.config.isRealRobot || capture.config.robotLink != TrialRobotLink.none else { return }
+        capture.config = capture.config.withRobotLink(isRealRobot: false, robotLink: TrialRobotLink.none)
+        trialStartCapture = capture
+    }
 
     /// trial 시작 — start(_:) preflight 통과 직후 호출.
     @MainActor

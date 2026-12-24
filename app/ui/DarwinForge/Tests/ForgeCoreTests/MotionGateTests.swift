@@ -33,7 +33,8 @@ final class MotionGateTests: XCTestCase {
         // 진입 소견은 권고 구간이 없다 — 픽스처의 6.25 raw/ms 진입도 하드 (종전 5 / 3).
         XCTAssertEqual(report.hardCount, 6)
         XCTAssertEqual(report.advisoryCount, 2)
-        XCTAssertTrue(report.entryChecked)
+        // 세 페이지 묶음 — 둘째·셋째 페이지의 출발점은 주어진 자세가 아니다.
+        XCTAssertFalse(report.entryChecked)
         XCTAssertEqual(report.pages.map(\.pageId), [100, 101, 102])
         XCTAssertEqual(report.pages.map(\.safetyClass), [.caution, .highRisk, .safe])
         XCTAssertEqual(report.hardFindings.count, report.hardCount)

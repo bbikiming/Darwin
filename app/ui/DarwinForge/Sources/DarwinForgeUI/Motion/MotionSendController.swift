@@ -179,6 +179,7 @@ public final class MotionSendController: ObservableObject {
         guard !isSending else { return }
         isSending = true
         notice = nil
+        stopRequestedByUser = false
         let executor = self.executor
         runTask = Task { @MainActor [weak self] in
             let outcome = await executor.run(request, on: bus, shouldAbort: interlock, onFrame: onFrame)
@@ -194,18 +195,30 @@ public final class MotionSendController: ObservableObject {
             pendingConfirmation = .run(request)
         case .completed(_, let report):
             notice = Self.advisoryNotice(report)
+        case .cancelled where !stopRequestedByUser:
+            // 사용자가 멈춘 것이 아니다 — 인터록이 도중에 끊었다. 종전에는 아무 안내 없이
+            // 끝나서 "다 보냈다" 와 구분되지 않았다 (통합 리뷰, 2026-12).
+            notice = Self.interlockAbortNotice
         default:
             present(outcome)
         }
     }
 
+    /// 실행 도중 인터록(E-STOP · 연결 변경 · 보행/자동 기립/자세 이동)이 끊었을 때의 안내.
+    static let interlockAbortNotice =
+        "실행이 도중에 중단됐어요 — 비상정지, 연결 변경, 또는 보행·자동 기립·자세 이동 때문에 나머지를 보내지 않았습니다."
+
     /// 진행 중인 실행을 멈춘다 (정지 버튼, Space). 다음 쓰기 전에 반영된다.
     public func stop() {
         // Task 취소와 실행기 플래그 둘 다 — Task 가 아직 `run` 에 들어가지 않았으면
         // 플래그는 `run` 시작에서 지워지므로 취소가 막고, 이미 돌고 있으면 둘 다 본다.
+        stopRequestedByUser = true
         runTask?.cancel()
         executor.cancel()
     }
+
+    /// 지금(또는 방금 끝난) 실행을 사용자가 멈췄는가 — 인터록 중단과 구분하려고.
+    private var stopRequestedByUser = false
 
     /// 화면을 떠난다 — 실행을 멈추고, 떠 있던 확인과 자세 확인 기록을 버린다.
     public func viewDisappeared() {

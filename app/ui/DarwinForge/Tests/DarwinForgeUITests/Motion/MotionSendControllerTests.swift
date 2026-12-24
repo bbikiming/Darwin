@@ -148,6 +148,31 @@ final class MotionSendControllerTests: XCTestCase {
         XCTAssertEqual(send.playbackRoute(live: false, hasBus: true), .preview)
     }
 
+    // MARK: - 도중 중단 안내
+
+    /// 인터록이 실행을 도중에 끊으면 안내가 남는다 — 종전에는 아무 표시 없이 끝났다.
+    func testInterlockAbortMidRunLeavesANotice() async {
+        let bus = MockBus()
+        let send = MotionSendController()
+        var tripped = false
+        send.runPage(longPage(), mask: [], on: bus, interlock: { tripped })
+        await waitForFrames(2, on: bus)
+        tripped = true
+        await send.waitUntilIdle()
+        XCTAssertEqual(send.notice, MotionSendController.interlockAbortNotice)
+    }
+
+    /// 사용자가 멈춘 것은 안내하지 않는다 (본인이 방금 누른 것이다).
+    func testUserStopLeavesNoAbortNotice() async {
+        let bus = MockBus()
+        let send = MotionSendController()
+        send.runPage(longPage(), mask: [], on: bus, interlock: { false })
+        await waitForFrames(2, on: bus)
+        send.stop()
+        await send.waitUntilIdle()
+        XCTAssertNil(send.notice)
+    }
+
     // MARK: - 인터록
 
     private final class FakeLink: MotionSendInterlockSource {

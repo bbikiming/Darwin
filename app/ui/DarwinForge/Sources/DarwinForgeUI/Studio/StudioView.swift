@@ -763,6 +763,8 @@ public struct StudioView: View {
     /// 변경된 관절만 추려서 트래픽 절약 + 모터가 자체적으로 부드럽게 이동.
     private func applyToHardware(_ pose: RobotPose) async {
         guard let bus = store.bus else { return }
+        // E-STOP 래치 중에는 쓰지 않는다 (goal position 쓰기는 토크를 다시 켠다).
+        guard !store.emergencyStopActive else { return }
         let changed = pose.changedJoints(from: lastAppliedPose)
         if changed.isEmpty { return }
 

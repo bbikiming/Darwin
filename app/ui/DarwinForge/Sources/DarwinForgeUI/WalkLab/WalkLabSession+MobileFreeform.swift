@@ -131,7 +131,10 @@ extension WalkLabSession {
 
         guard let (store, bus) = swcResolveStoreAndCradle(preset) else { return false }
         swcApplySafetyDemotion()
-        if swcGuardHardwarePreflight(preset, store: store, bus: bus) { return false }
+        if swcGuardHardwarePreflight(preset, store: store, bus: bus) {
+            downgradeTrialCaptureToPreview()
+            return false
+        }
 
         current = preset
         if let tuning = mobileFreeformTuning {

@@ -135,6 +135,10 @@ public final class ConnectionStore: ObservableObject {
     /// 양쪽 weak — RootView 가 둘 다 strong 보유 (singleton lifecycle).
     weak var walkSession: WalkLabSession?
 
+    /// 온보드 보행 명령 경로의 열림/닫힘이 바뀌었다 (엔진 선택 · 자동 브로커링 토글).
+    /// 배지가 연결 모드와 함께 이것도 따라가야 한다 — `onboardCommandPathOpen` 참고.
+    let onboardCommandPathChanged = PassthroughSubject<Void, Never>()
+
     /// 현재 활성 endpoint (.usbSerial 또는 .network). 연결 해제 시 nil.
     public var activeEndpoint: Endpoint? {
         get { transport.activeEndpoint }
@@ -1405,6 +1409,13 @@ public final class ConnectionStore: ObservableObject {
         guard let bus = bus else {
             return .earlyReturn(.notConnected)
         }
+        // E-STOP 래치 중에는 자세를 보내지 않는다 — goal position 쓰기는 서보 토크를 다시
+        // 켠다. 복구는 이 경로가 아니라 `applyPoseSlowlyForRecovery` 를 쓴다.
+        guard !emergencyStopActive else {
+            let reason = "비상정지(E-STOP) 상태 — 복구 후 다시 시도"
+            self.lastSafetyEvent = "⚠ 자세 변경 거부 — \(reason)"
+            return .earlyReturn(.rejected(reason: reason))
+        }
 
         // 1) 현재 자세 read — 안전 검증의 기준. L6: ~20 readState 를 MainActor 밖에서
         //    실행(죽은 bus 면 20×timeout 동결 제거). bus 직렬화 락이 폴러와 직렬화.
@@ -2457,6 +2468,8 @@ public final class ConnectionStore: ObservableObject {
             emergencyStop()
             return
         }
+        // E-STOP 래치 중에는 머리도 움직이지 않는다 (goal position 쓰기는 토크를 다시 켠다).
+        guard !emergencyStopActive else { return }
         // 코얼레싱 — 직전 미완 머리 write 취소(latest-wins). 같은 MainActor 에서만
         // 접근하므로 race 없음.
         headDispatchTask?.cancel()

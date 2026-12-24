@@ -15,6 +15,14 @@ import XCTest
 /// 3. 보호가 없다면 `.unprotected` 로 적고 TODO 를 남긴다 — 없는 보호를 지어내지 않는다.
 ///
 /// 목록의 각 보호 분류는 2026-12 에 해당 파일의 호출부를 읽고 적은 것이다.
+///
+/// **E-STOP 래치** (2026-12 통합 리뷰 수정): IntentDispatcher · JointControlView · StudioView ·
+/// TeachCapture · PilotHeadTracker · WalkDiagnosticsView 와 래퍼 `applyPoseSmoothly` ·
+/// `writeHeadPose` 가 쓰기 직전에 `emergencyStopActive` 를 확인한다 — goal position 쓰기는
+/// 서보 토크를 다시 켜기 때문이다. `EStopLatchWriterGuardTests` 가 고정한다.
+/// `writeJointPosition` 은 래치를 직접 보지 않는다 (보행 스트리밍이 쓰며 그쪽이 isHardStopped
+/// 로 확인한다). 복구는 `applyPoseSlowlyForRecovery` 로 래치 중에 쓴다 — 의도된 예외.
+///
 /// 모든 호출자는 공통으로 Rust `JointController` 의 **관절 한계 clamp** 를 거친다
 /// (`fc_joint_set_position` / `fc_joint_set_positions_many`). clamp 는 한계 밖 값을
 /// 한계로 당길 뿐, 점프·속도·자기충돌을 막지 않는다 — 그래서 clamp 만 있는 호출자는
@@ -134,12 +142,12 @@ final class BusPositionWriteAllowListTests: XCTestCase {
         Caller(file: "DarwinForgeUI/Teach/TeachCapture.swift",
                calls: ["setPosition": 1],
                protection: .unprotected,
-               basis: "applySnapshot — 저장된 자세의 모든 관절에 그대로 setPosition. moving speed 설정도, SafeMotion.verify 도, 현재 자세와의 거리 검사도 없다.",
+               basis: "applySnapshot — 저장된 자세의 모든 관절에 그대로 setPosition. E-STOP 래치만 확인(2026-12 통합 리뷰 수정). moving speed 설정도, SafeMotion.verify 도, 현재 자세와의 거리 검사도 없다.",
                todo: "TODO(A02 후속): MotionExecutor.applyPose 또는 store.applyPoseSmoothly 로 옮긴다."),
         Caller(file: "DarwinForgeUI/Expert/WalkDiagnostics/WalkDiagnosticsView.swift",
                calls: ["setPosition": 1],
                protection: .unprotected,
-               basis: "walkSenderTick — 진단용 보행 송신. 100 ms 마다 다리 12관절에 개별 setPosition (try? 로 실패 무시). preflight·E-STOP 재확인·진입 검사 없음.",
+               basis: "walkSenderTick — 진단용 보행 송신. 100 ms 마다 다리 12관절에 개별 setPosition (try? 로 실패 무시). E-STOP 래치는 매 tick 확인(2026-12 통합 리뷰 수정). preflight·진입 검사 없음.",
                todo: "TODO(A02 후속): WalkLabSession 의 보행 스트리밍 경로로 합치거나 제거한다."),
     ]
 

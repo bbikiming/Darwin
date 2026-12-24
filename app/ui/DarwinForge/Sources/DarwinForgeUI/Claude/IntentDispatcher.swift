@@ -63,11 +63,16 @@ public final class IntentDispatcher: ObservableObject {
         case onboardWalk
 
         /// 연결 모드 → 배지 모드. `bus != nil` 만 보지 않는다 (보행 모드도 버스가 없다).
-        public static func from(_ connection: ConnectionMode) -> Mode {
+        ///
+        /// `onboardCommandPathOpen`: 텔레메트리가 끊겨 연결 모드는 `.offline` 이지만 온보드
+        /// 보행 명령은 나갈 수 있는 상태 (`ConnectionStore.onboardCommandPathOpen`). 그때
+        /// `.simulation`("드라이런") 으로 표시하지 않는다.
+        public static func from(_ connection: ConnectionMode,
+                                onboardCommandPathOpen: Bool = false) -> Mode {
             switch connection {
             case .jointEdit: return .hardware
             case .walk:      return .onboardWalk
-            case .offline:   return .simulation
+            case .offline:   return onboardCommandPathOpen ? .onboardWalk : .simulation
             }
         }
     }
@@ -88,12 +93,20 @@ public final class IntentDispatcher: ObservableObject {
     /// 보행 모드(버스 없음·로봇 연결됨)가 "드라이런" 으로 표시됐다. 구독 즉시 현재 값이
     /// 한 번 반영되고, 다시 불러도 이전 구독을 대체할 뿐이다.
     public func followConnectionMode(of store: ConnectionStore) {
-        connectionModeSubscription = store.connectionModePublisher.sink { [weak self] connection in
-            // ConnectionStore 는 @MainActor — 발행도 main actor 에서 일어난다.
-            MainActor.assumeIsolated {
-                self?.mode = Mode.from(connection)
-            }
+        // 엔진 선택 · 브로커링 토글은 연결 모드를 바꾸지 않지만 배지는 바꾼다.
+        let pathChanges = store.onboardCommandPathChanged.map { [weak store] _ -> ConnectionMode in
+            MainActor.assumeIsolated { store?.currentMode ?? .offline }
         }
+        connectionModeSubscription = store.connectionModePublisher
+            .merge(with: pathChanges)
+            .sink { [weak self, weak store] connection in
+                // ConnectionStore 는 @MainActor — 발행도 main actor 에서 일어난다.
+                MainActor.assumeIsolated {
+                    self?.mode = Mode.from(
+                        connection,
+                        onboardCommandPathOpen: store?.onboardCommandPathOpen ?? false)
+                }
+            }
     }
 
     /// 버스 없는 분기의 문구 선택용 — store 가 없으면 연결도 없다.
@@ -492,6 +505,12 @@ public final class IntentDispatcher: ObservableObject {
                     joint: KoreanUX.JointName.from(rawId: id), position: clipped, noBusState),
                 wasClipped: wasClipped
             )
+        }
+        // E-STOP 래치 중에는 관절 목표를 쓰지 않는다 — goal position 쓰기는 서보 토크를
+        // 다시 켠다. 래치는 사용자가 복구(RECOVER)해야 풀린다.
+        if connectionStore?.emergencyStopActive == true {
+            return ExecutionResult(speak: KoreanUX.EStopLatch.jointMoveRefused,
+                                   wasClipped: wasClipped)
         }
         do {
             let appliedPos = try bus.setPosition(jid, raw: UInt16(clamping: clipped))

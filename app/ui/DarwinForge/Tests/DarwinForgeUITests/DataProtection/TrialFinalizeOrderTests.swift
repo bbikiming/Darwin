@@ -237,6 +237,24 @@ final class TrialFinalizeOrderTests: XCTestCase {
         _ = try await savedTrial(session)
     }
 
+    // MARK: - 시작 guard 에서 막힌 trial
+
+    /// 통합 리뷰 수정 — capture 는 하드웨어 guard 보다 먼저 걸린다. guard 에서 막혀 모터
+    /// 명령이 나가지 않았으면 그 trial 은 실기가 아니다 (영구 보존·추천기 근거에서 빠진다).
+    func testBlockedStartDowngradesTheCaptureToPreview() throws {
+        let session = try makeWalkingSession(withBus: true)
+        let before = try XCTUnwrap(session.trialStartCapture)
+        XCTAssertTrue(before.config.isRealRobot, "precondition: bus 가 있어 실기로 걸렸다")
+
+        session.downgradeTrialCaptureToPreview()
+
+        let after = try XCTUnwrap(session.trialStartCapture)
+        XCTAssertFalse(after.config.isRealRobot)
+        XCTAssertEqual(after.config.robotLink, TrialRobotLink.none)
+        XCTAssertEqual(after.token, before.token, "같은 trial 이다 — token 은 그대로")
+        XCTAssertEqual(after.config.preset, before.config.preset)
+    }
+
     // MARK: - 자동 취소 (cancelWalkCycle)
 
     /// 기울기 경고가 지속돼 균형 완화가 보행을 자동 정지하면, 그 자리에서 trial 이 확정된다.

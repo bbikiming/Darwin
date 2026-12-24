@@ -25,11 +25,24 @@ public enum NoBusState: String, Equatable, Sendable, CaseIterable {
         case .walk, .jointEdit: return .onboardWalk
         }
     }
+
+    /// 연결 모드 + 온보드 명령 경로.
+    ///
+    /// 연결 모드는 텔레메트리에서 나오므로, 텔레메트리가 끊긴 동안에는 온보드 보행 명령이
+    /// 나갈 수 있는데도 `.offline` 이 된다. 그때 "드라이런 — 명령 미전송" 이라고 쓰지 않도록
+    /// 명령 경로가 열려 있으면 `.onboardWalk` 문구를 고른다. 그 문구의 "로봇 연결됨" 은
+    /// 이 경우 확인된 사실이 아니지만, "아무 명령도 안 나간다" 는 거짓보다 안전한 쪽이다.
+    public static func resolve(mode: ConnectionMode, onboardCommandPathOpen: Bool) -> NoBusState {
+        if mode == .offline && onboardCommandPathOpen { return .onboardWalk }
+        return from(mode)
+    }
 }
 
 extension ConnectionStore {
-    /// 버스가 없는 분기에서 문구를 고를 때 쓰는 상태 (`currentMode` 파생).
-    public var noBusState: NoBusState { NoBusState.from(currentMode) }
+    /// 버스가 없는 분기에서 문구를 고를 때 쓰는 상태 (`currentMode` + 온보드 명령 경로).
+    public var noBusState: NoBusState {
+        NoBusState.resolve(mode: currentMode, onboardCommandPathOpen: onboardCommandPathOpen)
+    }
 }
 
 extension KoreanUX {

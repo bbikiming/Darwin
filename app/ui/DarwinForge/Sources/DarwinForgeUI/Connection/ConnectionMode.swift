@@ -79,6 +79,19 @@ extension ConnectionStore {
     ///
     /// `@Published` 는 willSet 시점에 발행하므로 sink 안에서 `currentMode` 를 다시 읽으면
     /// 바뀌기 *전* 값이 나온다. 그래서 발행된 새 값으로 직접 파생한다.
+    /// 버스도 온보드 텔레메트리도 없는데 **온보드 보행 명령은 나갈 수 있는가**.
+    ///
+    /// `WalkLabOnboardBridge.shouldSend` 는 텔레메트리를 보지 않는다 — 온보드 엔진이 선택돼
+    /// 있고 자동 브로커링이 켜져 있으면(둘 다 사용자가 명시적으로 켠다) SSH 로 명령을 보낸다.
+    /// 연결 직후 첫 샘플이 오기 전이나 온보드 E-STOP 직후처럼 `telemetryMode == .offline` 인
+    /// 동안에도 그렇다. 이 값이 true 인데 "드라이런 — 명령이 전송되지 않아요" 라고 쓰면
+    /// 거짓이다 (통합 리뷰, 2026-12). SSH host 설정 여부는 여기서 알 수 없어 보지 않는다 —
+    /// 틀리더라도 "나갈 수 있다" 쪽으로 틀린다.
+    public var onboardCommandPathOpen: Bool {
+        guard let walk = walkSession else { return false }
+        return walk.walkingEngine == .robotisOnboard && walk.autoOnboardBrokering
+    }
+
     public var connectionModePublisher: AnyPublisher<ConnectionMode, Never> {
         $bus.map { $0 != nil }
             .combineLatest($telemetryMode)

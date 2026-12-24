@@ -1749,6 +1749,9 @@ public final class WalkLabSession {
         // Phase 2a — connection + cradle guard. nil 반환 시 caller return.
         guard let (store, bus) = swcResolveStoreAndCradle(preset) else { return }
 
+        // 아래 두 guard 에서 막히면 모터 명령은 나가지 않는다 — 이미 걸린 trial capture 를
+        // "실기" 로 남기지 않는다 (`downgradeTrialCaptureToPreview`).
+
         // **v1.12.2 (Codex P1-5 + re-review fix)** — walkLabStart 는 모든 guard
         // 통과 후 실 motor command issue 직전에 발행. 아래 guard 들은 각자 별도로
         // walkLabStartBlocked 발행.
@@ -1757,10 +1760,16 @@ public final class WalkLabSession {
         swcApplySafetyDemotion()
 
         // Phase 2c — caution preset + balanceCorrector OFF → 차단.
-        if swcGuardCautionPreset(preset) { return }
+        if swcGuardCautionPreset(preset) {
+            downgradeTrialCaptureToPreview()
+            return
+        }
 
         // Phase 2d — hardware preflight (dxl_power / torque / IMU plausibility).
-        if swcGuardHardwarePreflight(preset, store: store, bus: bus) { return }
+        if swcGuardHardwarePreflight(preset, store: store, bus: bus) {
+            downgradeTrialCaptureToPreview()
+            return
+        }
 
         // **v1.12.2 (Codex re-review fix)** — 모든 free + race + safety guard 통과.
         // 이 시점에 walkLabStart 발행 (단, onboard 경로면 SSH/brokering guard 가
@@ -1867,6 +1876,7 @@ public final class WalkLabSession {
     public var autoOnboardBrokering: Bool = false {
         didSet {
             guard autoOnboardBrokering != oldValue else { return }
+            store?.onboardCommandPathChanged.send()
             logSafetyEvent(
                 kind: .stateChange,
                 message: "자동 onboard brokering: \(autoOnboardBrokering ? "OFF→ON" : "ON→OFF")"
@@ -2027,6 +2037,7 @@ public final class WalkLabSession {
     public var walkingEngine: WalkingEngine = .macSparseKeyframe {
         didSet {
             guard walkingEngine != oldValue else { return }
+            store?.onboardCommandPathChanged.send()
             // **v1.11.8 (2026-05-18) — HIGH-2 fix**: 엔진 전환 시 onboardWalkingActive
             // 도 reset. 종전엔 사용자가 `.robotisOnboard` 활성 후 `.macSparseKeyframe`
             // 로 전환해도 onboardWalkingActive=true 유지 → UI stale 표시.

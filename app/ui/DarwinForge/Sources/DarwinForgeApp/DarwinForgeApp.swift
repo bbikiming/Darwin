@@ -185,13 +185,20 @@ struct DarwinForgeApp: App {
         // **A01** — 어떤 기록기보다 먼저: 이 프로세스는 앱이고 운영 저장소를 쓴다고 명시.
         // 고정이 없으면 XCTest 가 링크되거나 XCTest 환경 변수가 있는 셸에서 띄웠을 때
         // 실기 기록이 경고 없이 임시 디렉터리로 간다(`DarwinForgeDataRoot.pinOperatingRoot`).
-        if !DarwinForgeDataRoot.pinOperatingRoot() {
+        let pinned = DarwinForgeDataRoot.pinOperatingRoot()
+        if !pinned {
             NSLog("[DarwinForge] 경고: 데이터 저장 루트가 운영 저장소가 아닙니다: %@ — "
                   + "이번 실행의 기록은 보존되지 않을 수 있습니다.",
                   DarwinForgeDataRoot.defaultRoot().path)
         }
+        // 로그만으로는 사용자가 알 수 없다 — 첫 화면에 경고창을 띄운다.
+        dataRootWarning = pinned ? nil : DarwinForgeDataRoot.nonOperatingRootWarning()
+        _showDataRootWarning = State(initialValue: !pinned)
         _ = WalkTrialStore.shared
     }
+
+    private let dataRootWarning: String?
+    @State private var showDataRootWarning: Bool
 
     var body: some Scene {
         WindowGroup {
@@ -207,6 +214,11 @@ struct DarwinForgeApp: App {
                     minWidth: 1024, idealWidth: 1600, maxWidth: .infinity,
                     minHeight: 640, idealHeight: 1000, maxHeight: .infinity
                 )
+                .alert("기록이 임시 위치에 저장됩니다", isPresented: $showDataRootWarning) {
+                    Button("확인", role: .cancel) {}
+                } message: {
+                    Text(dataRootWarning ?? "")
+                }
         }
         // 2026-05-16 fix: maximize 회귀 차단 — defaultSize 를 visibleFrame 보다 큰 값
         // (4096×2560 = 5K iMac visibleFrame 상위) 으로 두면 시스템이 자동 clamp →

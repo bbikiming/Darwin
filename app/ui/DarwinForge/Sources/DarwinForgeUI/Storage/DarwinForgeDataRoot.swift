@@ -66,6 +66,15 @@ public enum DarwinForgeDataRoot {
     /// - Returns: 고정이 받아들여져 기본 루트가 운영 저장소로 풀리는가. false 인 경우:
     ///   러너 프로세스이거나, 이미 다른 루트로 결정된 뒤에 불렸거나, 운영 저장소 경로를
     ///   얻지 못했다. 앱은 false 를 받으면 기록이 운영 저장소로 가지 않는다는 뜻이므로 알린다.
+    /// 고정이 거부됐을 때 사용자에게 보일 문구. 앱이 시작할 때 경고창으로 띄운다 —
+    /// 종전에는 로그 한 줄뿐이어서, 실기 세션 전체가 임시 폴더에 기록되고도 화면에는
+    /// 아무 표시가 없었다 (통합 리뷰, 2026-12).
+    public static func nonOperatingRootWarning(root: URL = defaultRoot()) -> String {
+        "이번 실행의 보행·낙상 기록이 평소 저장소가 아니라 임시 위치에 저장됩니다. "
+            + "임시 위치의 기록은 보존되지 않을 수 있어요. 실기 실험 전에 앱을 종료하고 "
+            + "Finder 나 scripts/run-app.sh 로 다시 실행해 주세요.\n\n저장 위치: \(root.path)"
+    }
+
     @discardableResult
     public static func pinOperatingRoot() -> Bool {
         if !isTestRunnerProcess { pinState.set() }

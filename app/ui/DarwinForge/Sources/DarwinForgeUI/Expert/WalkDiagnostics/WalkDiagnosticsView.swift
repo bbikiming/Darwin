@@ -1213,6 +1213,12 @@ public struct WalkDiagnosticsView: View {
             stopWalkSender()
             return
         }
+        // E-STOP 래치가 걸리면 송신기를 멈춘다 — 종전에는 래치 뒤에도 100 ms 마다 다리
+        // 12관절 목표가 계속 나갔다 (goal position 쓰기는 토크를 다시 켠다).
+        guard !store.emergencyStopActive else {
+            stopWalkSender()
+            return
+        }
         let sample = engine.tick(dtMs: 100)
         let pose = walkPoseFromSample(sample)
         let legJoints: [JointID] = [
