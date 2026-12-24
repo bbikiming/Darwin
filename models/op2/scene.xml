@@ -3,7 +3,7 @@
 
   <worldbody>
     <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
-    <!-- 바닥: 로봇 geom(contype 1)을 받는다. -->
+    <!-- 바닥: 충돌 비트 1 을 가진 로봇 geom(보통 링크, 발바닥 상자)을 받는다. -->
     <geom name="floor" type="plane" size="0 0 0.05" contype="0" conaffinity="1" rgba="0.3 0.35 0.4 1"/>
   </worldbody>
 </mujoco>

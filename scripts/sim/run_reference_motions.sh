@@ -1,21 +1,45 @@
 #!/bin/bash
 # 공식 motion_4096.bin 의 모든 모션 사슬을 의도된 시작 자세에서 재생한다.
-#   run_reference_motions.sh <motiontest 실행 파일> [motiontest 옵션...]
-# init(1) 에서 시작: 제스처·춤·물구나무.  walkready(9) 에서 시작: 킥·패스·앉기/서기·눕기/일어나기.
+#   run_reference_motions.sh <motiontest> [motiontest 옵션...]      기준 모델로 22개 시나리오
+#   run_reference_motions.sh <motiontest> --seeds N [--perturb fo…]  모델 값을 흔들어 시나리오마다 N 번
+#
+# init(1) 에서 시작: 제스처·춤·물구나무.  walkready(9) 에서 시작: 킥·패스·앉기/서기·눕기.
 # 기립 10 은 엎드린 자세, 11 은 누운 자세에서 시작한다.
 # 90(lie down)·91(lie up)은 엎드린 채 끝나는 모션이라, 뒤에 기립 10 을 이어 "다시 서는가"로 판정한다.
-# 판정은 각 시나리오의 마지막 페이지가 서서 끝나는가(몸통 기울기 20° 미만, 높이 0.20 m 초과).
+# 판정: 시나리오의 마지막 페이지가 서서 끝나고(몸통 기울기 20° 미만, 높이 0.20 m 초과)
+#       수치 경고가 없을 것. motiontest 의 종료 코드 0 이 통과다.
 T="$1"; shift
 R="$(cd "$(dirname "$0")/../.." && pwd)"
 B="$R/research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin"
 M="$R/models/op2/scene.xml"
+SCENARIOS=()
+for p in 2 3 4 5 6 17 23 24 27 29 31 38 41 54; do SCENARIOS+=("stand 1 $p"); done
+for p in 12 13 70 71; do SCENARIOS+=("stand 9 $p"); done
+SCENARIOS+=("stand 9 15 16" "stand 9 90 91 10" "prone 10" "supine 11")
+
+if [ "$1" = "--seeds" ]; then
+  N="$2"; shift 2; EXTRA="$*"; total=0; passed=0
+  for sc in "${SCENARIOS[@]}"; do
+    # 시드마다 종료 코드를 모은다. 0 통과, 3 넘어짐, 4 수치 경고. 8개씩 병렬.
+    codes=$(for seed in $(seq 1 "$N"); do
+      ( "$T" "$M" "$B" $sc --seed "$seed" $EXTRA >/dev/null 2>&1; echo $? ) &
+      [ $((seed % 8)) -eq 0 ] && wait
+    done; wait)
+    ok=$(echo "$codes" | grep -c '^0$'); bad=$(echo "$codes" | grep -c '^4$')
+    printf "%-18s 통과 %3d / %d%s\n" "$sc" "$ok" "$N" "$([ "$bad" -gt 0 ] && echo "  (수치 경고 $bad)")"
+    total=$((total + N)); passed=$((passed + ok))
+  done
+  echo "합계: $passed / $total"
+  [ "$passed" -eq "$total" ]; exit $?
+fi
+
 fail=0
-run() { "$T" "$M" "$B" "$@" | grep "^page" | tail -n "$N" || true; "$T" "$M" "$B" "$@" >/dev/null || fail=$((fail+1)); }
-N=1
-for p in 2 3 4 5 6 17 23 24 27 29 31 38 41 54; do run stand 1 $p "$@"; done
-for p in 12 13 70 71; do run stand 9 $p "$@"; done
-N=2; run stand 9 15 16 "$@"
-N=3; run stand 9 90 91 10 "$@"
-N=1; run prone 10 "$@"; run supine 11 "$@"
-echo "실패한 시나리오: $fail / 22"
+for sc in "${SCENARIOS[@]}"; do
+  n=$(($(echo "$sc" | wc -w) - 2)); [ "${sc%% *}" != "stand" ] && n=1
+  out=$("$T" "$M" "$B" $sc "$@"); code=$?
+  echo "$out" | grep "^page" | tail -n "$n"
+  echo "$out" | grep "^수치 경고"
+  [ "$code" -ne 0 ] && fail=$((fail + 1))
+done
+echo "실패한 시나리오: $fail / ${#SCENARIOS[@]}"
 exit $fail

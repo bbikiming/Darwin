@@ -11,10 +11,13 @@
     가정하고 URDF 질량에 맞춘 값을 MuJoCo 가 계산한다.
   * 액추에이터 — 토크 한계와 감쇠는 MX-28 사양서에서 유도했고, kp·마찰은 OP3 논문 값(다른 서보),
     전기자 관성은 환산 추정이다. 모두 MX-28 을 직접 식별한 값이 아니다.
-  * 충돌 — 링크 메시의 볼록 껍질끼리, 그리고 바닥과 충돌. 껍질은 실제 부품보다 부풀어 있고,
+  * 충돌 — 링크 메시의 볼록 껍질끼리, 그리고 바닥과 충돌(발은 발바닥 상자가 바닥을 맡는다).
+    껍질은 실제 부품보다 부풀어 있고,
     구조상 이웃과 공식 모션에서 겹치는 쌍은 뺐다(MEASURED_EXCLUDES 의 주석).
 """
 import math
+import os
+import struct
 import sys
 import xml.etree.ElementTree as ET
 
@@ -61,6 +64,46 @@ def origin(elem):
     return floats(o.get("xyz")), rpy_quat(floats(o.get("rpy")))
 
 
+def quat_rotate(q, v):
+    w, x, y, z = q
+    tx, ty, tz = 2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])
+    return (v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz,
+            v[2] + w * tz + x * ty - y * tx)
+
+
+def stl_vertices(path, scale, pos, quat):
+    """이진 STL 의 꼭짓점을 링크 좌표로 돌려준다."""
+    data = open(path, "rb").read()
+    count = struct.unpack_from("<I", data, 80)[0]
+    if len(data) != 84 + 50 * count:
+        raise SystemExit(f"{path}: 이진 STL 이 아니다")
+    raw = set()
+    for i in range(count):
+        f = struct.unpack_from("<12f", data, 84 + 50 * i)
+        raw.update((f[3:6], f[6:9], f[9:12]))
+    return [tuple(p + c for p, c in zip(pos, quat_rotate(quat, [a * k for a, k in zip(v, scale)])))
+            for v in raw]
+
+
+# 발바닥 판 두께. 메시의 발바닥은 평면(0.2 mm 이내)이고 그 위 2~3 mm 가 판이다.
+SOLE_THICKNESS = 0.003
+MESH_DIR = "../../vendor/robotis-op2-common/meshes"      # op2.xml 기준 상대 경로
+
+
+def sole_box(vertices):
+    """발 메시의 가장 낮은 면에 맞춘 상자 (pos, half-size). 바닥과의 접촉은 이 상자가 맡는다.
+
+    메시 볼록 껍질을 바닥에 대면 접촉점이 실제 모서리보다 최대 9 mm 안쪽에 잡히고 좌우가 달랐다
+    (2026-12-24 측정). 상자는 네 모서리에서 정확히 닿는다.
+    """
+    zmin = min(v[2] for v in vertices)
+    bottom = [v for v in vertices if v[2] < zmin + 0.0002]
+    lo = [min(v[i] for v in bottom) for i in (0, 1)]
+    hi = [max(v[i] for v in bottom) for i in (0, 1)]
+    pos = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, zmin + SOLE_THICKNESS / 2]
+    return pos, [(hi[0] - lo[0]) / 2, (hi[1] - lo[1]) / 2, SOLE_THICKNESS / 2]
+
+
 def limit_for(joint):
     for key, deg in SOFT_LIMIT_DEG:
         if key in joint:
@@ -84,6 +127,7 @@ def main():
     if "--base-z" in sys.argv:
         base_z = float(sys.argv[sys.argv.index("--base-z") + 1])
     urdf, out_path = args
+    mesh_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(out_path)), MESH_DIR))
     robot = ET.parse(urdf).getroot()
     links = {l.get("name"): l for l in robot.findall("link")}
     children = {}
@@ -107,8 +151,15 @@ def main():
             meshes.append((mesh_name, mesh_file, scale))
         pos, quat = origin(visual)
         mass = float(inertial.find("mass").get("value"))
+        is_foot = name.endswith("ank_roll_link")
         lines.append(f'{indent}<geom name="{name}_geom" type="mesh" mesh="{mesh_name}" '
-                     f'pos="{fmt(pos)}" quat="{fmt(quat)}" mass="{mass:.6g}"/>')
+                     f'pos="{fmt(pos)}" quat="{fmt(quat)}" mass="{mass:.6g}"'
+                     + (' class="foot_hull"' if is_foot else '') + '/>')
+        if is_foot:
+            verts = stl_vertices(os.path.join(mesh_dir, mesh_file), floats(scale), pos, quat)
+            bpos, bsize = sole_box(verts)
+            lines.append(f'{indent}<geom name="{name[0]}_sole" class="sole" type="box" '
+                         f'pos="{fmt(bpos)}" size="{fmt(bsize)}"/>')
 
     def emit_body(joint, indent):
         child = joint.find("child").get("link")
@@ -145,7 +196,7 @@ def main():
     out = ['<!-- 생성 파일: scripts/sim/gen_op2_mjcf.py. 직접 고치지 말 것. -->',
            '<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터는 OP3 논문 값. -->',
            '<mujoco model="robotis_op2">',
-           '  <compiler angle="radian" meshdir="../../vendor/robotis-op2-common/meshes" autolimits="true"/>',
+           f'  <compiler angle="radian" meshdir="{MESH_DIR}" autolimits="true"/>',
            '  <option timestep="0.002"/>',
            '',
            '  <default>',
@@ -157,8 +208,12 @@ def main():
            '    <!--   frictionloss 0.03, kp 21.1: OP3 논문 값 그대로(자리표시). 식별 전. -->',
            '    <joint damping="0.434" armature="0.0134" frictionloss="0.03"/>',
            '    <position kp="21.1" forcerange="-2.5 2.5"/>',
-           '    <!-- 로봇 geom 은 바닥과도, 서로도 충돌한다. 빼는 쌍은 아래 <contact>. -->',
-           '    <geom contype="1" conaffinity="1" rgba="0.82 0.82 0.85 1"/>',
+           '    <!-- 충돌 비트: 1 = 바닥, 2 = 몸끼리. 바닥은 contype 0 / conaffinity 1 (scene.xml). -->',
+           '    <!-- 보통의 링크: 바닥과도 서로도 충돌. 빼는 쌍은 아래 <contact>. -->',
+           '    <geom contype="3" conaffinity="2" rgba="0.82 0.82 0.85 1"/>',
+           '    <!-- 발: 메시 껍질은 몸끼리만, 바닥은 보이지 않는 발바닥 상자가 맡는다(group 3 = 숨김). -->',
+           '    <default class="foot_hull"><geom contype="2" conaffinity="2"/></default>',
+           '    <default class="sole"><geom contype="1" conaffinity="0" mass="0" group="3" rgba="0.1 0.8 0.3 0.4"/></default>',
            '    <mesh inertia="convex"/>',
            '    <site size="0.004" rgba="1 0 0 1"/>',
            '  </default>',

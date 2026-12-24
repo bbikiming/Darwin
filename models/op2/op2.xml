@@ -13,8 +13,12 @@
     <!--   frictionloss 0.03, kp 21.1: OP3 논문 값 그대로(자리표시). 식별 전. -->
     <joint damping="0.434" armature="0.0134" frictionloss="0.03"/>
     <position kp="21.1" forcerange="-2.5 2.5"/>
-    <!-- 로봇 geom 은 바닥과도, 서로도 충돌한다. 빼는 쌍은 아래 <contact>. -->
-    <geom contype="1" conaffinity="1" rgba="0.82 0.82 0.85 1"/>
+    <!-- 충돌 비트: 1 = 바닥, 2 = 몸끼리. 바닥은 contype 0 / conaffinity 1 (scene.xml). -->
+    <!-- 보통의 링크: 바닥과도 서로도 충돌. 빼는 쌍은 아래 <contact>. -->
+    <geom contype="3" conaffinity="2" rgba="0.82 0.82 0.85 1"/>
+    <!-- 발: 메시 껍질은 몸끼리만, 바닥은 보이지 않는 발바닥 상자가 맡는다(group 3 = 숨김). -->
+    <default class="foot_hull"><geom contype="2" conaffinity="2"/></default>
+    <default class="sole"><geom contype="1" conaffinity="0" mass="0" group="3" rgba="0.1 0.8 0.3 0.4"/></default>
     <mesh inertia="convex"/>
     <site size="0.004" rgba="1 0 0 1"/>
   </default>
@@ -98,7 +102,8 @@
                 <geom name="l_ank_pitch_link_geom" type="mesh" mesh="geo_op_left_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
                 <body name="l_ank_roll_link" pos="0 0 0" quat="1 0 0 0">
                   <joint name="l_ank_roll" axis="1 0 0" range="-0.785398 0.785398"/>
-                  <geom name="l_ank_roll_link_geom" type="mesh" mesh="geo_op_left_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794"/>
+                  <geom name="l_ank_roll_link_geom" type="mesh" mesh="geo_op_left_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794" class="foot_hull"/>
+                  <geom name="l_sole" class="sole" type="box" pos="-6.57081848e-06 0.0105 -0.032" size="0.0520934277 0.033 0.0015"/>
                 </body>
               </body>
             </body>
@@ -122,7 +127,8 @@
                 <geom name="r_ank_pitch_link_geom" type="mesh" mesh="geo_op_right_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
                 <body name="r_ank_roll_link" pos="0 0 0" quat="1 0 0 0">
                   <joint name="r_ank_roll" axis="1 0 0" range="-0.785398 0.785398"/>
-                  <geom name="r_ank_roll_link_geom" type="mesh" mesh="geo_op_right_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794"/>
+                  <geom name="r_ank_roll_link_geom" type="mesh" mesh="geo_op_right_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794" class="foot_hull"/>
+                  <geom name="r_sole" class="sole" type="box" pos="-6.57654098e-06 -0.0105 -0.032" size="0.0520934219 0.033 0.0015"/>
                 </body>
               </body>
             </body>

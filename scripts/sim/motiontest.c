@@ -9,6 +9,11 @@
 //             --kp-scale <x>  위치 게인 배율(민감도 확인용)
 //             --force <N·m>   토크 한계 덮어쓰기(민감도 확인용)
 //             --fine-from <t> 이 시각부터 40 ms 마다 찍는다(--trace 와 함께)
+//             --seed <n>      모델 값을 흔든다(마찰·영점·질량·게인·감쇠·토크). 같은 n 은 같은 결과
+//             --perturb <글자> 흔들 요인만 고른다: f 마찰, o 영점, m 질량, g 게인, d 감쇠, t 토크 (기본 전부)
+//             --offset-deg <x> 영점 오차의 범위 ±x° (기본 2.9)
+//             --fuzz <초>     마구잡이 목표를 넣어 수치 안정성만 본다(페이지 없이)
+//             --dt <초>       시뮬 시간 간격 덮어쓰기(기본은 모델의 0.002)
 //             --scan          물리 없이 자세만 넣어 몸 부위 쌍별 최소 거리를 잰다(PAIR 줄 출력)
 //
 // 재생 로직은 로봇 펌웨어의 Action::Process() 를 그대로 옮긴 것이다
@@ -239,7 +244,20 @@ static double tilt_deg(const mjData* d, int body) {
   return acos(c) * 180.0 / M_PI;
 }
 
-typedef struct { double maxTilt, maxTau, satTime, time; long clipped, ticks; double minZ; } Stats;
+typedef struct {
+  double maxTilt, maxTau, satTime, time; long clipped, ticks; double minZ;
+  double maxErr; int maxErrJoint;            // 목표-실제 관절각 차이의 최대(rad)와 그 관절 ID
+} Stats;
+
+// --seed: 모델 값을 실제 로봇에서 있을 법한 범위로 흔든다(결정적 난수).
+//   바닥 마찰 ×0.5~1.0, 관절 영점 ±2.9°, 링크 질량 ×0.9~1.1, 위치 게인 ×0.8~1.25,
+//   감쇠 ×0.8~1.25, 토크 한계 ×0.92~1.0(배터리가 내려간 쪽). 범위의 앞 셋은 OP3 축구 논문의 것.
+static unsigned long long g_rng;
+static double g_offset[NJ];                  // 관절 영점 오차(rad) — 목표에 더해진다.
+static double rnd(double lo, double hi) {
+  g_rng = g_rng * 6364136223846793005ULL + 1442695040888963407ULL;
+  return lo + (hi - lo) * (double)((g_rng >> 11) & ((1ULL << 53) - 1)) / (double)(1ULL << 53);
+}
 
 static double g_kp0[NJ], g_kpScale = 1.0, g_fineFrom = 1e9;
 
@@ -275,7 +293,7 @@ static void tick(const mjModel* m, mjData* d, const Action* a, int torso, Stats*
   int clippedNow = 0;
   for (int id = 1; id < NJ; id++) {
     int act = id - 1;
-    double q = raw2rad(a->value[id]);
+    double q = raw2rad(a->value[id]) + g_offset[id];
     double lo = m->actuator_ctrlrange[2*act], hi = m->actuator_ctrlrange[2*act+1];
     if (q < lo) { q = lo; clippedNow = 1; }
     if (q > hi) { q = hi; clippedNow = 1; }
@@ -299,6 +317,10 @@ static void tick(const mjModel* m, mjData* d, const Action* a, int torso, Stats*
     if (tl > st->maxTilt) st->maxTilt = tl;
     if (mx > st->maxTau) st->maxTau = mx;
     if (sat) st->satTime += m->opt.timestep;
+    for (int act = 0; act < m->nu; act++) {
+      double e = fabs(d->ctrl[act] - d->qpos[m->jnt_qposadr[m->actuator_trnid[2 * act]]]);
+      if (e > st->maxErr) { st->maxErr = e; st->maxErrJoint = act + 1; }
+    }
     if (d->xpos[3*torso+2] < st->minZ) st->minZ = d->xpos[3*torso+2];
     st->time += m->opt.timestep;
   }
@@ -314,9 +336,12 @@ static void tick(const mjModel* m, mjData* d, const Action* a, int torso, Stats*
 }
 
 int main(int argc, char** argv) {
-  if (argc < 5) { fprintf(stderr, "usage: motiontest scene.xml motion.bin stand|prone|supine page...\n"); return 2; }
+  if (argc < 4) { fprintf(stderr, "usage: motiontest scene.xml motion.bin stand|prone|supine page...\n"); return 2; }
   int trace = 0, posePage = 9, pages[64], npages = 0;
   double forceOverride = 0;
+  unsigned long long seed = 0;
+  const char* perturb = "fomgdt";
+  double offsetDeg = 2.9, fuzzSeconds = 0, dt = 0;
   for (int i = 4; i < argc; i++) {
     if (!strcmp(argv[i], "--trace")) trace = 1;
     else if (!strcmp(argv[i], "--pose")) posePage = atoi(argv[++i]);
@@ -324,6 +349,11 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--force")) forceOverride = atof(argv[++i]);
     else if (!strcmp(argv[i], "--fine-from")) g_fineFrom = atof(argv[++i]);
     else if (!strcmp(argv[i], "--scan")) g_scan = 1;
+    else if (!strcmp(argv[i], "--seed")) seed = strtoull(argv[++i], NULL, 10);
+    else if (!strcmp(argv[i], "--perturb")) perturb = argv[++i];
+    else if (!strcmp(argv[i], "--offset-deg")) offsetDeg = atof(argv[++i]);
+    else if (!strcmp(argv[i], "--fuzz")) fuzzSeconds = atof(argv[++i]);
+    else if (!strcmp(argv[i], "--dt")) dt = atof(argv[++i]);
     else if (npages < 64) pages[npages++] = atoi(argv[i]);
   }
   FILE* f = fopen(argv[2], "rb");
@@ -332,6 +362,7 @@ int main(int argc, char** argv) {
   char err[1000] = "";
   mjModel* m = mj_loadXML(argv[1], NULL, err, sizeof err);
   if (!m) { fprintf(stderr, "load error: %s\n", err); return 1; }
+  if (dt > 0) m->opt.timestep = dt;
   mjData* d = mj_makeData(m);
   int torso = mj_name2id(m, mjOBJ_BODY, "body_link");
   for (int id = 1; id < NJ; id++) g_kp0[id] = m->actuator_gainprm[mjNGAIN * (id - 1)];
@@ -340,9 +371,36 @@ int main(int argc, char** argv) {
       m->actuator_forcerange[2*act] = -forceOverride; m->actuator_forcerange[2*act+1] = forceOverride;
     }
 
-  if (g_scan) {                                    // 로봇의 모든 형상이 서로 충돌하게 하고 3 cm 까지 본다.
+  if (seed) {
+    g_rng = seed * 0x9E3779B97F4A7C15ULL + 1;
+    for (int i = 0; i < 4; i++) rnd(0, 1);
+    double fr = rnd(0.5, 1.0), kp = rnd(0.8, 1.25), dmp = rnd(0.8, 1.25), frc = rnd(0.92, 1.0);
+    // --perturb 에 글자가 없는 요인은 난수는 뽑되 적용하지 않는다(시드별 값이 요인 선택과 무관하게 같도록).
+    if (!strchr(perturb, 'f')) fr = 1;
+    if (!strchr(perturb, 'g')) kp = 1;
+    if (!strchr(perturb, 'd')) dmp = 1;
+    if (!strchr(perturb, 't')) frc = 1;
+    for (int g = 0; g < m->ngeom; g++) m->geom_friction[3 * g] *= fr;
+    for (int id = 1; id < NJ; id++) {
+      double off = rnd(-offsetDeg, offsetDeg) * M_PI / 180;
+      g_offset[id] = strchr(perturb, 'o') ? off : 0;
+      g_kp0[id] *= kp;
+    }
+    for (int v = 6; v < m->nv; v++) m->dof_damping[v] *= dmp;
+    for (int act = 0; act < m->nu; act++) { m->actuator_forcerange[2*act] *= frc; m->actuator_forcerange[2*act+1] *= frc; }
+    for (int b = 1; b < m->nbody; b++) {
+      double k = rnd(0.9, 1.1);
+      if (!strchr(perturb, 'm')) k = 1;
+      m->body_mass[b] *= k;
+      for (int i = 0; i < 3; i++) m->body_inertia[3 * b + i] *= k;
+    }
+    mj_setConst(m, d);
+    printf("seed=%llu 마찰 x%.2f 게인 x%.2f 감쇠 x%.2f 토크 x%.2f 총질량 %.3f kg\n", seed, fr, kp, dmp, frc, mj_getTotalmass(m));
+  }
+
+  if (g_scan) {                                    // 로봇의 모든 형상이 서로 충돌하게 하고 1.5 cm 까지 본다.
     for (int g = 0; g < m->ngeom; g++)
-      if (m->geom_bodyid[g] != 0) { m->geom_contype[g] = 1; m->geom_conaffinity[g] = 1; m->geom_margin[g] = 0.015; }
+      if (m->geom_bodyid[g] != 0 && m->geom_group[g] != 3) { m->geom_contype[g] = 1; m->geom_conaffinity[g] = 1; m->geom_margin[g] = 0.015; }
     for (int i = 0; i < MAXB; i++) for (int j = 0; j < MAXB; j++) g_minDist[i][j] = 1e9;
   }
 
@@ -367,12 +425,32 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 250; i++) tick(m, d, &a, torso, &settle, 0);     // 2초 안정화
   printf("start=%s  after settle: z=%.3f tilt=%.1f°\n", start, d->xpos[3*torso+2], tilt_deg(d, torso));
 
+  if (fuzzSeconds > 0) {
+    // 마구잡이 입력: 0.3초마다 모든 관절 목표를 전 범위(0..4095)에서 새로 뽑는다. 넘어져도 된다 —
+    // 보는 것은 수치 경고·NaN 이 없는가, 그리고 관절이 범위를 크게 벗어나지 않는가다.
+    if (!seed) g_rng = 12345;
+    Stats st = {0}; st.minZ = 1e9;
+    double worstOver = 0;
+    for (long t = 0; t < (long)(fuzzSeconds / 0.008); t++) {
+      if (t % 37 == 0) for (int id = 1; id < NJ; id++) a.value[id] = (unsigned short)rnd(0, 4095.99);
+      tick(m, d, &a, torso, &st, 0);
+      for (int j = 1; j < m->njnt; j++) {
+        double q = d->qpos[m->jnt_qposadr[j]], over = fmax(m->jnt_range[2*j] - q, q - m->jnt_range[2*j+1]);
+        if (over > worstOver) worstOver = over;
+      }
+    }
+    printf("fuzz %.0fs: 최대 토크 %.2f, 관절 범위 초과 최대 %.1f°, 끝 높이 %.3f\n", fuzzSeconds, st.maxTau,
+           worstOver * 180 / M_PI, d->xpos[3*torso+2]);
+  }
+
   int allOk = 1;   // 종료 코드: 마지막 페이지가 서서 끝나면 0, 아니면 3.
   for (int k = 0; k < npages; k++) {
     Page head; load_page(pages[k], &head);
     if (!action_start(&a, pages[k])) { printf("page %3d: 재생할 내용 없음\n", pages[k]); continue; }
     g_curPage = pages[k];
     Stats st = {0}; st.minZ = 1e9;
+    double x0 = d->xpos[3*torso], y0 = d->xpos[3*torso+1];
+    double yaw0 = atan2(d->xmat[9*torso+3], d->xmat[9*torso]);
     if (trace) printf("  page %d '%s'\n", pages[k], head.name);
     int guard = 0;
     while (a.playing && guard++ < 20000) { action_process(&a); tick(m, d, &a, torso, &st, trace); }
@@ -381,16 +459,27 @@ int main(int argc, char** argv) {
     double tl = tilt_deg(d, torso), z = d->xpos[3*torso+2];
     int upright = tl < 20.0 && z > 0.20;
     allOk = upright;                            // 판정은 마지막 페이지의 끝 자세로 한다.
+    double drift = hypot(d->xpos[3*torso] - x0, d->xpos[3*torso+1] - y0);
+    double dyaw = (atan2(d->xmat[9*torso+3], d->xmat[9*torso]) - yaw0) * 180 / M_PI;
+    if (dyaw > 180) dyaw -= 360;
+    if (dyaw < -180) dyaw += 360;
     printf("page %3d %-10s %5.2fs  끝: 기울기 %5.1f° 높이 %.3f  | 최대 기울기 %5.1f° 최저 높이 %.3f"
-           " 최대 토크 %.2f 포화 %4.1f%% 목표 잘림 %ld틱  => %s\n",
+           " 최대 토크 %.2f 포화 %4.1f%% 목표 잘림 %ld틱 | 이동 %4.1fcm 회전 %+5.1f° 추종오차 %4.1f°(ID %d)  => %s\n",
            pages[k], head.name, playTime, tl, z, st.maxTilt, st.minZ, st.maxTau,
-           100.0 * st.satTime / st.time, st.clipped, upright ? "서 있음" : "넘어짐/누움");
+           100.0 * st.satTime / st.time, st.clipped, 100 * drift, dyaw,
+           st.maxErr * 180 / M_PI, st.maxErrJoint, upright ? "서 있음" : "넘어짐/누움");
   }
   if (g_scan)
     for (int i = 1; i < m->nbody && i < MAXB; i++) for (int j = i + 1; j < m->nbody && j < MAXB; j++)
       if (g_minDist[i][j] < 1e8)
         printf("PAIR %s %s %.4f %d\n", mj_id2name(m, mjOBJ_BODY, i), mj_id2name(m, mjOBJ_BODY, j), g_minDist[i][j], g_minPage[i][j]);
+  // 수치 불안정(MuJoCo 경고)이나 NaN 이 한 번이라도 있으면 결과를 믿지 않는다 — 종료 코드 4.
+  long warnings = 0;
+  for (int i = 0; i < mjNWARNING; i++) warnings += d->warning[i].number;
+  int finite = 1;
+  for (int i = 0; i < m->nq; i++) if (!isfinite(d->qpos[i])) finite = 0;
+  if (warnings || !finite) { printf("수치 경고 %ld건, 유한값 %s\n", warnings, finite ? "예" : "아니오"); allOk = -1; }
   mj_deleteData(d);
   mj_deleteModel(m);
-  return allOk ? 0 : 3;
+  return allOk == 1 ? 0 : (allOk == 0 ? 3 : 4);
 }
