@@ -164,7 +164,11 @@ public final class MotionLearningController: ObservableObject {
     private let backend: MotionLearningBackend
     private var job: Task<Void, Never>?
     /// 실행마다 바뀌는 번호 — 멈춘 뒤 늦게 도착한 결과를 버리는 데 쓴다.
-    private var runID = 0
+    /// 새 작업이 시작되면 앞 작업의 결과는 버려진다. 그 앞 작업이 대본 변환이었다면 "변환 중" 표시도
+    /// 여기서 끈다 — 안 그러면 버려진 작업이 끄지 못해 표시가 영영 남는다.
+    private var runID = 0 {
+        didSet { if isLoadingScript { isLoadingScript = false } }
+    }
     private var stopRequested = false
 
     public init(available: Bool = MotionSim.isAvailable,
@@ -247,8 +251,8 @@ public final class MotionLearningController: ObservableObject {
             return
         }
         scriptError = nil
-        isLoadingScript = true
         runID += 1
+        isLoadingScript = true
         let id = runID
         let backend = self.backend
         job = Task { [weak self] in
@@ -264,8 +268,16 @@ public final class MotionLearningController: ObservableObject {
                 self.referenceTrajectory = played.trajectory
             case .failure(let error):
                 self.scriptError = Self.describeScript(error)
+                // 원본 재생을 기다리던 중에 대본을 불렀다면 그 결과는 버려졌다 — 다시 불러 화면을 채운다.
+                if self.referenceTrajectory == nil { self.loadReference() }
             }
         }
+    }
+
+    /// 대본을 엔진에 넘기기 전에 걸러졌을 때(파일을 못 읽음 등) 이유를 화면에 남긴다.
+    public func rejectScript(_ reason: String) {
+        guard !phase.isBusy, !isLoadingScript else { return }
+        scriptError = reason
     }
 
     /// 불러온 대본을 닫고 고른 공식 동작으로 돌아간다.
@@ -344,8 +356,13 @@ public final class MotionLearningController: ObservableObject {
     private func run(id: Int, config: MotionLearnConfig, generations: Int, assets: MotionSimAssets,
                      backend: MotionLearningBackend) async {
         do {
-            let (started, reference) = try await Task.detached(priority: .userInitiated) {
-                (try backend.start(config, assets), try backend.trajectory(config, nil, assets))
+            // 계산은 한 덩어리씩 넘긴다 — 화면을 떠나면 지금 덩어리만 끝내고 다음은 시작하지 않는다.
+            let started = try await Task.detached(priority: .userInitiated) {
+                try backend.start(config, assets)
+            }.value
+            guard isCurrent(id) else { return }
+            let reference = try await Task.detached(priority: .userInitiated) {
+                try backend.trajectory(config, nil, assets)
             }.value
             guard isCurrent(id) else { return }
             task = started.task
@@ -385,9 +402,12 @@ public final class MotionLearningController: ObservableObject {
             let offsets = bestOffsets
             let zeros = [Double](repeating: 0, count: offsets.count)
             let seeds = Self.validationSeeds
-            let (before, after) = try await Task.detached(priority: .userInitiated) {
-                (try backend.evaluate(config, zeros, seeds, assets),
-                 try backend.evaluate(config, offsets, seeds, assets))
+            let before = try await Task.detached(priority: .userInitiated) {
+                try backend.evaluate(config, zeros, seeds, assets)
+            }.value
+            guard isCurrent(id) else { return }
+            let after = try await Task.detached(priority: .userInitiated) {
+                try backend.evaluate(config, offsets, seeds, assets)
             }.value
             guard isCurrent(id) else { return }
             validation = Validation(before: before, after: after)

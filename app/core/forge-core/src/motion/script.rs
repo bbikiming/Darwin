@@ -44,6 +44,9 @@ const RAW_PER_DEG: f64 = 4096.0 / 360.0;
 const TICK_SECONDS: f64 = 0.008;
 /// 스텝 하나의 이동 시간 상한(틱). 시간 바이트가 255 까지라 2.04초다.
 const MAX_STEP_TICKS: u32 = 250;
+/// 대본의 길이 상한(초). 쪽 26개 × 스텝 7개 × 2초 — 이보다 길면 어차피 담기지 않는다.
+/// 읽는 단계에서 막아, 터무니없는 시각(`## 1e10초`)이 스텝을 수천만 개 만들지 못하게 한다.
+pub const MAX_SECONDS: f64 = 364.0;
 /// 키프레임 사이의 최소 간격(초). 이보다 짧으면 서보가 움직일 틈이 없다.
 pub const MIN_GAP_SECONDS: f64 = 0.1;
 /// 이 속도(도/초)를 넘는 구간은 경고한다. MX-28 의 무부하 속도가 약 330도/초다.
@@ -292,17 +295,31 @@ impl Script {
                 in_code = !in_code;
                 continue;
             }
-            if let Some(rest) = line.strip_prefix("## ") {
+            if line.starts_with("##") {
+                // `### 2초`, `##2초` 도 키프레임 제목으로 읽는다 — 못 읽고 앞 키프레임에 섞이는 것보다 낫다.
+                let rest = line.trim_start_matches('#').trim();
                 let Some(time) = parse_time_heading(rest) else {
-                    // 시각이 아닌 소제목(예: "## 메모")은 키프레임 구간을 닫는다.
-                    if !keyframes.is_empty() {
+                    // 시각처럼 시작하는데 못 읽은 제목(`## 0.5초 (팔 들기)`, `## 1,5초`)이나 키프레임 뒤의
+                    // 소제목은 거부한다. 조용히 건너뛰면 그 아래 값이 사라지거나 앞 키프레임에 섞인다.
+                    let time_like = rest
+                        .starts_with(|c: char| c.is_ascii_digit() || ".-+".contains(c))
+                        || rest.starts_with("t=");
+                    if time_like || !keyframes.is_empty() {
                         return Err(line_error(
                             number,
-                            format!("키프레임 제목은 `## 1.5초` 처럼 시각이어야 한다: {rest}"),
+                            format!(
+                                "키프레임 제목은 `## 1.5초` 처럼 시각만 적는다(설명은 다음 줄에): {rest}"
+                            ),
                         ));
                     }
                     continue;
                 };
+                if !(0.0..=MAX_SECONDS).contains(&time) {
+                    return Err(line_error(
+                        number,
+                        format!("시각은 0~{MAX_SECONDS}초 안이어야 한다: {time}"),
+                    ));
+                }
                 let previous = keyframes.last().map_or(0.0, |k| k.time);
                 if time < previous + MIN_GAP_SECONDS - 1e-9 {
                     return Err(line_error(
@@ -336,13 +353,33 @@ impl Script {
                 }
                 continue;
             }
-            let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) else {
-                continue;
-            };
             let Some(current) = keyframes.last_mut() else {
-                continue; // 첫 키프레임 앞의 목록은 설명으로 본다
+                continue; // 첫 키프레임 앞의 글은 설명으로 본다
             };
-            let item = item.trim();
+            // 목록 기호는 `-`, `*`, `+`, `•`, `1.` 을 받는다. 기호가 없어도 `관절: 값` 꼴이면 값으로 읽는다 —
+            // 언어 모델이 기호를 바꿔 써도 조용히 빠지지 않게.
+            let bulleted = line.strip_prefix(['-', '*', '+', '•']).or_else(|| {
+                let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
+                (digits.len() < line.len())
+                    .then(|| digits.strip_prefix(['.', ')']))
+                    .flatten()
+            });
+            let item = match bulleted {
+                Some(item) => item.trim(),
+                None => {
+                    let names_joint = line
+                        .split_once(':')
+                        .or_else(|| line.split_once('='))
+                        .is_some_and(|(left, _)| find_joint(left).is_some());
+                    if !names_joint {
+                        continue; // 키프레임 아래의 설명 글
+                    }
+                    line
+                }
+            };
+            if item.is_empty() {
+                continue;
+            }
             let plain = normalize(item);
             if ["선자세로", "선자세", "stand", "reset"].contains(&plain.as_str()) {
                 current.degrees = [Some(0.0); 20];
@@ -488,7 +525,11 @@ impl Script {
             }
 
             // 시간 바이트 하나에 담기지 않는 긴 구간은 같은 길이로 나눠 직선으로 잇는다.
-            let total_ticks = (gap / TICK_SECONDS).round().max(1.0) as u32;
+            // 구간마다 따로 반올림하면 오차가 쌓인다 — 시작부터의 틱 수를 반올림해 그 차를 쓴다.
+            let tick_at = |seconds: f64| (seconds / TICK_SECONDS).round() as u32;
+            let total_ticks = tick_at(keyframe.time)
+                .saturating_sub(tick_at(previous_time))
+                .max(1);
             let pieces = total_ticks.div_ceil(MAX_STEP_TICKS);
             for piece in 1..=pieces {
                 let fraction = f64::from(piece) / f64::from(pieces);
@@ -862,5 +903,73 @@ mod tests {
             .and_then(|rest| rest.split("<!-- template:end -->").next())
             .expect("안내문 구간");
         assert_eq!(body, prompt_template());
+    }
+
+    /// 터무니없는 시각은 스텝을 만들기 전에 줄 번호와 함께 거부한다(메모리·넘침 방지).
+    #[test]
+    fn absurd_times_are_rejected_before_any_work() {
+        for time in ["9999", "1e10", "1e300", "-1"] {
+            let text = format!("## {time}초\n- 고개 돌리기: 1\n");
+            assert!(
+                matches!(Script::parse(&text), Err(ScriptError::Line { line: 1, .. })),
+                "{time}"
+            );
+        }
+        // 숫자가 아닌 것은 제목으로 치지 않으니 "키프레임이 없다"로 거부된다.
+        for time in ["inf", "nan"] {
+            assert!(Script::parse(&format!("## {time}초\n- 고개 돌리기: 1\n")).is_err());
+        }
+        let edge = format!("## {MAX_SECONDS}초\n- 선 자세로\n");
+        let compiled = Script::parse(&edge).unwrap().compile().unwrap();
+        assert!(compiled.pages.len() <= SLOT_COUNT);
+    }
+
+    /// 제목에 설명을 붙이거나 쉼표 소수점을 쓰면 조용히 건너뛰지 않고 거부한다.
+    #[test]
+    fn malformed_time_headings_are_errors_not_skipped() {
+        for heading in ["## 0.5초 (팔 들기)", "## 1,5초", "## 2초쯤"] {
+            let text = format!("{heading}\n- 오른팔 앞으로: 90\n## 3초\n- 선 자세로\n");
+            assert!(
+                matches!(Script::parse(&text), Err(ScriptError::Line { line: 1, .. })),
+                "{heading}"
+            );
+        }
+        // 첫 키프레임 앞의 평범한 소제목은 설명이다.
+        assert!(Script::parse("## 메모\n글\n## 1초\n- 선 자세로\n").is_ok());
+    }
+
+    /// 제목 단계·목록 기호가 달라도 값이 빠지거나 앞 키프레임에 섞이지 않는다.
+    #[test]
+    fn other_heading_levels_and_bullets_still_count() {
+        let text = "## 1초\n- 오른팔 앞으로: 10\n### 2초\n+ 오른팔 앞으로: 20\n##3초\n\
+                    1. 오른팔 앞으로: 30\n## 4초\n오른팔 앞으로: 40\n## 5초\n• 오른팔 앞으로: 50\n\
+                    ## 6초\n-오른팔 앞으로: 60\n설명: 이 줄은 글이다\n";
+        let script = Script::parse(text).unwrap();
+        let values: Vec<_> = script.keyframes.iter().map(|k| k.degrees[0]).collect();
+        assert_eq!(
+            values,
+            [10.0, 20.0, 30.0, 40.0, 50.0, 60.0].map(Some).to_vec()
+        );
+        // 기호가 있는데 모르는 이름이면 여전히 거부한다.
+        assert!(Script::parse("## 1초\n+ 허리: 10\n").is_err());
+    }
+
+    /// 0.1초 간격 120개의 길이가 대본 시각과 한 틱 안에서 맞는다(구간별 반올림 오차가 쌓이지 않는다).
+    #[test]
+    fn step_times_do_not_drift() {
+        let mut text = String::new();
+        for k in 1..=120 {
+            text += &format!("## {:.1}초\n- 고개 돌리기: {}\n", f64::from(k) * 0.1, k % 2);
+        }
+        let compiled = Script::parse(&text).unwrap().compile().unwrap();
+        let ticks: u32 = compiled
+            .pages
+            .iter()
+            .flat_map(|page| {
+                let count = usize::from(page[20]);
+                (0..count).map(move |step| u32::from(page[64 + step * 64 + 63]))
+            })
+            .sum();
+        assert_eq!(ticks, 1500);
     }
 }

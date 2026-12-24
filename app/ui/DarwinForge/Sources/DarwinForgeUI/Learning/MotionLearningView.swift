@@ -37,7 +37,9 @@ final class MotionPlayback: ObservableObject {
 /// 로봇에는 아무것도 보내지 않는다.
 public struct MotionLearningView: View {
     @StateObject private var controller: MotionLearningController
-    @StateObject private var playback = MotionPlayback()
+    /// `@StateObject` 로 두면 이 화면 전체가 재생 시계를 구독해 초당 30번 통째로 다시 배치된다
+    /// (2026-12-24 멈춤 보고서의 원인). 시계는 뷰포트와 재생 막대만 본다.
+    @State private var playback = MotionPlayback()
     @StateObject private var camera = CameraController()
 
     public init() {
@@ -58,7 +60,8 @@ public struct MotionLearningView: View {
         }
         .background(DFColor.canvas)
         .onAppear { if controller.referenceTrajectory == nil { controller.loadReference() } }
-        // 화면을 떠나면 계산 결과를 버리고 재생을 멈춘다 — 안 보이는 화면에서 돌지 않게.
+        // 화면을 떠나면 계산을 멈추고(진행 중인 한 덩어리만 끝난다) 재생을 멈춘다 — 안 보이는 화면에서
+        // 돌지 않게. 결과는 이 화면이 사라질 때 컨트롤러와 함께 풀린다.
         .onDisappear {
             controller.cancel()
             playback.restart(playing: false)
@@ -285,35 +288,37 @@ struct MotionLearningViewport: View {
     @ObservedObject var controller: MotionLearningController
     @ObservedObject var playback: MotionPlayback
     @ObservedObject var camera: CameraController
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
         let trajectory = controller.visibleTrajectory
-        // 재생 중일 때만 초당 30번 깨어난다. 멈춰 있거나 화면이 가려지면 돌지 않는다.
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playback.isPlaying)) { context in
+        // 재생 중이고 이 창을 쓰고 있을 때만 초당 30번 깨어난다. 다른 앱으로 가면 멈춘다.
+        let idle = !playback.isPlaying || activeState == .inactive
+        // 매 장 바뀌는 것(자세·설명 글)이 화면 배치를 다시 계산시키지 않게 한다:
+        // 크기를 정하는 것은 뷰포트 하나뿐이고 나머지는 그 위에 얹는다(overlay 는 부모 크기에 관여하지 않는다).
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: idle)) { context in
             let frame = trajectory?.frame(at: playback.time)
-            ZStack(alignment: .topLeading) {
-                RobotScene3D(
-                    pose: frame.map(RobotPose.init(simFrame:)) ?? .walkReady,
-                    showAxes: false,
-                    cameraController: camera,
-                    preset: .motion,
-                    overlays: [],
-                    basePose: frame.flatMap(RobotBasePose.init(frame:))
-                )
-                .background(LinearGradient(colors: [DFColor.scene3DTop, DFColor.scene3DBottom],
-                                           startPoint: .top, endPoint: .bottom))
-                .dfChartAccent()
-
+            RobotScene3D(
+                pose: frame.map(RobotPose.init(simFrame:)) ?? .walkReady,
+                showAxes: false,
+                cameraController: camera,
+                preset: .motion,
+                overlays: [],
+                basePose: frame.flatMap(RobotBasePose.init(frame:))
+            )
+            .overlay(alignment: .topLeading) {
                 caption(trajectory: trajectory, frame: frame)
                     .padding(DFSpace.md)
-
-                ViewportControls(camera: camera)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
             .onChange(of: context.date) { _, now in
                 playback.tick(now: now, duration: trajectory?.duration ?? 0)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .background(LinearGradient(colors: [DFColor.scene3DTop, DFColor.scene3DBottom],
+                                   startPoint: .top, endPoint: .bottom))
+        .dfChartAccent()
+        .overlay(alignment: .topTrailing) { ViewportControls(camera: camera) }
     }
 
     @ViewBuilder
@@ -387,7 +392,8 @@ struct MotionLearningTransport: View {
             Text(String(format: "%.1f / %.1f초", min(playback.time, duration), duration))
                 .font(.system(size: DFFontSize.s11, design: .monospaced))
                 .foregroundStyle(DFColor.textSecondary)
-                .frame(minWidth: 86, alignment: .trailing)
+                // 폭을 고정한다 — 숫자가 바뀔 때마다 막대 전체의 배치가 다시 계산되지 않게.
+                .frame(width: Self.clockWidth, alignment: .trailing)
 
             Picker("보기", selection: $controller.track) {
                 Text("원본").tag(MotionLearningController.Track.reference)
@@ -403,8 +409,11 @@ struct MotionLearningTransport: View {
         }
         .disabled(controller.visibleTrajectory == nil)
         .padding(.horizontal, DFSpace.md)
-        .padding(.vertical, DFSpace.sm)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: Self.barHeight, maxHeight: Self.barHeight)
     }
+
+    static let clockWidth: CGFloat = 96
+    static let barHeight: CGFloat = 40
 }
 
 // MARK: - 오른쪽: 진행·결과
@@ -770,7 +779,11 @@ struct MotionScriptLoader: View {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "md"), .plainText].compactMap { $0 }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        controller.loadScript(Self.readText(at: url) ?? "")
+        guard let text = Self.readText(at: url) else {
+            controller.rejectScript("파일을 읽지 못했어요. \(MotionSim.scriptMaxBytes / 1024) KB 이하의 UTF-8 글 파일이어야 해요.")
+            return
+        }
+        controller.loadScript(text)
     }
 
     /// 파일을 글로 읽는다. 상한보다 크거나 UTF-8 이 아니면 nil.

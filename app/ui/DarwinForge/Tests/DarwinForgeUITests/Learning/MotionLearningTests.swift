@@ -210,6 +210,46 @@ final class MotionLearningTests: XCTestCase {
         XCTAssertEqual(controller.visibleTrajectory?.frames.first?.joints.first, 2049)
     }
 
+    /// 변환이 끝나기 전에 다른 동작을 고르면 "변환 중" 표시가 남지 않는다(검수에서 찾은 고착).
+    func testSwitchingAwayWhileAScriptConvertsClearsTheSpinner() async throws {
+        var backend = scriptBackend()
+        let inner = backend.script
+        backend.script = { markdown, assets in
+            Thread.sleep(forTimeInterval: 0.1)
+            return try inner(markdown, assets)
+        }
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: backend)
+        controller.loadScript("## 1초\n- 오른팔 앞으로: 90\n")
+        XCTAssertTrue(controller.isLoadingScript)
+        let other = try XCTUnwrap(MotionLearningTarget.all.first { $0 != controller.target })
+        controller.select(other)
+        XCTAssertFalse(controller.isLoadingScript, "새 작업이 시작되면 바로 꺼진다")
+        try await wait(controller) { $0.referenceTrajectory != nil }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(controller.isLoadingScript)
+        XCTAssertNil(controller.script, "버려진 변환의 결과는 화면에 오르지 않는다")
+    }
+
+    /// 원본을 기다리던 중에 부른 대본이 실패해도 뷰포트가 "불러오는 중"에 머물지 않는다.
+    func testAFailedScriptStillLeavesTheOfficialMotionOnScreen() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: scriptBackend(fail: "모션: 1번째 줄: 틀림"))
+        controller.loadReference()
+        controller.loadScript("## 1초\n- 오른팔 허리: 20\n")   // 원본 결과를 버리게 만든다
+        try await wait(controller) { $0.scriptError != nil }
+        try await wait(controller) { $0.referenceTrajectory != nil }
+        XCTAssertNil(controller.script)
+    }
+
+    func testUnreadableFileGetsItsOwnMessage() {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: scriptBackend())
+        controller.rejectScript("파일을 읽지 못했어요.")
+        XCTAssertEqual(controller.scriptError, "파일을 읽지 못했어요.")
+        XCTAssertFalse(controller.isLoadingScript)
+    }
+
     func testBadScriptKeepsTheScreenAndShowsTheReason() async throws {
         let controller = MotionLearningController(available: true, assets: { [assets] in assets },
                                                   backend: scriptBackend(fail: "모션: 2번째 줄: 모르는 관절 이름이다: 허리"))

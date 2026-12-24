@@ -16,7 +16,6 @@
 //! - 결정성: 같은 상태·같은 입력이면 결과가 같다(스레드 수와 무관).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -311,38 +310,6 @@ fn combine(runs: Vec<RunScore>, offsets_deg: &[f64]) -> Evaluation {
     }
 }
 
-/// 모든 코어에서 `jobs` 를 나눠 돌린다. 결과 순서는 입력 순서와 같다.
-fn par_map<T: Sync, R: Send>(jobs: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<Option<R>> {
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .min(jobs.len().max(1));
-    let mut slots: Vec<Option<R>> = (0..jobs.len()).map(|_| None).collect();
-    let done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let k = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(job) = jobs.get(k) else { break };
-                        out.push((k, work(job)));
-                    }
-                    out
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    });
-    for (k, r) in done {
-        slots[k] = Some(r);
-    }
-    slots
-}
-
 /// 후보 여러 개를 씨앗 여러 개에서 굴린다(후보 × 씨앗을 한꺼번에 나눠 돌린다).
 fn evaluate_many(
     model: &Path,
@@ -359,7 +326,7 @@ fn evaluate_many(
     let jobs: Vec<(usize, u64)> = (0..candidates.len())
         .flat_map(|c| seeds.iter().map(move |s| (c, *s)))
         .collect();
-    let scores = par_map(&jobs, |(c, seed)| {
+    let scores = super::par_map(&jobs, |(c, seed)| {
         let outcome = run_reference_with(
             model,
             &bins[*c],

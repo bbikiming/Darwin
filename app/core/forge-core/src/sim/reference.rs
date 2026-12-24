@@ -814,44 +814,24 @@ pub struct ScenarioTally {
 }
 
 /// 기준 시나리오 22개([`SCENARIOS`])를 `runs` 의 선택 사항마다 한 번씩 돌린다.
-/// 실행마다 엔진을 따로 만들어 모든 코어에서 나눠 돌린다. 결과는 실행 순서와 무관하게 같다.
+/// 실행마다 엔진을 따로 만들어 여러 코어에서 나눠 돌린다(둘은 화면 몫으로 남긴다). 결과는 실행 순서와 무관하게 같다.
 pub fn run_sweep(model: &Path, motion_bin: &[u8], runs: &[ReferenceOptions]) -> Vec<ScenarioTally> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let jobs: Vec<(usize, &ReferenceOptions)> = (0..SCENARIOS.len())
         .flat_map(|s| runs.iter().map(move |options| (s, options)))
         .collect();
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism()
-        .map_or(4, usize::from)
-        .min(jobs.len().max(1));
     // Some(true) 통과, Some(false) 넘어짐, None 수치 경고·오류.
-    let results: Vec<(usize, Option<bool>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut out = Vec::new();
-                    loop {
-                        let k = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(s, options)) = jobs.get(k) else {
-                            break;
-                        };
-                        let (start, pages) = SCENARIOS[s];
-                        let verdict = run_reference_with(model, motion_bin, start, pages, options)
-                            .ok()
-                            .filter(|o| o.warnings == 0 && o.finite)
-                            .map(|o| o.passed());
-                        out.push((s, verdict));
-                    }
-                    out
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
+    let verdicts = super::par_map(&jobs, |&(s, options)| {
+        let (start, pages) = SCENARIOS[s];
+        run_reference_with(model, motion_bin, start, pages, options)
+            .ok()
+            .filter(|o| o.warnings == 0 && o.finite)
+            .map(|o| o.passed())
     });
+    let results: Vec<(usize, Option<bool>)> = jobs
+        .iter()
+        .zip(verdicts)
+        .map(|(&(s, _), verdict)| (s, verdict.flatten()))
+        .collect();
     SCENARIOS
         .iter()
         .enumerate()
