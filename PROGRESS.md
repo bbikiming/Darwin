@@ -55,6 +55,8 @@ ROADMAP §5 MVP 정의 100% 충족:
 
 ## 직전 체크포인트
 
+- **최신 (2026-12-24)**: `4bd2d41` — 브랜치 `feature/gen2-wireless-ssh`. Swift 3957 / Rust 452 통과.
+  상세는 아래 "Phase 0 — 데이터 보호 · 송신 게이트 · CI". 이하 항목은 2026-06-14 기준 기록이다.
 - 커밋: `8cdc282` feat(walklab): D-패드 모션 — 위=서기·아래=앉기·좌우=패스 (공식 Action 페이지) — 2026-06-14
 - 브랜치: `claude/robotis-darwin-op-setup-oyzTi`
 - PR: #1 (draft, MVP 완료 후 갱신)
@@ -340,6 +342,75 @@ PR #2 (Remote Teleop v1 PRD) + PR #3 (커뮤니티 모션 DB + Walk Lab 슬라�
 5. SSH `accept-new` + mDNS 자동 호스트 선택 + sudo 비밀번호 전달.
 6. 속도 제한 부재 (`clamp_speed` 미사용, `play_time:0` 통과), 미등록 슬롯 Safe 취급, Rust E-stop 이 재생 취소 안 함.
 7. `ClaudeCommander`(대화 탭)에 도구 제한 없음 + `--bare` 와 `/login` 안내 불일치.
+
+## Phase 0 — 데이터 보호 · 송신 게이트 · CI (2026-12-23 ~ 24)
+
+로드맵 [`docs/design/2026-12-23-simulator-grade-roadmap.md`](docs/design/2026-12-23-simulator-grade-roadmap.md)
+의 Phase 0 중 A01·A02·A03 을 구현하고, 독립 리뷰어 3명의 통합 리뷰 지적을 반영했다.
+브랜치 `feature/gen2-wireless-ssh`, HEAD `4bd2d41`. **실기(로봇) 검증은 하지 않았다** —
+아래 동작은 전부 테스트(MockBus·호스트)로만 확인했다.
+
+### A01 — 실기 데이터 보호
+
+- 저장 격리: 테스트·시뮬이 운영 저장소를 쓰지 못한다 (`DarwinForgeDataRoot`). 실기 세션은
+  `sessions/real/` 보존 영역에 두고 자동 정리 대상에서 뺀다.
+- 앱은 시작할 때 운영 저장 루트를 명시적으로 고정한다. 고정이 거부되면 **경고창**을 띄운다
+  (종전: 로그 한 줄).
+- trial 은 세션 로그가 닫히기 전에 확정한다 (자동 종료 경로의 측정값 유실 수정). 늦게 끝난
+  이전 cycle 이 새 보행의 기록을 닫지 못한다 (generation 검사).
+- 온보드(SSH) 보행을 기구학 시뮬과 구분해 기록한다 (`TrialRobotLink`). 시작 guard 에서 막혀
+  모터 명령이 나가지 않은 trial 은 실기로 남기지 않는다.
+- 읽기 전용 저장소 분류기 `scripts/data-store/` 추가.
+
+### A02 — 저작 모션 송신 게이트
+
+- `forge-core::safety::gate` — 사전검사·관절 한계·속도·진입 규칙·0 ms 점프의 합집합.
+  CLI·MCP·FFI(`fc_motion_validate`)·Swift 가 같은 리포트를 낸다 (골든 픽스처 바이트 비교).
+- 온보드 재생 시간(`(time × speed) >> 5`)과 호스트 재생 시간 중 짧은 쪽으로 속도를 본다.
+  page speed 0 은 차단. repeat > 1 이면 되돌이 구간을 전 step 다시 검사.
+- 페이지 묶음에서는 둘째 페이지부터 진입 자세를 모르므로 `entry_checked = false` 로 보고한다.
+  **페이지 간 전이 속도는 검사하지 않는다** (묶음이 재생 순서인지 게이트가 알 수 없다).
+- Motion Studio 송신은 `MotionExecutor` / `MotionSendController` 단일 경로. 화면 이탈·Space·
+  E-STOP·연결 변경·보행·자동 기립·자세 이동 중에는 보내지 않고, 도중에 끊기면 안내를 남긴다.
+- E-STOP 래치 중에는 Motion Studio 외의 위치 송신 경로(대화 탭 관절 명령·관절 패널·Studio·
+  티칭·머리 추적·보행 진단·`writeHeadPose`·`applyPoseSmoothly`)도 쓰지 않는다. 복구 경로와
+  보행 스트리밍(`writeJointPosition`)은 예외.
+
+### A03 — CI · 시계 · 표시
+
+- CI: 작업 브랜치 트리거, 펌웨어 호스트 테스트(C++03 강제) 잡, clippy all-targets strict.
+- 주입 가능한 시계(`Clock` / `ForgeClock`)와 시드 난수로 재생·IMU stale 판정이 결정론적.
+- 버스 미연결을 "시뮬레이션" 이라 부르지 않는다 (드라이런 · 기구학 미리보기). 온보드 엔진 +
+  자동 브로커링이 켜져 있으면 "명령 미전송" 이라고도 쓰지 않는다.
+
+### 통계 (2026-12-24 실측, `4bd2d41`)
+
+| 항목 | 값 | 근거 |
+|------|-----|------|
+| Swift tests | **3957 실행 / 실패 0 / 스킵 3** | `swift test --package-path app/ui/DarwinForge` (serial) |
+| Rust workspace tests | **452 통과** | `cargo test --workspace` |
+| Rust 게이트 | `cargo fmt --check` · `clippy --workspace --all-targets -D warnings` 통과 | 로컬 실행 |
+| GitHub CI | Rust · 펌웨어(ubuntu·macos-15) · fitness 통과. **Swift 잡은 한 번도 실행되지 못함** | macOS arm64 러너 미배정으로 15분 뒤 취소 (GitHub 주석: 용량 제약) |
+| SwiftLint | 미실행 (로컬 미설치) | — |
+
+> 주의: Rust 라이브러리를 다시 빌드해도 Swift 테스트 번들이 재링크되지 않는 경우가 있었다.
+> 게이트를 고친 뒤에는 `.build/arm64-apple-macosx/debug/DarwinForgePackageTests.xctest` 를
+> 지우고 돌려야 새 라이브러리로 검증된다.
+
+### 알려진 미해결 (이번 작업 범위)
+
+1. 실기 미검증 — SYNC_WRITE 송신, 진입 규칙 임계값(`ENTRY_MAX_RAW_PER_MS` 5.2), E-STOP 지연.
+2. 빈 페이지(step 0개)는 게이트를 통과한다 (아무것도 움직이지 않음 — 의도적으로 유지).
+3. 게이트와 재생기가 raw 0 을 다르게 해석한다.
+4. 과거 세션 헤더의 `isRealRobot: true` 를 그대로 믿는다. 화면 삭제 조건이 자동 정리보다 느슨하다.
+5. 온보드 명령 경로가 열려 있고 텔레메트리가 없으면 문구가 "로봇 연결됨" 으로 나온다 (미확인 상태).
+6. 온보드 모드에서 "sleep"·Pilot Stop 이 로봇에 닿지 않는다. 온보드 보행은 세션 로그가 없다.
+7. 관절 패널·Studio·보행 진단의 래치 확인은 소스 검사로만 고정했다 (뷰 내부 함수).
+8. 과거 실기 세션은 `sessions/real/` 로 옮기지 않았다. `index.json` 동시 쓰기 경합.
+9. 로드맵 Phase 0 의 A04·A05·A06·A18s 는 미착수.
+
+위 "남은 보안 항목" 6번(속도 제한 부재·`play_time:0` 통과)은 **저작 모션 송신 경로에 한해**
+게이트가 다루기 시작했다. 나머지 6건은 그대로다.
 
 ## 다음 단계 (사용자 결정)
 
