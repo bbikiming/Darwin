@@ -88,14 +88,16 @@ final class QuickActionConfirmTests: XCTestCase {
         let sheet = QuickActionConfirmSheet(
             model: QuickActionConfirmModel(action: makeAction(command: longCommand)),
             onRun: {}, onCancel: {})
-        // ImageRenderer 로 고정 폭 렌더가 성립하는지(레이아웃 폭주 없음) 확인.
-        let renderer = ImageRenderer(content: sheet)
-        renderer.proposedSize = .init(width: 460, height: nil)
-        XCTAssertNotNil(renderer.nsImage, "긴 명령에서 시트 렌더 실패")
-        if let img = renderer.nsImage {
-            // 명령 전문이 접혀 있으므로 시트 높이는 화면 상한(900pt) 안 — 버튼 잘림 불가.
-            XCTAssertLessThan(img.size.height, 900,
-                              "시트가 화면 세로를 넘으면 버튼 잘림 재발")
-        }
+        // 고정 폭에서 레이아웃이 성립하는지(폭주 없음) 확인.
+        // 종전에는 ImageRenderer 로 실제 래스터까지 했는데, GPU 없는 CI 러너
+        // (macos-15-intel)에서 SwiftUI 래스터라이저가 Metal 을 올리다
+        // `MTLLoader … Target device architecture is nil` assertion 으로 테스트 프로세스
+        // 전체를 죽였다 (2026-12-24). 검증하려는 것은 픽셀이 아니라 높이이므로
+        // 그리지 않고 크기만 잰다.
+        let host = NSHostingController(rootView: sheet.frame(width: 460))
+        let size = host.sizeThatFits(in: CGSize(width: 460, height: CGFloat.greatestFiniteMagnitude))
+        XCTAssertGreaterThan(size.height, 0, "긴 명령에서 시트 레이아웃 실패")
+        // 명령 전문이 접혀 있으므로 시트 높이는 화면 상한(900pt) 안 — 버튼 잘림 불가.
+        XCTAssertLessThan(size.height, 900, "시트가 화면 세로를 넘으면 버튼 잘림 재발")
     }
 }
