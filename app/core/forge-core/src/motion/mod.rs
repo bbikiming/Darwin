@@ -8,6 +8,7 @@ pub mod library;
 pub mod page;
 pub mod parser;
 pub mod player;
+pub mod script;
 pub mod timeline;
 pub mod walkready;
 pub mod writer;

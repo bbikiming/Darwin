@@ -170,6 +170,118 @@ final class MotionLearningTests: XCTestCase {
         XCTAssertEqual(controller.phase, .idle)
     }
 
+    // MARK: 마크다운 대본
+
+    private nonisolated static let report = MotionScriptReport(name: "인사", keyframes: 3, steps: 3, pages: 1, seconds: 3,
+                                                   peakSpeedDps: 188, joints: [1, 3, 5], warnings: [])
+
+    private func scriptBackend(fail: String? = nil, passed: Bool = true) -> MotionLearningBackend {
+        MotionLearningBackend(
+            start: { _, _ in throw MotionSimError.failed("안 씀") },
+            step: { _, _ in throw MotionSimError.failed("안 씀") },
+            evaluate: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
+            trajectory: { _, _, _ in Self.trajectory(marker: 1) },
+            script: { markdown, _ in
+                if let fail { throw MotionSimError.failed(fail) }
+                XCTAssertTrue(markdown.contains("오른팔"))
+                return MotionScriptResult(report: Self.report, trajectory: Self.trajectory(marker: 9, passed: passed))
+            })
+    }
+
+    func testLoadingAScriptShowsItInsteadOfTheOfficialMotion() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: scriptBackend())
+        controller.loadScript("## 1초\n- 오른팔 앞으로: 90\n")
+        XCTAssertTrue(controller.isLoadingScript)
+        try await wait(controller) { $0.script != nil }
+        XCTAssertFalse(controller.isLoadingScript)
+        XCTAssertEqual(controller.script, Self.report)
+        XCTAssertNil(controller.scriptError)
+        XCTAssertEqual(controller.visibleTrajectory?.frames.first?.joints.first, 2057)
+
+        // 대본에는 아직 학습이 없다.
+        controller.start()
+        XCTAssertEqual(controller.phase, .idle)
+
+        // 닫으면 고른 공식 동작으로 돌아간다.
+        controller.closeScript()
+        XCTAssertNil(controller.script)
+        try await wait(controller) { $0.referenceTrajectory != nil }
+        XCTAssertEqual(controller.visibleTrajectory?.frames.first?.joints.first, 2049)
+    }
+
+    func testBadScriptKeepsTheScreenAndShowsTheReason() async throws {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: scriptBackend(fail: "모션: 2번째 줄: 모르는 관절 이름이다: 허리"))
+        controller.loadReference()
+        try await wait(controller) { $0.referenceTrajectory != nil }
+        controller.loadScript("## 1초\n- 오른팔 허리: 20\n")
+        try await wait(controller) { $0.scriptError != nil }
+        XCTAssertEqual(controller.scriptError, "2번째 줄: 모르는 관절 이름이다: 허리", "엔진 탓으로 돌리지 않는다")
+        XCTAssertNil(controller.script)
+        XCTAssertNotNil(controller.referenceTrajectory, "보던 화면은 그대로")
+        XCTAssertFalse(controller.isLoadingScript)
+
+        // 같은 동작을 다시 고르면 오류가 지워진다.
+        controller.select(controller.target)
+        XCTAssertNil(controller.scriptError)
+    }
+
+    func testEmptyAndOversizedScriptsNeverReachTheEngine() {
+        let controller = MotionLearningController(available: true, assets: { [assets] in assets },
+                                                  backend: MotionLearningBackend(
+                                                    start: { _, _ in throw MotionSimError.failed("안 씀") },
+                                                    step: { _, _ in throw MotionSimError.failed("안 씀") },
+                                                    evaluate: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
+                                                    trajectory: { _, _, _ in Self.trajectory() },
+                                                    script: { _, _ in XCTFail("엔진을 부르면 안 된다"); throw CancellationError() }))
+        controller.loadScript("  \n ")
+        XCTAssertEqual(controller.scriptError, "대본이 비어 있어요.")
+        XCTAssertFalse(controller.isLoadingScript)
+        controller.loadScript(String(repeating: "가", count: MotionSim.scriptMaxBytes))
+        XCTAssertTrue(controller.scriptError?.contains("너무 길어요") == true)
+    }
+
+    func testScriptStatusSentencesAndLabels() {
+        let ok = MotionLearningResultPanel.scriptStatus(report: Self.report, passed: true)
+        XCTAssertEqual(ok.title, "새 동작: 인사")
+        XCTAssertTrue(ok.detail.contains("서서 끝나요"))
+        let fell = MotionLearningResultPanel.scriptStatus(report: Self.report, passed: false)
+        XCTAssertTrue(fell.detail.contains("넘어졌어요"))
+        let warned = MotionScriptReport(name: "x", keyframes: 1, steps: 1, pages: 1, seconds: 1, peakSpeedDps: 300,
+                                        joints: [20], warnings: ["a", "b"])
+        XCTAssertTrue(MotionLearningResultPanel.scriptStatus(report: warned, passed: true).detail.contains("2건"))
+        XCTAssertTrue(MotionLearningResultPanel.scriptStatus(report: warned, passed: nil).detail.contains("재생하는 중"))
+
+        XCTAssertEqual(MotionLearningResultPanel.bodyParts(joints: [1, 3, 5]), "오른팔")
+        XCTAssertEqual(MotionLearningResultPanel.bodyParts(joints: [2, 14, 20]), "왼팔, 왼 다리, 고개")
+        XCTAssertEqual(MotionLearningResultPanel.bodyParts(joints: []), "없음")
+
+        XCTAssertEqual(MotionLearningViewport.trackLabel(script: true, learned: false), "새 동작")
+        XCTAssertEqual(MotionLearningViewport.trackLabel(script: false, learned: true), "학습 결과")
+        XCTAssertEqual(MotionLearningViewport.phaseLabel(frame: Self.frame(0)), "자세 잡는 중")
+        XCTAssertEqual(MotionLearningViewport.phaseLabel(frame: Self.frame(3)), "12번 재생")
+        let scripted = MotionSimFrame(time: 1, page: 101, joints: [Double](repeating: 2048, count: 20),
+                                      position: SIMD3(0, 0, 0.3), rotation: [1, 0, 0, 0, 1, 0, 0, 0, 1])
+        XCTAssertEqual(MotionLearningViewport.phaseLabel(frame: scripted), "대본 재생")
+    }
+
+    func testScriptFileReaderRejectsBigAndBinaryFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("df-script-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let good = dir.appendingPathComponent("a.md")
+        try Data("## 1초\n- 오른 무릎: 10\n".utf8).write(to: good)
+        XCTAssertEqual(MotionScriptLoader.readText(at: good), "## 1초\n- 오른 무릎: 10\n")
+        let big = dir.appendingPathComponent("big.md")
+        try Data(count: MotionSim.scriptMaxBytes + 1).write(to: big)
+        XCTAssertNil(MotionScriptLoader.readText(at: big))
+        let binary = dir.appendingPathComponent("bin.md")
+        try Data([0xff, 0xfe, 0x00, 0xc3]).write(to: binary)
+        XCTAssertNil(MotionScriptLoader.readText(at: binary))
+        XCTAssertNil(MotionScriptLoader.readText(at: dir.appendingPathComponent("none.md")))
+    }
+
     func testTargetsAreDistinct() {
         let pages = MotionLearningTarget.all.map(\.page)
         XCTAssertEqual(Set(pages).count, pages.count)
@@ -183,10 +295,10 @@ final class MotionLearningTests: XCTestCase {
             let trajectory = try MotionSim.trajectory(
                 page: target.page, group: target.group, offsetsDeg: nil, model: repo("models/op2/scene.xml"),
                 motions: repo("research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin"))
-            XCTAssertTrue(trajectory.task.inReferenceSet, "\(target.page)")
+            XCTAssertEqual(trajectory.task?.inReferenceSet, true, "\(target.page)")
             XCTAssertTrue(trajectory.passed, "\(target.page) 원본이 넘어진다")
-            XCTAssertEqual(trajectory.task.pages.last, target.page)
-            XCTAssertGreaterThan(trajectory.task.dims, 0, "\(target.page)")
+            XCTAssertEqual(trajectory.task?.pages.last, target.page)
+            XCTAssertGreaterThan(trajectory.task?.dims ?? 0, 0, "\(target.page)")
         }
     }
 

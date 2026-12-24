@@ -17,7 +17,11 @@
 //! {"kind":"learn_step","model":"…","motions":"…","state":"<learn_start 가 준 문자열>"}
 //! {"kind":"learn_eval","model":"…","motions":"…","page":12,"group":"legs","offsets_deg":[…],
 //!  "seeds":40,"first_seed":5000,"options":{…}}
+//! {"kind":"script","model":"…","motions":"…","markdown":"# 인사\n## 1초\n- 오른팔 앞으로: 90\n…","every_ticks":4}
+//! {"kind":"script_template"}
 //! ```
+//! `script` 는 마크다운 동작 대본([`crate::motion::script`])을 쪽으로 바꿔 선 자세에서 재생한다.
+//! 대본의 잘못(모르는 관절, 뒤로 가는 시각)은 `ok:false` 와 줄 번호가 든 문장으로 돌아온다.
 //! 학습(`learn_*`)은 세대 하나가 요청 하나다 — 앱이 세대 사이에 진행을 보여 주고 멈출 수 있다.
 //! 상태는 응답의 `state`(문자열)에 통째로 들어 있고, 앱은 내용을 보지 않고 그대로 돌려준다.
 //! `official` 은 공식 쪽 하나를 "그 쪽이 쓰이는 맥락"으로 돌린다: 기준 시나리오([`SCENARIOS`])에서
@@ -38,10 +42,11 @@ use super::learn::{
     LearnState, Randomization, Task, MAX_EVAL_SEEDS,
 };
 use super::reference::{
-    official_context, run_fuzz, run_reference_recorded, run_reference_with, run_sweep,
+    official_context, run_fuzz, run_reference_recorded, run_reference_with, run_sweep, Frame,
     PerturbFactors, Perturbation, ReferenceOptions, ReferenceOutcome, StartPose,
 };
 use crate::motion::action_player::TICK_SECONDS;
+use crate::motion::script;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -77,6 +82,16 @@ enum Request {
         options: OptionsJson,
     },
     Version,
+    Script {
+        model: PathBuf,
+        motions: PathBuf,
+        markdown: String,
+        #[serde(default = "default_every")]
+        every_ticks: u32,
+        #[serde(default)]
+        options: OptionsJson,
+    },
+    ScriptTemplate,
     Trajectory {
         model: PathBuf,
         motions: PathBuf,
@@ -258,6 +273,36 @@ fn start_name(start: StartPose) -> &'static str {
     }
 }
 
+/// 대본을 재생하기 전에 먼저 재생하는 쪽: 공식 `init`(선 자세).
+const SCRIPT_LEAD_IN_PAGE: usize = 1;
+
+fn check_every_ticks(every_ticks: u32) -> Result<(), SimError> {
+    if (1..=125).contains(&every_ticks) {
+        Ok(())
+    } else {
+        Err(SimError::Model(
+            "every_ticks 는 1 이상 125 이하로 준다".into(),
+        ))
+    }
+}
+
+/// 한 장 = [시간, 쪽, 관절 20, 위치 3, 회전 9] — 숫자 34개.
+fn frames_json(frames: &[Frame]) -> Value {
+    let rows: Vec<Value> = frames
+        .iter()
+        .map(|f| {
+            let mut row = Vec::with_capacity(34);
+            row.push(f.time);
+            row.push(f.page as f64);
+            row.extend_from_slice(&f.joints);
+            row.extend_from_slice(&f.position);
+            row.extend_from_slice(&f.rotation);
+            json!(row)
+        })
+        .collect();
+    json!(rows)
+}
+
 fn read_motions(path: &PathBuf) -> Result<Vec<u8>, SimError> {
     std::fs::read(path)
         .map_err(|e| SimError::Motion(format!("모션 파일을 읽지 못했다({}): {e}", path.display())))
@@ -366,6 +411,44 @@ fn run(request: Request) -> Result<Value, SimError> {
                 "scenarios": scenarios,
             }))
         }
+        Request::ScriptTemplate => Ok(json!({
+            "ok": true,
+            "kind": "script_template",
+            "template": script::prompt_template(),
+        })),
+        Request::Script {
+            model,
+            motions,
+            markdown,
+            every_ticks,
+            options,
+        } => {
+            check_every_ticks(every_ticks)?;
+            let compiled = script::Script::parse(&markdown)
+                .and_then(|parsed| parsed.compile())
+                .map_err(|e| SimError::Motion(e.to_string()))?;
+            let bin = read_motions(&motions)?;
+            let (played, first) = compiled
+                .install(&bin)
+                .map_err(|e| SimError::Motion(e.to_string()))?;
+            // 선 자세(공식 init)를 먼저 재생해 대본의 기준 자세에서 출발한다.
+            let pages = [SCRIPT_LEAD_IN_PAGE, first];
+            let (outcome, frames) = run_reference_recorded(
+                &model,
+                &played,
+                StartPose::Stand,
+                &pages,
+                &options.build(options.seed)?,
+                every_ticks,
+            )?;
+            let mut value = motion_response(&outcome);
+            value["kind"] = json!("script");
+            value["script"] = serde_json::to_value(&compiled.report)
+                .map_err(|e| SimError::Motion(format!("요약을 만들지 못했다: {e}")))?;
+            value["frame_seconds"] = json!(f64::from(every_ticks) * TICK_SECONDS);
+            value["frames"] = frames_json(&frames);
+            Ok(value)
+        }
         Request::Trajectory {
             model,
             motions,
@@ -375,11 +458,7 @@ fn run(request: Request) -> Result<Value, SimError> {
             every_ticks,
             options,
         } => {
-            if !(1..=125).contains(&every_ticks) {
-                return Err(SimError::Model(
-                    "every_ticks 는 1 이상 125 이하로 준다".into(),
-                ));
-            }
+            check_every_ticks(every_ticks)?;
             let bin = read_motions(&motions)?;
             let task = Task::for_official_page(&bin, page, parse_group(&group)?)?;
             let played = match &offsets_deg {
@@ -394,24 +473,11 @@ fn run(request: Request) -> Result<Value, SimError> {
                 &options.build(options.seed)?,
                 every_ticks,
             )?;
-            // 한 장 = [시간, 쪽, 관절 20, 위치 3, 회전 9] — 숫자 34개.
-            let rows: Vec<Value> = frames
-                .iter()
-                .map(|f| {
-                    let mut row = Vec::with_capacity(34);
-                    row.push(f.time);
-                    row.push(f.page as f64);
-                    row.extend_from_slice(&f.joints);
-                    row.extend_from_slice(&f.position);
-                    row.extend_from_slice(&f.rotation);
-                    json!(row)
-                })
-                .collect();
             let mut value = motion_response(&outcome);
             value["kind"] = json!("trajectory");
             value["task"] = task_json(&task);
             value["frame_seconds"] = json!(f64::from(every_ticks) * TICK_SECONDS);
-            value["frames"] = json!(rows);
+            value["frames"] = frames_json(&frames);
             Ok(value)
         }
         Request::LearnStart {

@@ -35,17 +35,23 @@ public struct MotionLearningBackend: Sendable {
                                     _ assets: MotionSimAssets) throws -> MotionLearnEvaluation
     public var trajectory: @Sendable (_ config: MotionLearnConfig, _ offsets: [Double]?,
                                       _ assets: MotionSimAssets) throws -> MotionSimTrajectory
+    /// 마크다운 대본을 모션으로 바꿔 재생한다.
+    public var script: @Sendable (_ markdown: String, _ assets: MotionSimAssets) throws -> MotionScriptResult
 
     public init(
         start: @escaping @Sendable (MotionLearnConfig, MotionSimAssets) throws -> MotionLearnStart,
         step: @escaping @Sendable (String, MotionSimAssets) throws -> MotionLearnStep,
         evaluate: @escaping @Sendable (MotionLearnConfig, [Double], Int, MotionSimAssets) throws -> MotionLearnEvaluation,
-        trajectory: @escaping @Sendable (MotionLearnConfig, [Double]?, MotionSimAssets) throws -> MotionSimTrajectory
+        trajectory: @escaping @Sendable (MotionLearnConfig, [Double]?, MotionSimAssets) throws -> MotionSimTrajectory,
+        script: @escaping @Sendable (String, MotionSimAssets) throws -> MotionScriptResult = { _, _ in
+            throw MotionSimError.failed("대본 재생이 연결되지 않았다")
+        }
     ) {
         self.start = start
         self.step = step
         self.evaluate = evaluate
         self.trajectory = trajectory
+        self.script = script
     }
 
     /// 실제 물리 엔진.
@@ -63,6 +69,9 @@ public struct MotionLearningBackend: Sendable {
         trajectory: { config, offsets, assets in
             try MotionSim.trajectory(page: config.page, group: config.group, offsetsDeg: offsets,
                                      model: assets.model, motions: assets.motions)
+        },
+        script: { markdown, assets in
+            try MotionSim.playScript(markdown, model: assets.model, motions: assets.motions)
         })
 }
 
@@ -140,6 +149,12 @@ public final class MotionLearningController: ObservableObject {
     @Published public private(set) var bestOffsets: [Double] = []
     /// 화면에 보일 재생 기록.
     @Published public var track: Track = .reference
+    /// 불러온 마크다운 대본의 변환 요약. 있으면 뷰포트는 공식 동작 대신 이 동작을 보여 준다.
+    @Published public private(set) var script: MotionScriptReport?
+    /// 대본을 읽지 못한 이유(줄 번호 포함). 사용자에게 그대로 보여 준다.
+    @Published public private(set) var scriptError: String?
+    /// 대본을 바꾸는 중인가.
+    @Published public private(set) var isLoadingScript = false
 
     /// 검증에 쓰는 흔든 모델 수.
     public nonisolated static let validationSeeds = 60
@@ -207,17 +222,72 @@ public final class MotionLearningController: ObservableObject {
         }
     }
 
-    /// 동작을 바꾼다. 지난 결과를 지우고 새 동작의 원본을 올린다.
+    /// 동작을 바꾼다. 지난 결과를 지우고 새 동작의 원본을 올린다. 불러온 대본도 닫는다.
     public func select(_ target: MotionLearningTarget) {
-        guard !phase.isBusy, target != self.target else { return }
+        guard !phase.isBusy, target != self.target || script != nil || scriptError != nil else { return }
         self.target = target
         resetResults()
         loadReference()
     }
 
+    /// 마크다운 대본을 모션으로 바꿔 뷰포트에 올린다. 대본이 잘못됐으면 `scriptError` 에 이유를 남기고
+    /// 화면은 그대로 둔다.
+    public func loadScript(_ markdown: String) {
+        guard !phase.isBusy, !isLoadingScript else { return }
+        guard available, let assets = assets() else {
+            scriptError = MotionSimController.describe(MotionSimError.unavailable)
+            return
+        }
+        guard markdown.utf8.count <= MotionSim.scriptMaxBytes else {
+            scriptError = "대본이 너무 길어요 (상한 \(MotionSim.scriptMaxBytes / 1024) KB)."
+            return
+        }
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            scriptError = "대본이 비어 있어요."
+            return
+        }
+        scriptError = nil
+        isLoadingScript = true
+        runID += 1
+        let id = runID
+        let backend = self.backend
+        job = Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try backend.script(markdown, assets) }
+            }.value
+            guard let self, self.runID == id else { return }
+            self.isLoadingScript = false
+            switch result {
+            case .success(let played):
+                self.resetResults()
+                self.script = played.report
+                self.referenceTrajectory = played.trajectory
+            case .failure(let error):
+                self.scriptError = Self.describeScript(error)
+            }
+        }
+    }
+
+    /// 불러온 대본을 닫고 고른 공식 동작으로 돌아간다.
+    public func closeScript() {
+        guard !phase.isBusy, script != nil || scriptError != nil else { return }
+        resetResults()
+        loadReference()
+    }
+
+    /// 대본의 잘못은 엔진 탓이 아니므로 "시뮬레이션을 돌리지 못했어요" 를 붙이지 않는다.
+    nonisolated static func describeScript(_ error: Error) -> String {
+        if case .failed(let why)? = error as? MotionSimError {
+            // 엔진이 붙이는 갈래 표시("모션: ")는 사용자에게 뜻이 없다.
+            return why.hasPrefix("모션: ") ? String(why.dropFirst("모션: ".count)) : why
+        }
+        return MotionSimController.describe(error)
+    }
+
     /// 학습을 시작한다. 이미 돌고 있으면 무시한다.
     public func start() {
-        guard !phase.isBusy else { return }
+        // 불러온 대본의 학습은 아직 없다(다음 단계) — 화면도 버튼을 잠근다.
+        guard !phase.isBusy, script == nil else { return }
         guard available else {
             phase = .failed(MotionSimController.describe(MotionSimError.unavailable))
             return
@@ -251,6 +321,7 @@ public final class MotionLearningController: ObservableObject {
         job?.cancel()
         job = nil
         stopRequested = false
+        isLoadingScript = false
         if phase.isBusy { phase = .finished(stoppedEarly: true) }
     }
 
@@ -264,6 +335,8 @@ public final class MotionLearningController: ObservableObject {
         learnedTrajectory = nil
         bestOffsets = []
         track = .reference
+        script = nil
+        scriptError = nil
     }
 
     private func isCurrent(_ id: Int) -> Bool { runID == id && !Task.isCancelled }

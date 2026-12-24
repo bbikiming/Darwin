@@ -223,14 +223,14 @@ public struct MotionSimTrajectory: Decodable, Equatable, Sendable {
     public let passed: Bool
     /// 쪽별 지표.
     public let pages: [MotionSimPage]
-    /// 과제(맥락).
-    public let task: MotionLearnTask
+    /// 과제(맥락). 대본 재생에는 없다.
+    public let task: MotionLearnTask?
     /// 장 사이의 시간(초).
     public let frameSeconds: Double
     /// 장들.
     public let frames: [MotionSimFrame]
 
-    public init(passed: Bool, pages: [MotionSimPage], task: MotionLearnTask, frameSeconds: Double,
+    public init(passed: Bool, pages: [MotionSimPage], task: MotionLearnTask?, frameSeconds: Double,
                 frames: [MotionSimFrame]) {
         self.passed = passed
         self.pages = pages
@@ -258,7 +258,7 @@ public struct MotionSimTrajectory: Decodable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         passed = try c.decode(Bool.self, forKey: .passed)
         pages = try c.decode([MotionSimPage].self, forKey: .pages)
-        task = try c.decode(MotionLearnTask.self, forKey: .task)
+        task = try c.decodeIfPresent(MotionLearnTask.self, forKey: .task)
         frameSeconds = try c.decode(Double.self, forKey: .frameSeconds)
         let rows = try c.decode([[Double]].self, forKey: .frames)
         var decoded: [MotionSimFrame] = []

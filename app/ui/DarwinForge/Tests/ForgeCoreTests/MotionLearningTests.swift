@@ -52,7 +52,7 @@ final class MotionLearningTests: XCTestCase {
         let trajectory = try JSONDecoder().decode(MotionSimTrajectory.self, from: json)
         XCTAssertEqual(trajectory.frames.count, 4)
         XCTAssertEqual(trajectory.duration, 0.096, accuracy: 1e-9)
-        XCTAssertEqual(trajectory.task.dims, 14)
+        XCTAssertEqual(trajectory.task?.dims, 14)
         XCTAssertEqual(trajectory.frame(at: -1)?.page, 0)
         XCTAssertEqual(trajectory.frame(at: 0.04)?.page, 1)
         XCTAssertEqual(trajectory.frame(at: 99)?.page, 3)
@@ -81,8 +81,8 @@ final class MotionLearningTests: XCTestCase {
         let trajectory = try MotionSim.trajectory(page: 12, group: .legs, offsetsDeg: nil,
                                                   model: model, motions: motions)
         XCTAssertTrue(trajectory.passed)
-        XCTAssertEqual(trajectory.task.pages, [9, 12])
-        XCTAssertEqual(trajectory.task.joints, Array(7...18))
+        XCTAssertEqual(trajectory.task?.pages, [9, 12])
+        XCTAssertEqual(trajectory.task?.joints, Array(7...18))
         XCTAssertGreaterThan(trajectory.frames.count, 50)
         XCTAssertEqual(trajectory.frames.first?.page, 0, "안정화 구간부터 기록한다")
         XCTAssertEqual(trajectory.frames.last?.page, 12)
@@ -100,7 +100,7 @@ final class MotionLearningTests: XCTestCase {
         try XCTSkipUnless(MotionSim.isAvailable, "물리 없는 빌드")
         let reference = try MotionSim.trajectory(page: 12, group: .legs, offsetsDeg: nil,
                                                  model: model, motions: motions)
-        let zeros = [Double](repeating: 0, count: reference.task.dims)
+        let zeros = [Double](repeating: 0, count: (reference.task?.dims ?? 0))
         let same = try MotionSim.trajectory(page: 12, group: .legs, offsetsDeg: zeros,
                                             model: model, motions: motions)
         XCTAssertEqual(same.frames, reference.frames)

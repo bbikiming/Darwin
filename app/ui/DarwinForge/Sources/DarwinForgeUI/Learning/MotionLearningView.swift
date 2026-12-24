@@ -1,5 +1,7 @@
+import AppKit
 import ForgeCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 재생 위치. 뷰포트와 재생 막대만 구독해, 초당 30번 바뀌어도 화면 전체가 다시 그려지지 않는다.
 @MainActor
@@ -149,6 +151,9 @@ struct MotionLearningSetupPanel: View {
                         }
                     }
                 }
+                section("새 동작 (마크다운 대본)") {
+                    MotionScriptLoader(controller: controller)
+                }
                 section("학습 설정") {
                     VStack(spacing: DFSpace.sm) {
                         stepper("세대 수", value: $controller.generations, range: 5...100, step: 5,
@@ -160,10 +165,10 @@ struct MotionLearningSetupPanel: View {
                         stepper("보정 한계", value: maxOffsetBinding, range: 2...15, step: 1, unit: "°",
                                 help: "키프레임 각도를 원본에서 이만큼까지만 바꿔요")
                     }
-                    .disabled(locked)
+                    .disabled(locked || controller.script != nil)
                 }
                 action
-                Text(estimate)
+                Text(controller.script == nil ? estimate : "새 동작의 학습(균형 보정)은 다음 단계에서 들어가요. 지금은 변환과 재생까지예요.")
                     .font(.system(size: DFFontSize.s11))
                     .foregroundStyle(DFColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -193,7 +198,7 @@ struct MotionLearningSetupPanel: View {
     }
 
     private func targetRow(_ target: MotionLearningTarget) -> some View {
-        let selected = target == controller.target
+        let selected = target == controller.target && controller.script == nil
         return Button {
             controller.select(target)
         } label: {
@@ -260,6 +265,7 @@ struct MotionLearningSetupPanel: View {
                 Label(controller.history.isEmpty ? "학습 시작" : "다시 학습", systemImage: "play.fill")
                     .frame(maxWidth: .infinity)
             })
+            .disabled(controller.script != nil)
         }
     }
 
@@ -317,8 +323,8 @@ struct MotionLearningViewport: View {
                 HStack(spacing: DFSpace.xs2) {
                     Image(systemName: trajectory.passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(trajectory.passed ? DFColor.success : DFColor.danger)
-                    Text(controller.track == .learned && controller.learnedTrajectory != nil
-                         ? "학습 결과" : "공식 원본")
+                    Text(Self.trackLabel(script: controller.script != nil,
+                                         learned: controller.track == .learned && controller.learnedTrajectory != nil))
                         .font(.system(size: DFFontSize.s12, weight: .semibold))
                     Text(trajectory.passed ? "서서 끝나요" : "넘어져요")
                         .font(.system(size: DFFontSize.s12))
@@ -338,8 +344,18 @@ struct MotionLearningViewport: View {
         }
     }
 
+    static func trackLabel(script: Bool, learned: Bool) -> String {
+        if script { return "새 동작" }
+        return learned ? "학습 결과" : "공식 원본"
+    }
+
+    /// 대본의 쪽은 100번부터 놓인다(공식 동작이 쓰지 않는 자리).
+    static let scriptFirstPage = 100
+
     static func phaseLabel(frame: MotionSimFrame) -> String {
-        frame.page == 0 ? "자세 잡는 중" : "\(frame.page)번 재생"
+        if frame.page == 0 { return "자세 잡는 중" }
+        if frame.page >= scriptFirstPage && frame.page < scriptFirstPage + 26 { return "대본 재생" }
+        return "\(frame.page)번 재생"
     }
 }
 
@@ -399,7 +415,20 @@ struct MotionLearningResultPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: DFSpace.md) {
-                statusCard
+                if let error = controller.scriptError {
+                    card("대본을 읽지 못했어요") {
+                        Text(error)
+                            .font(.system(size: DFFontSize.s12))
+                            .foregroundStyle(DFColor.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                if let script = controller.script {
+                    scriptCards(script)
+                } else {
+                    statusCard
+                }
                 if !controller.history.isEmpty {
                     card("진행") {
                         MotionLearningCostChart(baseline: controller.history.first?.baselineCost,
@@ -493,6 +522,60 @@ struct MotionLearningResultPanel: View {
                 .font(.system(size: DFFontSize.s12))
                 .foregroundStyle(statusIsError ? DFColor.danger : DFColor.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 대본 재생 결과를 한두 문장으로.
+    static func scriptStatus(report: MotionScriptReport, passed: Bool?) -> (title: String, detail: String) {
+        let title = "새 동작: \(report.name)"
+        guard let passed else { return (title, "시뮬에서 재생하는 중이에요.") }
+        if !passed {
+            return (title, "시뮬에서 넘어졌어요. 뷰포트에서 어디서 균형을 잃는지 보고, 그 구간을 더 천천히 하거나 각도를 줄여 보세요.")
+        }
+        return (title, report.warnings.isEmpty
+                ? "다윈 모션으로 바꿨고, 시뮬에서 서서 끝나요."
+                : "다윈 모션으로 바꿨고 시뮬에서 서서 끝나요. 다만 아래 \(report.warnings.count)건은 대본과 다르게 바뀌었거나 주의가 필요해요.")
+    }
+
+    /// 관절 ID 를 몸 부위 이름으로 묶는다(예: "오른팔, 고개").
+    static func bodyParts(joints: [Int]) -> String {
+        let groups: [(String, Set<Int>)] = [
+            ("오른팔", [1, 3, 5]), ("왼팔", [2, 4, 6]),
+            ("오른 다리", [7, 9, 11, 13, 15, 17]), ("왼 다리", [8, 10, 12, 14, 16, 18]), ("고개", [19, 20]),
+        ]
+        let names = groups.filter { !$0.1.isDisjoint(with: joints) }.map(\.0)
+        return names.isEmpty ? "없음" : names.joined(separator: ", ")
+    }
+
+    @ViewBuilder
+    private func scriptCards(_ script: MotionScriptReport) -> some View {
+        let passed = controller.referenceTrajectory?.passed
+        let status = Self.scriptStatus(report: script, passed: passed)
+        card(status.title) {
+            Text(status.detail)
+                .font(.system(size: DFFontSize.s12))
+                .foregroundStyle(passed == false ? DFColor.danger : DFColor.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        card("변환 결과") {
+            row("길이", String(format: "%.1f초", script.seconds))
+            row("키프레임", "\(script.keyframes)개 → 스텝 \(script.steps)개")
+            row("움직이는 부위", Self.bodyParts(joints: script.joints))
+            row("가장 빠른 관절", String(format: "%.0f°/초", script.peakSpeedDps))
+            if let pages = controller.referenceTrajectory?.pages, let last = pages.last {
+                row("최대 기울기", String(format: "%.1f°", last.maxTiltDeg))
+                row("토크 한계 시간", String(format: "%.2f초", last.saturatedSeconds))
+            }
+        }
+        if !script.warnings.isEmpty {
+            card("주의 \(script.warnings.count)건") {
+                ForEach(Array(script.warnings.enumerated()), id: \.offset) { _, warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.system(size: DFFontSize.s11))
+                        .foregroundStyle(DFColor.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 
@@ -624,5 +707,92 @@ struct MotionLearningCostChart: View {
         .accessibilityElement()
         .accessibilityLabel("세대별 비용 그래프")
         .accessibilityValue(best.last.map { String(format: "지금까지의 최고 %.1f", $0) } ?? "")
+    }
+}
+
+// MARK: - 대본 불러오기
+
+/// 마크다운 대본을 파일·클립보드에서 불러오고, 언어 모델에게 줄 양식을 복사한다.
+struct MotionScriptLoader: View {
+    @ObservedObject var controller: MotionLearningController
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DFSpace.sm) {
+            if let script = controller.script {
+                HStack(spacing: DFSpace.sm) {
+                    Image(systemName: "doc.text")
+                        .foregroundStyle(DFColor.accent)
+                    Text(script.name)
+                        .font(.system(size: DFFontSize.s12, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: DFSpace.none)
+                    Button("닫기") { controller.closeScript() }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: DFFontSize.s11))
+                        .help("대본을 닫고 고른 공식 동작으로 돌아가요")
+                }
+                .padding(.horizontal, DFSpace.sm)
+                .padding(.vertical, DFSpace.xs2)
+                .background(DFColor.accent.opacity(DFOpacity.subtle), in: RoundedRectangle(cornerRadius: DFRadius.sm))
+            }
+            HStack(spacing: DFSpace.sm) {
+                DFButton(.secondary, size: .small, action: openFile, label: {
+                    Label("파일 열기", systemImage: "folder")
+                })
+                .help("마크다운(.md) 또는 텍스트 파일의 대본을 불러와요")
+                DFButton(.secondary, size: .small, action: paste, label: {
+                    Label("붙여넣기", systemImage: "doc.on.clipboard")
+                })
+                .help("Claude·GPT 가 써 준 대본을 복사한 뒤 누르세요")
+            }
+            .disabled(controller.phase.isBusy || controller.isLoadingScript)
+            Button(action: copyTemplate) {
+                Label(copied ? "양식을 복사했어요" : "AI 에게 줄 양식 복사", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: DFFontSize.s11))
+            }
+            .buttonStyle(.borderless)
+            .help("이 양식을 영상·자세 설명과 함께 Claude 나 GPT 에 붙여 넣으면, 그대로 불러올 수 있는 대본을 써 줘요")
+            if controller.isLoadingScript {
+                HStack(spacing: DFSpace.xs2) {
+                    ProgressView().controlSize(.small)
+                    Text("대본을 모션으로 바꾸는 중…")
+                        .font(.system(size: DFFontSize.s11))
+                        .foregroundStyle(DFColor.textSecondary)
+                }
+            }
+        }
+    }
+
+    private func openFile() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "md"), .plainText].compactMap { $0 }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        controller.loadScript(Self.readText(at: url) ?? "")
+    }
+
+    /// 파일을 글로 읽는다. 상한보다 크거나 UTF-8 이 아니면 nil.
+    static func readText(at url: URL) -> String? {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+              size <= MotionSim.scriptMaxBytes,
+              let data = try? Data(contentsOf: url) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func paste() {
+        controller.loadScript(NSPasteboard.general.string(forType: .string) ?? "")
+    }
+
+    private func copyTemplate() {
+        guard let template = try? MotionSim.scriptTemplate() else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(template, forType: .string)
+        copied = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            copied = false
+        }
     }
 }

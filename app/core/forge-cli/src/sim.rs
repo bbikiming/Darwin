@@ -123,6 +123,15 @@ pub enum SimCmd {
         #[command(flatten)]
         files: Files,
     },
+    /// 마크다운 동작 대본을 다윈 모션으로 바꿔 선 자세에서 재생해 본다(로봇으로 보내지 않는다).
+    Script {
+        /// 대본 파일(.md). 형식은 `forge sim script-template` 참고.
+        file: PathBuf,
+        #[command(flatten)]
+        files: Files,
+    },
+    /// 언어 모델에게 줄 대본 형식 안내문을 출력한다.
+    ScriptTemplate,
     /// 자기충돌 훑기(진단): 물리 없이 동작의 자세만 넣어 몸 부위 쌍별 최소 거리를 잰다.
     Scan {
         /// 훑을 쪽 번호들(재생 순서).
@@ -215,6 +224,57 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
             }
             if !outcome.passed() {
                 // 넘어짐은 오류가 아니라 판정 결과다. 스크립트가 구분할 수 있게 종료 코드 3.
+                std::process::exit(3);
+            }
+        }
+        SimCmd::ScriptTemplate => {
+            print!("{}", forge_core::motion::script::prompt_template());
+        }
+        SimCmd::Script { file, files } => {
+            use forge_core::motion::script::Script;
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("대본을 읽지 못했다: {}", file.display()))?;
+            let compiled = Script::parse(&text)
+                .and_then(|script| script.compile())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let report = &compiled.report;
+            println!(
+                "{}: 키프레임 {} → 스텝 {} · 쪽 {} · {:.1}초 · 최고 {:.0}°/초",
+                report.name,
+                report.keyframes,
+                report.steps,
+                report.pages,
+                report.seconds,
+                report.peak_speed_dps
+            );
+            for warning in &report.warnings {
+                println!("  주의: {warning}");
+            }
+            let bin = read_motions(&files)?;
+            let (played, first) = compiled.install(&bin).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let outcome = run_reference_with(
+                &files.model,
+                &played,
+                StartPose::Stand,
+                &[1, first],
+                &ReferenceOptions::default(),
+            )?;
+            for p in &outcome.pages {
+                println!(
+                    "  쪽 {:3} {:10} 최대 기울기 {:5.1}° · 끝 높이 {:.3} m · 최대 토크 {:.2} N·m · 토크 한계 {:.2}초 · {}",
+                    p.page,
+                    p.name,
+                    p.max_tilt_deg,
+                    p.end_height,
+                    p.max_torque,
+                    p.saturated_seconds,
+                    if p.upright { "서 있음" } else { "넘어짐/누움" }
+                );
+            }
+            if outcome.warnings > 0 || !outcome.finite {
+                bail!("수치 경고 {}건 — 결과를 믿을 수 없다", outcome.warnings);
+            }
+            if !outcome.passed() {
                 std::process::exit(3);
             }
         }
