@@ -1,0 +1,159 @@
+<!-- 생성 파일: scripts/sim/gen_op2_mjcf.py. 직접 고치지 말 것. -->
+<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터는 OP3 논문 값. -->
+<mujoco model="robotis_op2">
+  <compiler angle="radian" meshdir="../../vendor/robotis-op2-common/meshes" autolimits="true"/>
+  <option timestep="0.002"/>
+
+  <default>
+    <!-- 자리표시: OP3 축구 논문(arXiv 2304.13653)의 식별값. MX-28 값이 아니다. -->
+    <joint damping="1.084" armature="0.045" frictionloss="0.03"/>
+    <!-- forcerange: MX-28 정격 정지 토크 2.5 N·m @ 12 V. -->
+    <position kp="21.1" forcerange="-2.5 2.5"/>
+    <!-- 로봇 geom 은 바닥하고만 충돌한다(contype 1 ↔ floor conaffinity 1). -->
+    <geom contype="1" conaffinity="0" rgba="0.82 0.82 0.85 1"/>
+    <mesh inertia="convex"/>
+    <site size="0.004" rgba="1 0 0 1"/>
+  </default>
+
+  <asset>
+    <mesh name="geo_op_body" file="geo_op_body.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_neck" file="geo_op_neck.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_head" file="geo_op_head.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_shoulder" file="geo_op_left_shoulder.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_upper-arm" file="geo_op_left_upper-arm.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_lower-arm" file="geo_op_left_lower-arm.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_shoulder" file="geo_op_right_shoulder.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_upper-arm" file="geo_op_right_upper-arm.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_lower-arm" file="geo_op_right_lower-arm.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_hip-yaw" file="geo_op_left_hip-yaw.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_hip-roll" file="geo_op_left_hip-roll.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_thigh" file="geo_op_left_thigh.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_shin" file="geo_op_left_shin.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_ankle" file="geo_op_left_ankle.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_left_foot" file="geo_op_left_foot.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_hip-yaw" file="geo_op_right_hip-yaw.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_hip-roll" file="geo_op_right_hip-roll.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_thigh" file="geo_op_right_thigh.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_shin" file="geo_op_right_shin.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_ankle" file="geo_op_right_ankle.stl" scale="0.001 0.001 0.001"/>
+    <mesh name="geo_op_right_foot" file="geo_op_right_foot.stl" scale="0.001 0.001 0.001"/>
+  </asset>
+
+  <worldbody>
+    <body name="body_link" pos="0 0 0.3417">
+      <freejoint name="root"/>
+      <site name="imu" pos="0 0 0"/>
+      <geom name="body_link_geom" type="mesh" mesh="geo_op_body" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.975"/>
+      <body name="head_pan_link" pos="0 0 0.0205" quat="1 0 0 0">
+        <joint name="head_pan" axis="0 0 1" range="-1.5708 1.5708"/>
+        <geom name="head_pan_link_geom" type="mesh" mesh="geo_op_neck" pos="0 0 0.03" quat="0.707106781 0 0 -0.707106781" mass="0.0243"/>
+        <body name="head_tilt_link" pos="0 0 0.03" quat="0.958819735 0 0.284015345 0">
+          <joint name="head_tilt" axis="0 -1 0" range="-0.785398 0.785398"/>
+          <geom name="head_tilt_link_geom" type="mesh" mesh="geo_op_head" pos="0 0 0" quat="-1.45030025e-10 -0.707106781 0.707106781 -1.45030025e-10" mass="0.158"/>
+          <site name="head_cam_link" pos="0.0332 0 0.0344" quat="1 0 0 0"/>
+        </body>
+      </body>
+      <body name="l_sho_pitch_link" pos="0 0.0575 0" quat="1 0 0 0">
+        <joint name="l_sho_pitch" axis="0 1 0" range="-3.14159 3.14159"/>
+        <geom name="l_sho_pitch_link_geom" type="mesh" mesh="geo_op_left_shoulder" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0259"/>
+        <body name="l_sho_roll_link" pos="0 0.0245 -0.016" quat="0.923879532 0.382683432 0 0">
+          <joint name="l_sho_roll" axis="-1 0 0" range="-1.5708 1.5708"/>
+          <geom name="l_sho_roll_link_geom" type="mesh" mesh="geo_op_left_upper-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.168"/>
+          <body name="l_el_link" pos="0.016 0 -0.06" quat="0.707106781 0 -0.707106781 0">
+            <joint name="l_el" axis="0 1 0" range="-2.61799 2.61799"/>
+            <geom name="l_el_link_geom" type="mesh" mesh="geo_op_left_lower-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0592"/>
+          </body>
+        </body>
+      </body>
+      <body name="r_sho_pitch_link" pos="0 -0.0575 0" quat="1 0 0 0">
+        <joint name="r_sho_pitch" axis="0 -1 0" range="-3.14159 3.14159"/>
+        <geom name="r_sho_pitch_link_geom" type="mesh" mesh="geo_op_right_shoulder" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0259"/>
+        <body name="r_sho_roll_link" pos="0 -0.0245 -0.016" quat="0.923879532 -0.382683432 0 0">
+          <joint name="r_sho_roll" axis="-1 0 0" range="-1.5708 1.5708"/>
+          <geom name="r_sho_roll_link_geom" type="mesh" mesh="geo_op_right_upper-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.168"/>
+          <body name="r_el_link" pos="0.016 0 -0.06" quat="0.707106781 0 -0.707106781 0">
+            <joint name="r_el" axis="0 -1 0" range="-2.61799 2.61799"/>
+            <geom name="r_el_link_geom" type="mesh" mesh="geo_op_right_lower-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0592"/>
+          </body>
+        </body>
+      </body>
+      <body name="l_hip_yaw_link" pos="-0.005 0.037 -0.0907" quat="1 0 0 0">
+        <joint name="l_hip_yaw" axis="0 0 -1" range="-1.5708 1.5708"/>
+        <geom name="l_hip_yaw_link_geom" type="mesh" mesh="geo_op_left_hip-yaw" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+        <body name="l_hip_roll_link" pos="0 0 -0.0315" quat="1 0 0 0">
+          <joint name="l_hip_roll" axis="-1 0 0" range="-0.785398 0.785398"/>
+          <geom name="l_hip_roll_link_geom" type="mesh" mesh="geo_op_left_hip-roll" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+          <body name="l_hip_pitch_link" pos="0 0 0" quat="1 0 0 0">
+            <joint name="l_hip_pitch" axis="0 -1 0" range="-1.5708 1.5708"/>
+            <geom name="l_hip_pitch_link_geom" type="mesh" mesh="geo_op_left_thigh" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+            <body name="l_knee_link" pos="0 0 -0.093" quat="1 0 0 0">
+              <joint name="l_knee" axis="0 -1 0" range="-2.61799 2.61799"/>
+              <geom name="l_knee_link_geom" type="mesh" mesh="geo_op_left_shin" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0703"/>
+              <body name="l_ank_pitch_link" pos="0 0 -0.093" quat="1 0 0 0">
+                <joint name="l_ank_pitch" axis="0 1 0" range="-1.5708 1.5708"/>
+                <geom name="l_ank_pitch_link_geom" type="mesh" mesh="geo_op_left_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+                <body name="l_ank_roll_link" pos="0 0 0" quat="1 0 0 0">
+                  <joint name="l_ank_roll" axis="1 0 0" range="-0.785398 0.785398"/>
+                  <geom name="l_ank_roll_link_geom" type="mesh" mesh="geo_op_left_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+      <body name="r_hip_yaw_link" pos="-0.005 -0.037 -0.0907" quat="1 0 0 0">
+        <joint name="r_hip_yaw" axis="0 0 -1" range="-1.5708 1.5708"/>
+        <geom name="r_hip_yaw_link_geom" type="mesh" mesh="geo_op_right_hip-yaw" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+        <body name="r_hip_roll_link" pos="0 0 -0.0315" quat="1 0 0 0">
+          <joint name="r_hip_roll" axis="-1 0 0" range="-0.785398 0.785398"/>
+          <geom name="r_hip_roll_link_geom" type="mesh" mesh="geo_op_right_hip-roll" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+          <body name="r_hip_pitch_link" pos="0 0 0" quat="1 0 0 0">
+            <joint name="r_hip_pitch" axis="0 1 0" range="-1.5708 1.5708"/>
+            <geom name="r_hip_pitch_link_geom" type="mesh" mesh="geo_op_right_thigh" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+            <body name="r_knee_link" pos="0 0 -0.093" quat="1 0 0 0">
+              <joint name="r_knee" axis="0 1 0" range="-2.61799 2.61799"/>
+              <geom name="r_knee_link_geom" type="mesh" mesh="geo_op_right_shin" pos="0 0 -0.093" quat="0.707106781 0 0 -0.707106781" mass="0.0703"/>
+              <body name="r_ank_pitch_link" pos="0 0 -0.093" quat="1 0 0 0">
+                <joint name="r_ank_pitch" axis="0 -1 0" range="-1.5708 1.5708"/>
+                <geom name="r_ank_pitch_link_geom" type="mesh" mesh="geo_op_right_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+                <body name="r_ank_roll_link" pos="0 0 0" quat="1 0 0 0">
+                  <joint name="r_ank_roll" axis="1 0 0" range="-0.785398 0.785398"/>
+                  <geom name="r_ank_roll_link_geom" type="mesh" mesh="geo_op_right_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="r_sho_pitch_act" joint="r_sho_pitch" ctrlrange="-3.14159 3.14159"/>
+    <position name="l_sho_pitch_act" joint="l_sho_pitch" ctrlrange="-3.14159 3.14159"/>
+    <position name="r_sho_roll_act" joint="r_sho_roll" ctrlrange="-1.5708 1.5708"/>
+    <position name="l_sho_roll_act" joint="l_sho_roll" ctrlrange="-1.5708 1.5708"/>
+    <position name="r_el_act" joint="r_el" ctrlrange="-2.61799 2.61799"/>
+    <position name="l_el_act" joint="l_el" ctrlrange="-2.61799 2.61799"/>
+    <position name="r_hip_yaw_act" joint="r_hip_yaw" ctrlrange="-1.5708 1.5708"/>
+    <position name="l_hip_yaw_act" joint="l_hip_yaw" ctrlrange="-1.5708 1.5708"/>
+    <position name="r_hip_roll_act" joint="r_hip_roll" ctrlrange="-0.785398 0.785398"/>
+    <position name="l_hip_roll_act" joint="l_hip_roll" ctrlrange="-0.785398 0.785398"/>
+    <position name="r_hip_pitch_act" joint="r_hip_pitch" ctrlrange="-1.5708 1.5708"/>
+    <position name="l_hip_pitch_act" joint="l_hip_pitch" ctrlrange="-1.5708 1.5708"/>
+    <position name="r_knee_act" joint="r_knee" ctrlrange="-2.61799 2.61799"/>
+    <position name="l_knee_act" joint="l_knee" ctrlrange="-2.61799 2.61799"/>
+    <position name="r_ank_pitch_act" joint="r_ank_pitch" ctrlrange="-1.5708 1.5708"/>
+    <position name="l_ank_pitch_act" joint="l_ank_pitch" ctrlrange="-1.5708 1.5708"/>
+    <position name="r_ank_roll_act" joint="r_ank_roll" ctrlrange="-0.785398 0.785398"/>
+    <position name="l_ank_roll_act" joint="l_ank_roll" ctrlrange="-0.785398 0.785398"/>
+    <position name="head_pan_act" joint="head_pan" ctrlrange="-1.5708 1.5708"/>
+    <position name="head_tilt_act" joint="head_tilt" ctrlrange="-0.785398 0.785398"/>
+  </actuator>
+
+  <sensor>
+    <gyro name="gyro" site="imu"/>
+    <accelerometer name="accel" site="imu"/>
+    <framequat name="orientation" objtype="site" objname="imu"/>
+  </sensor>
+</mujoco>

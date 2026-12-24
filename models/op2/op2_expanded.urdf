@@ -1,0 +1,1061 @@
+<robot name="robotis_op2">
+<gazebo>
+    <plugin name="gazebo_ros_control" filename="libgazebo_ros_control.so">
+        <robotNamespace></robotNamespace>
+        <robotSimType></robotSimType>
+    </plugin>
+</gazebo>
+<gazebo>
+    <plugin name="ground_truth" filename="libgazebo_ros_p3d.so">
+        <frameName></frameName>
+        <bodyName></bodyName>
+        <topicName></topicName>
+        <updateRate></updateRate>
+    </plugin>
+</gazebo>
+<gazebo reference="base_link">
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="body_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="head_pan_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="head_tilt_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="head_cam_link">
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_back_link">
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_sho_pitch_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_sho_roll_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_el_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_back_link">
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_sho_pitch_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_sho_roll_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_sho_el_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_hip_yaw_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_hip_roll_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_hip_pitch_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_knee_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_ank_pitch_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="l_ank_roll_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <kp></kp>
+    <kd></kd>
+    <minDepth></minDepth>
+    <maxContacts></maxContacts>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_hip_yaw_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_hip_roll_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_hip_pitch_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_knee_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_ank_pitch_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="r_ank_roll_link">
+    <mu1></mu1>
+    <mu2></mu2>
+    <kp></kp>
+    <kd></kd>
+    <minDepth></minDepth>
+    <maxContacts></maxContacts>
+    <selfCollide></selfCollide>
+</gazebo>
+<gazebo reference="head_cam_link">
+    <sensor name="camera" type="camera">
+        <pose></pose>
+        <camera name="__default__">
+            <horizontal_fov></horizontal_fov>
+            <image>
+                <width></width>
+                <height></height>
+            </image>
+            <clip>
+                <near></near>
+                <far></far>
+            </clip>
+        </camera>
+        <always_on></always_on>
+        <update_rate></update_rate>
+        <visualize></visualize>
+        <plugin name="camera_controller" filename="libgazebo_ros_camera.so">
+            <alwaysOn></alwaysOn>
+            <updateRate></updateRate>
+            <cameraName></cameraName>
+            <imageTopicName></imageTopicName>
+            <cameraInfoTopicName></cameraInfoTopicName>
+            <frameName></frameName>
+            <hackBaseline></hackBaseline>
+            <distortionK1></distortionK1>
+            <distortionK2></distortionK2>
+            <distortionK3></distortionK3>
+            <distortionT1></distortionT1>
+            <distortionT2></distortionT2>
+        </plugin>
+    </sensor>
+</gazebo>
+<gazebo>
+    <plugin filename="libhector_gazebo_ros_imu.so" name="gazebo_ros_imu">
+        <bodyName></bodyName>
+        <updateRate></updateRate>
+        <serviceName></serviceName>
+        <topicName></topicName>
+        <gaussianNoise></gaussianNoise>
+        <xyzOffset></xyzOffset>
+        <rpyOffset></rpyOffset>
+    </plugin>
+</gazebo>
+<link name="base_link"></link>
+<joint name="base_joint" type="fixed">
+    <parent link="base_link"></parent>
+    <child link="body_link"></child>
+</joint>
+<link name="body_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_body.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_body.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.975"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="head_pan" type="revolute">
+    <parent link="body_link"></parent>
+    <child link="head_pan_link"></child>
+    <origin xyz="0 0 0.0205" rpy="0 0 0"></origin>
+    <axis xyz="0 0 1"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="head_pan_tran">
+    <type></type>
+    <joint name="head_pan">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="head_pan_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="head_pan_link">
+    <visual>
+        <origin xyz="0 0 0.03" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_neck.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0.03" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_neck.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0243"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="head_tilt" type="revolute">
+    <parent link="head_pan_link"></parent>
+    <child link="head_tilt_link"></child>
+    <origin xyz="0 0 0.03" rpy="0 0.57595865323333328 0"></origin>
+    <axis xyz="0 -1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="head_tilt_tran">
+    <type></type>
+    <joint name="head_tilt">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="head_tilt_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="head_tilt_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 3.1415926540000001 1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_head.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 3.1415926540000001 1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_head.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.158"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="head_cam" type="fixed">
+    <parent link="head_tilt_link"></parent>
+    <child link="head_cam_link"></child>
+    <origin xyz="0.0332 0 0.0344" rpy="0 0 0"></origin>
+</joint>
+<link name="head_cam_link"></link>
+<joint name="l_sho_pitch" type="revolute">
+    <parent link="body_link"></parent>
+    <child link="l_sho_pitch_link"></child>
+    <origin xyz="0 0.0575 0" rpy="0 0 0"></origin>
+    <axis xyz="0 1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_sho_pitch_tran">
+    <type></type>
+    <joint name="l_sho_pitch">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_sho_pitch_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_sho_pitch_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_shoulder.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_shoulder.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0259"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_sho_roll" type="revolute">
+    <parent link="l_sho_pitch_link"></parent>
+    <child link="l_sho_roll_link"></child>
+    <origin xyz="0 0.0245 -0.016" rpy="0.78539816350000002 0 0"></origin>
+    <axis xyz="-1 0 0"></axis>
+    <limit effort="2.8" velocity="5.648668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_sho_roll_tran">
+    <type></type>
+    <joint name="l_sho_roll">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_sho_roll_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_sho_roll_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_upper-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_upper-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.168"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_el" type="revolute">
+    <parent link="l_sho_roll_link"></parent>
+    <child link="l_el_link"></child>
+    <origin xyz="0.016 0 -0.06" rpy="0 -1.570796327 0"></origin>
+    <axis xyz="0 1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_el_tran">
+    <type></type>
+    <joint name="l_el">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_el_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_el_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_lower-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_lower-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0592"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_sho_pitch" type="revolute">
+    <parent link="body_link"></parent>
+    <child link="r_sho_pitch_link"></child>
+    <origin xyz="0 -0.0575 0" rpy="0 0 0"></origin>
+    <axis xyz="0 -1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_sho_pitch_tran">
+    <type></type>
+    <joint name="r_sho_pitch">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_sho_pitch_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_sho_pitch_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_shoulder.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_shoulder.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0259"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_sho_roll" type="revolute">
+    <parent link="r_sho_pitch_link"></parent>
+    <child link="r_sho_roll_link"></child>
+    <origin xyz="0 -0.0245 -0.016" rpy="-0.78539816350000002 0 0"></origin>
+    <axis xyz="-1 0 0"></axis>
+    <limit effort="2.8" velocity="5.648668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_sho_roll_tran">
+    <type></type>
+    <joint name="r_sho_roll">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_sho_roll_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_sho_roll_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_upper-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_upper-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.168"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_el" type="revolute">
+    <parent link="r_sho_roll_link"></parent>
+    <child link="r_el_link"></child>
+    <origin xyz="0.016 0 -0.06" rpy="0 -1.570796327 0"></origin>
+    <axis xyz="0 -1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_el_tran">
+    <type></type>
+    <joint name="r_el">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_el_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_el_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_lower-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_lower-arm.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0592"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_hip_yaw" type="revolute">
+    <parent link="body_link"></parent>
+    <child link="l_hip_yaw_link"></child>
+    <origin xyz="-0.005 0.037 -0.0907" rpy="0 0 0"></origin>
+    <axis xyz="0 0 -1"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_hip_yaw_tran">
+    <type></type>
+    <joint name="l_hip_yaw">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_hip_yaw_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_hip_yaw_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_hip-yaw.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_hip-yaw.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.167"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_hip_roll" type="revolute">
+    <parent link="l_hip_yaw_link"></parent>
+    <child link="l_hip_roll_link"></child>
+    <origin xyz="0 0 -0.0315" rpy="0 0 0"></origin>
+    <axis xyz="-1 0 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_hip_roll_tran">
+    <type></type>
+    <joint name="l_hip_roll">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_hip_roll_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_hip_roll_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_hip-roll.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_hip-roll.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.119"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_hip_pitch" type="revolute">
+    <parent link="l_hip_roll_link"></parent>
+    <child link="l_hip_pitch_link"></child>
+    <origin xyz="0 0 0" rpy="0 0 0"></origin>
+    <axis xyz="0 -1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_hip_pitch_tran">
+    <type></type>
+    <joint name="l_hip_pitch">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_hip_pitch_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_hip_pitch_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_thigh.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_thigh.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.119"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_knee" type="revolute">
+    <parent link="l_hip_pitch_link"></parent>
+    <child link="l_knee_link"></child>
+    <origin xyz="0 0 -0.093" rpy="0 0 0"></origin>
+    <axis xyz="0 -1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_knee_tran">
+    <type></type>
+    <joint name="l_knee">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_knee_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_knee_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_shin.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_shin.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0703"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_ank_pitch" type="revolute">
+    <parent link="l_knee_link"></parent>
+    <child link="l_ank_pitch_link"></child>
+    <origin xyz="0 0 -0.093" rpy="0 0 0"></origin>
+    <axis xyz="0 1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_ank_pitch_tran">
+    <type></type>
+    <joint name="l_ank_pitch">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_ank_pitch_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_ank_pitch_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_ankle.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_ankle.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.167"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="l_ank_roll" type="revolute">
+    <parent link="l_ank_pitch_link"></parent>
+    <child link="l_ank_roll_link"></child>
+    <origin xyz="0 0 0" rpy="0 0 0"></origin>
+    <axis xyz="1 0 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="l_ank_roll_tran">
+    <type></type>
+    <joint name="l_ank_roll">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="l_ank_roll_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="l_ank_roll_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_foot.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_left_foot.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0794"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_hip_yaw" type="revolute">
+    <parent link="body_link"></parent>
+    <child link="r_hip_yaw_link"></child>
+    <origin xyz="-0.005 -0.037 -0.0907" rpy="0 0 0"></origin>
+    <axis xyz="0 0 -1"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_hip_yaw_tran">
+    <type></type>
+    <joint name="r_hip_yaw">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_hip_yaw_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_hip_yaw_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_hip-yaw.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_hip-yaw.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.167"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_hip_roll" type="revolute">
+    <parent link="r_hip_yaw_link"></parent>
+    <child link="r_hip_roll_link"></child>
+    <origin xyz="0 0 -0.0315" rpy="0 0 0"></origin>
+    <axis xyz="-1 0 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_hip_roll_tran">
+    <type></type>
+    <joint name="r_hip_roll">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_hip_roll_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_hip_roll_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_hip-roll.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_hip-roll.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.119"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_hip_pitch" type="revolute">
+    <parent link="r_hip_roll_link"></parent>
+    <child link="r_hip_pitch_link"></child>
+    <origin xyz="0 0 0" rpy="0 0 0"></origin>
+    <axis xyz="0 1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_hip_pitch_tran">
+    <type></type>
+    <joint name="r_hip_pitch">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_hip_pitch_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_hip_pitch_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_thigh.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_thigh.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.119"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_knee" type="revolute">
+    <parent link="r_hip_pitch_link"></parent>
+    <child link="r_knee_link"></child>
+    <origin xyz="0 0 -0.093" rpy="0 0 0"></origin>
+    <axis xyz="0 1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_knee_tran">
+    <type></type>
+    <joint name="r_knee">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_knee_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_knee_link">
+    <visual>
+        <origin xyz="0 0 -0.093" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_shin.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 -0.093" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_shin.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0703"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_ank_pitch" type="revolute">
+    <parent link="r_knee_link"></parent>
+    <child link="r_ank_pitch_link"></child>
+    <origin xyz="0 0 -0.093" rpy="0 0 0"></origin>
+    <axis xyz="0 -1 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_ank_pitch_tran">
+    <type></type>
+    <joint name="r_ank_pitch">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_ank_pitch_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_ank_pitch_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_ankle.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_ankle.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.167"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+<joint name="r_ank_roll" type="revolute">
+    <parent link="r_ank_pitch_link"></parent>
+    <child link="r_ank_roll_link"></child>
+    <origin xyz="0 0 0" rpy="0 0 0"></origin>
+    <axis xyz="1 0 0"></axis>
+    <limit effort="2.8" velocity="5.6548668" lower="-2.6179939" upper="2.6179939"></limit>
+</joint>
+<transmission name="r_ank_roll_tran">
+    <type></type>
+    <joint name="r_ank_roll">
+        <hardwareInterface></hardwareInterface>
+    </joint>
+    <actuator name="r_ank_roll_motor">
+        <hardwareInterface></hardwareInterface>
+        <mechanicalReduction></mechanicalReduction>
+    </actuator>
+</transmission>
+<link name="r_ank_roll_link">
+    <visual>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_foot.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </visual>
+    <collision>
+        <origin xyz="0 0 0" rpy="0 0 -1.570796327"></origin>
+        <geometry>
+            <mesh filename="package://robotis_op2_description/meshes/geo_op_right_foot.stl" scale="0.001 0.001 0.001"></mesh>
+        </geometry>
+        <material name="Grey">
+            <color rgba="0.60 0.60 0.60 1.0"></color>
+        </material>
+    </collision>
+    <inertial>
+        <origin xyz="0 0 0"></origin>
+        <mass value="0.0794"></mass>
+        <inertia ixx="1.0" ixy="0.0" ixz="0.0" iyy="1.0" iyz="0.0" izz="0.0"></inertia>
+    </inertial>
+</link>
+</robot>

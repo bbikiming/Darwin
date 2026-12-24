@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""OP2 URDF(펼친 것) → MuJoCo MJCF 초판 생성기.
+
+    python3 scripts/sim/gen_op2_mjcf.py <expanded.urdf> models/op2/op2.xml [--base-z 0.3417]
+
+입력은 xacro 를 펼친 URDF 다(앱의 XacroExpander 로 만든다 — models/op2/README.md).
+표준 라이브러리만 쓴다.
+
+이 모델이 **식별된 값이 아닌 것**:
+  * 관성 — URDF 의 텐서는 자리표시값이라 버린다. 링크 메시의 볼록 껍질에 균일 밀도를
+    가정하고 URDF 질량에 맞춘 값을 MuJoCo 가 계산한다.
+  * 액추에이터(kp·감쇠·전기자·마찰) — OP3 논문 값(다른 서보)이다. MX-28 식별 전의 자리표시.
+  * 충돌 — 링크 메시의 볼록 껍질, 바닥하고만 충돌. 자기충돌 없음.
+"""
+import math
+import sys
+import xml.etree.ElementTree as ET
+
+# CORE/forge-core/src/joint/state.rs 의 소프트 한계(±deg). URDF 의 일괄 ±150° 는 쓰지 않는다.
+SOFT_LIMIT_DEG = [
+    ("sho_pitch", 180), ("sho_roll", 90), ("_el", 150), ("hip_yaw", 90), ("hip_roll", 45),
+    ("hip_pitch", 90), ("knee", 150), ("ank_pitch", 90), ("ank_roll", 45),
+    ("head_pan", 90), ("head_tilt", 45),
+]
+# JointId 순서(1..20) — 액추에이터·ctrl 벡터의 순서가 된다.
+JOINT_ORDER = [
+    "r_sho_pitch", "l_sho_pitch", "r_sho_roll", "l_sho_roll", "r_el", "l_el",
+    "r_hip_yaw", "l_hip_yaw", "r_hip_roll", "l_hip_roll", "r_hip_pitch", "l_hip_pitch",
+    "r_knee", "l_knee", "r_ank_pitch", "l_ank_pitch", "r_ank_roll", "l_ank_roll",
+    "head_pan", "head_tilt",
+]
+
+
+def floats(text, default=(0.0, 0.0, 0.0)):
+    return [float(x) for x in text.split()] if text else list(default)
+
+
+def rpy_quat(rpy):
+    """URDF rpy(고정축 X→Y→Z) → 쿼터니언 (w x y z)."""
+    r, p, y = rpy
+    cr, sr, cp, sp, cy, sy = (math.cos(r / 2), math.sin(r / 2), math.cos(p / 2),
+                              math.sin(p / 2), math.cos(y / 2), math.sin(y / 2))
+    return (cy * cp * cr + sy * sp * sr, cy * cp * sr - sy * sp * cr,
+            cy * sp * cr + sy * cp * sr, sy * cp * cr - cy * sp * sr)
+
+
+def fmt(values):
+    return " ".join(f"{v:.9g}" for v in values)
+
+
+def origin(elem):
+    o = elem.find("origin") if elem is not None else None
+    if o is None:
+        return [0.0, 0.0, 0.0], (1.0, 0.0, 0.0, 0.0)
+    return floats(o.get("xyz")), rpy_quat(floats(o.get("rpy")))
+
+
+def limit_for(joint):
+    for key, deg in SOFT_LIMIT_DEG:
+        if key in joint:
+            return math.radians(deg)
+    raise SystemExit(f"no soft limit for joint {joint}")
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    base_z = 0.3417
+    if "--base-z" in sys.argv:
+        base_z = float(sys.argv[sys.argv.index("--base-z") + 1])
+    urdf, out_path = args
+    robot = ET.parse(urdf).getroot()
+    links = {l.get("name"): l for l in robot.findall("link")}
+    children = {}
+    for j in robot.findall("joint"):
+        if j.find("parent") is None:
+            continue                      # transmission 안의 <joint name=…/>
+        children.setdefault(j.find("parent").get("link"), []).append(j)
+
+    meshes, lines = [], []
+
+    def emit_link_geoms(name, indent):
+        link = links[name]
+        inertial, visual = link.find("inertial"), link.find("visual")
+        if visual is None or visual.find("geometry/mesh") is None:
+            return
+        mesh_file = visual.find("geometry/mesh").get("filename").rsplit("/", 1)[-1]
+        mesh_name = mesh_file[:-4]
+        scale = visual.find("geometry/mesh").get("scale", "1 1 1")
+        if (mesh_name, mesh_file, scale) not in meshes:
+            meshes.append((mesh_name, mesh_file, scale))
+        pos, quat = origin(visual)
+        mass = float(inertial.find("mass").get("value"))
+        lines.append(f'{indent}<geom name="{name}_geom" type="mesh" mesh="{mesh_name}" '
+                     f'pos="{fmt(pos)}" quat="{fmt(quat)}" mass="{mass:.6g}"/>')
+
+    def emit_body(joint, indent):
+        child = joint.find("child").get("link")
+        pos, quat = origin(joint)
+        if joint.get("type") == "fixed":
+            # 질량 없는 고정 프레임(카메라) — site 로 남긴다.
+            lines.append(f'{indent}<site name="{child}" pos="{fmt(pos)}" quat="{fmt(quat)}"/>')
+            return
+        name = joint.get("name")
+        lim = limit_for(name)
+        lines.append(f'{indent}<body name="{child}" pos="{fmt(pos)}" quat="{fmt(quat)}">')
+        lines.append(f'{indent}  <joint name="{name}" axis="{joint.find("axis").get("xyz")}" '
+                     f'range="{-lim:.6g} {lim:.6g}"/>')
+        emit_link_geoms(child, indent + "  ")
+        for sub in children.get(child, []):
+            emit_body(sub, indent + "  ")
+        lines.append(f"{indent}</body>")
+
+    root = "body_link"
+    lines.append(f'    <body name="{root}" pos="0 0 {base_z:.6g}">')
+    lines.append('      <freejoint name="root"/>')
+    lines.append('      <site name="imu" pos="0 0 0"/>')
+    emit_link_geoms(root, "      ")
+    for sub in children.get(root, []):
+        emit_body(sub, "      ")
+    lines.append("    </body>")
+
+    joints = [j.get("name") for j in robot.findall("joint")
+              if j.get("type") == "revolute"]
+    if sorted(joints) != sorted(JOINT_ORDER):
+        raise SystemExit(f"joint set mismatch: {sorted(set(joints) ^ set(JOINT_ORDER))}")
+
+    out = ['<!-- 생성 파일: scripts/sim/gen_op2_mjcf.py. 직접 고치지 말 것. -->',
+           '<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터는 OP3 논문 값. -->',
+           '<mujoco model="robotis_op2">',
+           '  <compiler angle="radian" meshdir="../../vendor/robotis-op2-common/meshes" autolimits="true"/>',
+           '  <option timestep="0.002"/>',
+           '',
+           '  <default>',
+           '    <!-- 자리표시: OP3 축구 논문(arXiv 2304.13653)의 식별값. MX-28 값이 아니다. -->',
+           '    <joint damping="1.084" armature="0.045" frictionloss="0.03"/>',
+           '    <!-- forcerange: MX-28 정격 정지 토크 2.5 N·m @ 12 V. -->',
+           '    <position kp="21.1" forcerange="-2.5 2.5"/>',
+           '    <!-- 로봇 geom 은 바닥하고만 충돌한다(contype 1 ↔ floor conaffinity 1). -->',
+           '    <geom contype="1" conaffinity="0" rgba="0.82 0.82 0.85 1"/>',
+           '    <mesh inertia="convex"/>',
+           '    <site size="0.004" rgba="1 0 0 1"/>',
+           '  </default>',
+           '',
+           '  <asset>']
+    out += [f'    <mesh name="{n}" file="{f}" scale="{s}"/>' for n, f, s in meshes]
+    out += ['  </asset>', '', '  <worldbody>'] + lines + ['  </worldbody>', '', '  <actuator>']
+    for name in JOINT_ORDER:
+        lim = limit_for(name)
+        out.append(f'    <position name="{name}_act" joint="{name}" '
+                   f'ctrlrange="{-lim:.6g} {lim:.6g}"/>')
+    out += ['  </actuator>', '', '  <sensor>',
+            '    <gyro name="gyro" site="imu"/>',
+            '    <accelerometer name="accel" site="imu"/>',
+            '    <framequat name="orientation" objtype="site" objname="imu"/>',
+            '  </sensor>', '</mujoco>', '']
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()
