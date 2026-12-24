@@ -4,5 +4,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if let Ok(rpath) = std::env::var("DEP_FORGE_MJ_RPATH") {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}");
+        // 리포를 옮기거나 이름을 바꿔도 찾도록 실행 파일 기준 경로도 넣는다
+        // (app/core/target/<profile>/ 에서 리포 루트까지 네 단계).
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../../../../vendor/mujoco");
     }
 }

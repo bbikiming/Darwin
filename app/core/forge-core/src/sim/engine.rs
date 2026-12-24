@@ -24,9 +24,18 @@ extern "C" {
     fn fmj_timestep(h: *const RawHandle) -> c_double;
     fn fmj_set_timestep(h: *mut RawHandle, dt: c_double);
     fn fmj_time(h: *const RawHandle) -> c_double;
-    fn fmj_reset(h: *mut RawHandle);
-    fn fmj_forward(h: *mut RawHandle);
-    fn fmj_step(h: *mut RawHandle, n: c_int);
+    fn fmj_reset(h: *mut RawHandle) -> c_int;
+    fn fmj_forward(h: *mut RawHandle) -> c_int;
+    fn fmj_step(h: *mut RawHandle, n: c_int) -> c_int;
+    fn fmj_set_const(h: *mut RawHandle) -> c_int;
+    fn fmj_last_error(h: *const RawHandle) -> *const c_char;
+    fn fmj_scale_friction(h: *mut RawHandle, k: c_double);
+    fn fmj_scale_joint_damping(h: *mut RawHandle, k: c_double);
+    fn fmj_set_force_limit(h: *mut RawHandle, f: c_double);
+    fn fmj_scale_force_limit(h: *mut RawHandle, k: c_double);
+    fn fmj_scale_body_mass(h: *mut RawHandle, body: c_int, k: c_double);
+    fn fmj_total_mass(h: *const RawHandle) -> c_double;
+    fn fmj_worst_range_violation(h: *const RawHandle) -> c_double;
     fn fmj_qpos(h: *mut RawHandle) -> *mut c_double;
     fn fmj_ctrl(h: *mut RawHandle) -> *mut c_double;
     fn fmj_xpos(h: *const RawHandle) -> *const c_double;
@@ -57,6 +66,9 @@ pub enum SimError {
     /// 모델이 기대한 모양이 아니다.
     #[error("모델이 기대와 다르다: {0}")]
     Model(String),
+    /// MuJoCo 가 복구할 수 없는 오류를 냈다(작업 메모리 부족 등). 이 엔진은 더 쓸 수 없다.
+    #[error("MuJoCo 치명 오류: {0}")]
+    Fatal(String),
     /// 모션 파일을 읽지 못했거나 재생할 수 없는 페이지다.
     #[error("모션: {0}")]
     Motion(String),
@@ -141,24 +153,86 @@ impl Engine {
         unsafe { fmj_time(self.handle.as_ptr()) }
     }
 
+    /// C 층의 상태 값(0 성공, 그 밖은 치명 오류)을 `Result` 로 바꾼다.
+    fn check(&self, status: c_int) -> Result<(), SimError> {
+        if status == 0 {
+            return Ok(());
+        }
+        // SAFETY: 핸들 안의 0 으로 끝나는 버퍼를 가리킨다.
+        let message = unsafe { CStr::from_ptr(fmj_last_error(self.handle.as_ptr())) };
+        Err(SimError::Fatal(message.to_string_lossy().into_owned()))
+    }
+
     /// 상태를 모델의 초기 자세로 되돌린다.
-    pub fn reset(&mut self) {
-        unsafe { fmj_reset(self.handle.as_ptr()) }
+    pub fn reset(&mut self) -> Result<(), SimError> {
+        let status = unsafe { fmj_reset(self.handle.as_ptr()) };
+        self.check(status)
     }
 
     /// 지금 상태에서 위치·접촉 등을 다시 계산한다(시간은 가지 않는다).
-    pub fn forward(&mut self) {
-        unsafe { fmj_forward(self.handle.as_ptr()) }
+    pub fn forward(&mut self) -> Result<(), SimError> {
+        let status = unsafe { fmj_forward(self.handle.as_ptr()) };
+        self.check(status)
     }
 
-    /// `n` 스텝 진행한다.
-    pub fn step(&mut self, n: u32) {
+    /// `n` 스텝 진행한다. MuJoCo 가 치명 오류를 내면 `Err` 이고, 그 뒤로 이 엔진의
+    /// `step`·`forward`·`reset` 은 계속 `Err` 를 돌려준다.
+    pub fn step(&mut self, n: u32) -> Result<(), SimError> {
         let mut left = n;
         while left > 0 {
             let chunk = left.min(1 << 20);
-            unsafe { fmj_step(self.handle.as_ptr(), chunk as c_int) }
+            let status = unsafe { fmj_step(self.handle.as_ptr(), chunk as c_int) };
+            self.check(status)?;
             left -= chunk;
         }
+        Ok(())
+    }
+
+    /// 몸체 수(0번은 세계).
+    pub fn body_count(&self) -> usize {
+        self.nbody
+    }
+
+    /// 모든 형상의 미끄럼 마찰에 `k` 를 곱한다.
+    pub fn scale_friction(&mut self, k: f64) {
+        unsafe { fmj_scale_friction(self.handle.as_ptr(), k) }
+    }
+
+    /// 뿌리 뒤의 모든 관절 감쇠에 `k` 를 곱한다.
+    pub fn scale_joint_damping(&mut self, k: f64) {
+        unsafe { fmj_scale_joint_damping(self.handle.as_ptr(), k) }
+    }
+
+    /// 모든 액추에이터의 최대 힘·토크를 `limit` 으로 정한다.
+    pub fn set_force_limit(&mut self, limit: f64) {
+        unsafe { fmj_set_force_limit(self.handle.as_ptr(), limit) }
+    }
+
+    /// 모든 액추에이터의 최대 힘·토크에 `k` 를 곱한다.
+    pub fn scale_force_limit(&mut self, k: f64) {
+        unsafe { fmj_scale_force_limit(self.handle.as_ptr(), k) }
+    }
+
+    /// 몸체 하나의 질량과 관성에 `k` 를 곱한다. 다 바꾼 뒤 [`Self::recompute_constants`] 를 부른다.
+    pub fn scale_body_mass(&mut self, body: usize, k: f64) {
+        assert!(body < self.nbody, "body index out of range");
+        unsafe { fmj_scale_body_mass(self.handle.as_ptr(), body as c_int, k) }
+    }
+
+    /// 질량 등 모델 값을 바꾼 뒤 그에 딸린 상수를 다시 계산한다.
+    pub fn recompute_constants(&mut self) -> Result<(), SimError> {
+        let status = unsafe { fmj_set_const(self.handle.as_ptr()) };
+        self.check(status)
+    }
+
+    /// 모델의 총 질량(kg).
+    pub fn total_mass(&self) -> f64 {
+        unsafe { fmj_total_mass(self.handle.as_ptr()) }
+    }
+
+    /// 관절이 허용 범위를 벗어난 정도의 최대(rad). 벗어나지 않았으면 음수.
+    pub fn worst_range_violation(&self) -> f64 {
+        unsafe { fmj_worst_range_violation(self.handle.as_ptr()) }
     }
 
     /// 일반화 좌표. 자유 관절이 있으면 앞 7개가 위치(3)+쿼터니언(4, w x y z)이다.

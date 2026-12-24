@@ -2,6 +2,7 @@
 # 공식 motion_4096.bin 의 모션 사슬 22개를 의도된 시작 자세에서 재생한다(sit down 237·239 는 뺐다 — README).
 #   run_reference_motions.sh <motiontest> [motiontest 옵션...]      기준 모델로 22개 시나리오
 #   run_reference_motions.sh <motiontest> --golden                   Rust 이식본 대조용 기준값 출력
+#   run_reference_motions.sh <motiontest> --golden-options           옵션(흔들기·게인·토크·시간 간격·마구잡이) 대조용 기준값
 #   run_reference_motions.sh <motiontest> --seeds N [--perturb fo…]  모델 값을 흔들어 시나리오마다 N 번
 #
 # init(1) 에서 시작: 제스처·춤·물구나무.  walkready(9) 에서 시작: 킥·패스·앉기/서기·눕기.
@@ -39,6 +40,30 @@ if [ "$1" = "--golden" ]; then
   for sc in "${SCENARIOS[@]}"; do
     echo "SCENARIO $sc"
     "$T" "$M" "$B" $sc --golden | grep "^GOLD"
+  done
+  exit 0
+fi
+
+if [ "$1" = "--golden-options" ]; then
+  # 옵션을 준 실행의 기준값. app/core/forge-core/tests/data/op2_options_golden.txt 로 저장한다.
+  # 줄 형식: CASE <시작> <쪽…> ; <옵션…>  /  FUZZ <초> ; <옵션…>
+  CASES=(
+    "stand 9 12 ; --seed 3"
+    "stand 1 17 ; --seed 7 --perturb fmgdt"
+    "prone 10 ; --seed 11 --offset-deg 1.0"
+    "stand 9 70 ; --seed 5 --perturb o"
+    "stand 9 13 ; --kp-scale 2"
+    "stand 1 23 ; --force 1.5"
+    "stand 9 15 16 ; --dt 0.001"
+    "supine 11 ; --seed 2 --perturb m --kp-scale 0.5 --dt 0.004"
+  )
+  for c in "${CASES[@]}"; do
+    echo "CASE $c"
+    "$T" "$M" "$B" ${c%% ;*} ${c##*; } --golden | grep "^GOLD"
+  done
+  for c in "10 ; " "10 ; --seed 4" "6 ; --seed 9 --perturb fg --dt 0.001"; do
+    echo "FUZZ $c"
+    "$T" "$M" "$B" stand --fuzz ${c%% ;*} ${c##*; } --golden | grep "^GOLDFUZZ"
   done
   exit 0
 fi

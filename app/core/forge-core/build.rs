@@ -55,6 +55,8 @@ fn main() {
     // 이 줄은 이 패키지의 테스트·예제에만 적용된다. 다른 패키지의 실행 파일은 DEP_FORGE_MJ_RPATH 를
     // 읽어 직접 넣는다(forge-cli, forge-mcp-synth, forge-ffi 의 build.rs).
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", vendor.display());
+    // 테스트 실행 파일은 target/<profile>/deps/ 에 있어 한 단계 더 올라간다.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../../../../../vendor/mujoco");
     println!("cargo:rpath={}", vendor.display());
 }
 

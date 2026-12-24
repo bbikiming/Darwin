@@ -468,6 +468,7 @@ int main(int argc, char** argv) {
     }
     printf("fuzz %.0fs: 최대 토크 %.2f, 관절 범위 초과 최대 %.1f°, 끝 높이 %.3f\n", fuzzSeconds, st.maxTau,
            worstOver * 180 / M_PI, d->xpos[3*torso+2]);
+    if (golden) printf("GOLDFUZZ %.17g %.17g %.17g\n", st.maxTau, worstOver, d->xpos[3*torso+2]);
   }
 
   int allOk = 1;   // 종료 코드: 마지막 페이지가 서서 끝나면 0, 아니면 3.

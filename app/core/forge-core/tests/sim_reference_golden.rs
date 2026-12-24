@@ -10,7 +10,10 @@
 
 use std::path::PathBuf;
 
-use forge_core::sim::{run_reference, Engine, StartPose};
+use forge_core::sim::{
+    run_fuzz, run_reference, run_reference_with, Engine, PageOutcome, PerturbFactors, Perturbation,
+    ReferenceOptions, StartPose, SCENARIOS,
+};
 
 const GOLDEN: &str = include_str!("data/op2_reference_golden.txt");
 
@@ -197,7 +200,243 @@ fn engine_rejects_bad_timestep_and_handles_large_step_counts() {
     assert!(engine.set_timestep(f64::NAN).is_err());
     assert!(engine.set_timestep(-1.0).is_err());
     assert!(engine.set_timestep(0.001).is_ok());
-    engine.step(8);
+    engine.step(8).expect("step");
     assert!((engine.time() - 0.008).abs() < 1e-12);
     assert!(engine.has_free_root());
+}
+
+const OPTIONS_GOLDEN: &str = include_str!("data/op2_options_golden.txt");
+
+fn parse_gold(f: &[&str]) -> Gold {
+    let num = |i: usize| f[i].parse::<f64>().expect("number");
+    Gold {
+        page: f[1].parse().expect("page"),
+        ticks: f[2].parse().expect("ticks"),
+        hash: u64::from_str_radix(f[3], 16).expect("hash"),
+        numbers: vec![
+            num(4),
+            num(5),
+            num(6),
+            num(7),
+            num(8),
+            num(9),
+            num(11),
+            num(12),
+            num(13),
+        ],
+        clipped: f[10].parse().expect("clipped"),
+        joint: f[14].parse().expect("joint"),
+    }
+}
+
+fn assert_page(label: &str, got: &PageOutcome, want: &Gold) {
+    assert_eq!(got.page, want.page, "{label}");
+    assert_eq!(got.play_ticks, want.ticks, "{label}: 틱 수");
+    assert_eq!(got.target_hash, want.hash, "{label}: 목표값 해시");
+    assert_eq!(got.clipped_ticks, want.clipped, "{label}: 잘린 틱");
+    assert_eq!(
+        got.max_tracking_joint, want.joint,
+        "{label}: 추종 오차 관절"
+    );
+    let numbers = [
+        got.end_tilt_deg,
+        got.end_height,
+        got.max_tilt_deg,
+        got.min_height,
+        got.max_torque,
+        got.saturated_seconds,
+        got.drift,
+        got.yaw_change_deg,
+        got.max_tracking_error,
+    ];
+    for (i, (value, expected)) in numbers.iter().zip(&want.numbers).enumerate() {
+        assert_eq!(
+            value.to_bits(),
+            expected.to_bits(),
+            "{label}: 지표 {i} {value:e} != {expected:e}"
+        );
+    }
+}
+
+/// C 도구의 옵션 표기(`--seed 3 --perturb fo …`)를 읽는다.
+fn parse_options(words: &[&str]) -> ReferenceOptions {
+    let mut options = ReferenceOptions::default();
+    let (mut seed, mut factors, mut offset_deg) = (0u64, PerturbFactors::ALL, 2.9);
+    let mut i = 0;
+    while i < words.len() {
+        let value = words[i + 1];
+        match words[i] {
+            "--seed" => seed = value.parse().expect("seed"),
+            "--perturb" => factors = PerturbFactors::parse(value).expect("factors"),
+            "--offset-deg" => offset_deg = value.parse().expect("offset"),
+            "--kp-scale" => options.kp_scale = value.parse().expect("kp"),
+            "--force" => options.force_limit = Some(value.parse().expect("force")),
+            "--dt" => options.timestep = Some(value.parse().expect("dt")),
+            other => panic!("모르는 옵션 {other}"),
+        }
+        i += 2;
+    }
+    if seed != 0 {
+        options.perturbation = Some(Perturbation {
+            seed,
+            factors,
+            offset_deg,
+        });
+    }
+    options
+}
+
+/// 흔들기·게인 배율·토크 한계·시간 간격·마구잡이 입력도 C 도구와 비트 단위로 같아야 한다.
+#[test]
+fn options_and_fuzz_match_c_tool_bit_for_bit() {
+    let model = repo("models/op2/scene.xml");
+    let bin = std::fs::read(repo(
+        "research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin",
+    ))
+    .expect("official motion file");
+    let lines: Vec<&str> = OPTIONS_GOLDEN.lines().collect();
+    let (mut cases, mut fuzzes) = (0, 0);
+    let mut i = 0;
+    while i < lines.len() {
+        let (head, tail) = lines[i].split_once(';').expect("CASE/FUZZ 줄");
+        let head: Vec<&str> = head.split_whitespace().collect();
+        let options = parse_options(&tail.split_whitespace().collect::<Vec<_>>());
+        i += 1;
+        match head[0] {
+            "CASE" => {
+                let start = StartPose::parse(head[1]).expect("start");
+                let pages: Vec<usize> =
+                    head[2..].iter().map(|p| p.parse().expect("page")).collect();
+                let outcome =
+                    run_reference_with(&model, &bin, start, &pages, &options).expect("runs");
+                for got in &outcome.pages {
+                    let f: Vec<&str> = lines[i].split_whitespace().collect();
+                    assert_eq!(f[0], "GOLD");
+                    assert_page(lines[i - 1], got, &parse_gold(&f));
+                    i += 1;
+                }
+                assert_eq!(
+                    outcome.perturbation.is_some(),
+                    options.perturbation.is_some()
+                );
+                cases += 1;
+            }
+            "FUZZ" => {
+                let seconds: f64 = head[1].parse().expect("seconds");
+                let got = run_fuzz(&model, seconds, &options).expect("runs");
+                let f: Vec<&str> = lines[i].split_whitespace().collect();
+                assert_eq!(f[0], "GOLDFUZZ");
+                let want: Vec<f64> = f[1..].iter().map(|x| x.parse().expect("number")).collect();
+                for (value, expected) in [got.max_torque, got.worst_range_violation, got.end_height]
+                    .iter()
+                    .zip(&want)
+                {
+                    assert_eq!(value.to_bits(), expected.to_bits(), "{}", lines[i - 1]);
+                }
+                assert!(got.passed(), "수치 경고 없이 버텨야 한다");
+                i += 1;
+                fuzzes += 1;
+            }
+            other => panic!("모르는 줄 {other}"),
+        }
+    }
+    assert_eq!((cases, fuzzes), (8, 3));
+}
+
+#[test]
+fn scenario_list_matches_the_golden_file() {
+    let from_file: Vec<(StartPose, Vec<usize>)> =
+        scenarios().into_iter().map(|(s, p, _)| (s, p)).collect();
+    let from_code: Vec<(StartPose, Vec<usize>)> =
+        SCENARIOS.iter().map(|(s, p)| (*s, p.to_vec())).collect();
+    assert_eq!(from_file, from_code);
+}
+
+#[test]
+fn rejects_unusable_options() {
+    let model = repo("models/op2/scene.xml");
+    let bin = std::fs::read(repo(
+        "research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin",
+    ))
+    .expect("official motion file");
+    let bad = [
+        ReferenceOptions {
+            kp_scale: 0.0,
+            ..Default::default()
+        },
+        ReferenceOptions {
+            kp_scale: f64::NAN,
+            ..Default::default()
+        },
+        ReferenceOptions {
+            force_limit: Some(-1.0),
+            ..Default::default()
+        },
+        ReferenceOptions {
+            timestep: Some(0.003),
+            ..Default::default()
+        },
+        ReferenceOptions {
+            perturbation: Some(Perturbation {
+                seed: 0,
+                factors: PerturbFactors::ALL,
+                offset_deg: 2.9,
+            }),
+            ..Default::default()
+        },
+        ReferenceOptions {
+            perturbation: Some(Perturbation {
+                seed: 1,
+                factors: PerturbFactors::ALL,
+                offset_deg: f64::NAN,
+            }),
+            ..Default::default()
+        },
+    ];
+    for options in &bad {
+        assert!(
+            run_reference_with(&model, &bin, StartPose::Stand, &[9], options).is_err(),
+            "{options:?}"
+        );
+    }
+    assert!(run_fuzz(&model, f64::INFINITY, &ReferenceOptions::default()).is_err());
+    assert!(run_fuzz(&model, -1.0, &ReferenceOptions::default()).is_err());
+    assert!(PerturbFactors::parse("fx").is_none());
+}
+
+/// MuJoCo 의 치명 오류(여기서는 작업 메모리 부족)가 프로세스를 죽이지 않고 오류로 돌아와야 한다.
+#[test]
+fn fatal_mujoco_error_becomes_an_error_value() {
+    // 작업 메모리를 아주 작게 준 모델: 접촉을 풀다가 메모리가 모자란다.
+    let mut balls = String::new();
+    for i in 0..60 {
+        balls += &format!(
+            r#"<body pos="{x} 0 0.05"><freejoint/><geom size="0.05"/></body>"#,
+            x = 0.01 * f64::from(i)
+        );
+    }
+    let xml = format!(
+        r#"<mujoco><size memory="20K"/><worldbody><geom type="plane" size="5 5 0.1"/>{balls}</worldbody></mujoco>"#
+    );
+    let path =
+        std::env::temp_dir().join(format!("forge-sim-test-{}-fatal.xml", std::process::id()));
+    std::fs::write(&path, xml).expect("write model");
+    let loaded = Engine::load(&path);
+    let _ = std::fs::remove_file(&path);
+    let Ok(mut engine) = loaded else {
+        return; // 싣는 단계에서 거부돼도 된다 — 죽지만 않으면 된다.
+    };
+    let mut failed = None;
+    for _ in 0..200 {
+        if let Err(e) = engine.step(1) {
+            failed = Some(e.to_string());
+            break;
+        }
+    }
+    let message = failed.expect("작업 메모리가 모자라 오류가 나야 한다");
+    assert!(message.contains("치명 오류"), "{message}");
+    // 한 번 죽은 엔진은 계속 오류를 돌려준다(망가진 상태로 계속 돌지 않는다).
+    assert!(engine.step(1).is_err());
+    assert!(engine.forward().is_err());
+    assert!(engine.reset().is_err());
 }

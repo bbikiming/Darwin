@@ -28,7 +28,8 @@ dmg 안 `MuJoCo.app/Contents/Frameworks/mujoco.framework` 에서 필요한 것�
 
 - **제3자 고지문**: MuJoCo 는 다른 오픈소스(qhull, tinyxml2 등)를 품고 있다. 릴리스 dmg 에는 라이선스 파일이
   없어서 여기에도 없다. 앱을 배포하기 전에 MuJoCo 저장소의 `LICENSE` 와 제3자 고지를 받아 넣어야 한다.
-- 앱 번들에 넣고 서명하는 절차. 지금 rpath 는 이 리포의 절대 경로라 개발용이다.
+- 앱 번들에 넣고 서명하는 절차(설계서 §17). 지금 실행 파일은 리포의 `vendor/mujoco` 를 절대 경로와
+  실행 파일 기준 상대 경로로 찾는다 — 개발용이다.
 
 ## 버전을 올릴 때
 

@@ -404,7 +404,8 @@ MotionTrajectory {
 - **자기충돌**: 공식 모션 전체를 자세만 넣어 훑어 부위 쌍별 최소 거리를 재고, 이웃 쌍과 5 mm 넘게 겹치는 쌍을 뺀 뒤 나머지를 켰다. 22개 시나리오 통과, 반대 시험(다리·팔을 안쪽으로 밀기)에서 막힘을 확인했다.
 - **흔들기 시험**: 22개 시나리오를 모델 값을 바꿔 50번씩 돌렸다. 마찰·게인·감쇠·토크는 하나도 넘어뜨리지 못했고, 넘어짐의 거의 전부가 관절 영점 오차(±2.9° 에서 1015 / 1100)에서 왔다. 패스 70·71 은 영점을 흔들지 않아도 가끔 넘어진다 — 무게중심을 실기에서 재야 가릴 수 있다. §6.3 의 영역 무작위화에서 영점 범위를 가장 신중히 잡아야 한다는 뜻이다.
 - **Rust 코어 연결**: 재생기(`motion::action_player`)와 기준 실행(`sim::reference`)을 옮기고 C 기준값과 대조했다. 재생기는 틱 수·목표값 해시가, 시뮬은 아홉 지표가 비트 단위로 같다. fmt·clippy·기존 테스트 통과. Swift 앱은 건드리지 않았고 빌드해 보지 않았다(기본 기능에서는 링크가 달라지지 않는다).
-- **독립 검수(커밋 뒤)**: 펌웨어 대조·연결 계층·문서 모순을 따로 검수해 재생기의 펌웨어 차이 3건, 시간 간격 검증 누락, 액추에이터 수가 어긋난 모델에서의 배열 밖 접근, 문서의 낡은 수치를 고쳤다. 목록은 `models/op2/README.md` 끝 절. 공식 파일의 sit down 237·239 는 시뮬에서 누워 끝나며 시나리오에 넣지 않았다.
+- **독립 검수(커밋 뒤)**: 펌웨어 대조·연결 계층·문서 모순을 따로 검수해 재생기의 펌웨어 차이 3건, 시간 간격 검증 누락, 액추에이터 수가 어긋난 모델에서의 배열 밖 접근, 문서의 낡은 수치를 고쳤다. 목록은 `models/op2/README.md` 끝 절. 공식 파일의 "sit down" 237·239 는 실제로는 빠른 스쿼트 반복이고 시뮬에서 넘어진다(토크 한계를 8 N·m 로 올려야 선다) — 실제 로봇 확인 대상.
+- **2차 처리(로봇 없이 가능한 것)**: 흔들기·마구잡이 시험의 Rust 이식(C 와 비트 단위 일치, `forge sim sweep/fuzz`), MuJoCo 치명 오류를 오류 값으로 돌려주기, 리포를 옮겨도 도는 라이브러리 경로, 불안정하던 TCP 시험 수정, Swift 앱 빌드·테스트 확인(3985개 실패 0), 앱 연결 설계(§17).
 - **하지 않은 것**: 로봇 접속, Swift 앱 코드 변경.
 
 ---
@@ -426,3 +427,24 @@ MotionTrajectory {
 - AMASS 라이선스: https://amass.is.tue.mpg.de/license.html · LAFAN1: https://github.com/ubisoft/ubisoft-laforge-animation-dataset
 - Choreonoid: https://github.com/choreonoid · R+ Motion 2: https://emanual.robotis.com/docs/en/software/rplus2/motion/
 - RoboCup 기립 동작 CMA-ES: https://www.cs.utexas.edu/~AustinVilla/papers/LNAI12-MacAlpine2.pdf
+
+## 17. 앱 연결 설계 (다음 단계, 로봇 불필요)
+
+코어 쪽은 끝났다(§9 L1). 남은 것은 Swift 앱이 그것을 부르게 하는 일이다. 아래는 구현 전 설계이고
+아직 만들지 않았다.
+
+| 조각 | 설계 | 근거·주의 |
+|---|---|---|
+| FFI | `forge-ffi` 에 `physics` 기능을 두고 함수 둘: `forge_sim_run(json) -> char*`, `forge_string_free`. 입력·출력 모두 JSON(모델 경로, 모션 파일 경로 또는 바이트, 시작 자세, 쪽, 옵션 → `ReferenceOutcome`) | 구조체를 C 로 내보내면 필드가 늘 때마다 헤더·Swift 가 함께 바뀐다. 결과는 한 번에 수십 줄이라 JSON 비용이 문제되지 않는다. `serde` 는 이미 의존성에 있다 |
+| 스레드 | Swift 는 백그라운드 큐에서 부른다. 호출 하나가 엔진 하나를 만들고 버린다 | 기준 실행 한 번이 0.05~0.3초다. 엔진을 Swift 로 넘겨 수명 관리를 맡기지 않는다 |
+| 취소 | 2단계에서 `forge_sim_sweep_start/poll/cancel`(작업 핸들) | 1100번 흔들기는 13초라 진행률과 취소가 필요하다 |
+| 치명 오류 | 이미 처리됨: `SimError::Fatal` → JSON 의 `error` 필드 | 앱이 죽지 않는다 |
+| 빌드 | `scripts/build-mac.sh` 에 `--physics`: arm64 에서만 `--features physics` 로 빌드하고 `Vendor/CForgeCore/lib` 옆에 `mujoco.framework` 를 복사. Swift 패키지는 `canImport`/컴파일 조건으로 인텔에서는 기능을 숨긴다 | 범용(arm64+x86_64) 빌드와 CI(인텔)는 기능 없이 그대로 돈다 |
+| 번들 | `scripts/run-app.sh` 가 `DarwinForge.app/Contents/Frameworks/mujoco.framework` 로 복사하고 실행 파일에 `@executable_path/../Frameworks` rpath 를 넣은 뒤 앱 전체를 다시 서명 | 라이브러리의 설치 이름이 `@rpath/mujoco.framework/…` 라 이 구조가 그대로 맞는다. DeepMind 서명은 유지되지만 배포용은 우리 서명으로 다시 서명·공증해야 한다 |
+| 모델 파일 | `models/op2/*.xml` 과 메시를 앱 리소스로 복사. MJCF 의 `meshdir` 가 상대 경로(`../../vendor/…`)라 번들용으로는 생성기에 `--meshdir` 를 더해 같은 폴더 기준으로 낸다 | 지금 경로는 리포 구조에 묶여 있다 |
+| 화면 | 1단계는 모션 편집 화면의 "시뮬에서 확인" 버튼 → 판정·최대 기울기·포화 시간 표시. 2단계는 틱별 관절각을 돌려받아 기존 3D 뷰포트에서 재생 | 뷰포트는 이미 관절각으로 자세를 그린다(§2) |
+| 라이선스 | MuJoCo `LICENSE` 와 제3자 고지문을 번들에 동봉 | 릴리스 dmg 에 파일이 없어 저장소에서 받아야 한다(내려받기 허락 필요) |
+
+순서: FFI 함수 + Rust 단위 시험 → 빌드 스크립트 `--physics` → Swift 래퍼와 버튼 → 번들·서명. 앞의 둘은
+화면 없이 검증할 수 있다. 뒤의 둘은 앱을 띄워 봐야 한다.
+

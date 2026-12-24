@@ -79,6 +79,8 @@ pub struct ReferenceOutcome {
     pub settled_tilt_deg: f64,
     /// 페이지별 결과.
     pub pages: Vec<PageOutcome>,
+    /// 모델 값을 흔들었으면 실제로 적용된 배율.
+    pub perturbation: Option<AppliedPerturbation>,
     /// MuJoCo 수치 경고의 누적 횟수.
     pub warnings: u64,
     /// 끝났을 때 모든 좌표가 유한한 값인가.
@@ -89,6 +91,174 @@ impl ReferenceOutcome {
     /// 통과: 마지막 페이지가 서서 끝났고 수치 경고가 없다.
     pub fn passed(&self) -> bool {
         self.warnings == 0 && self.finite && self.pages.last().is_some_and(|p| p.upright)
+    }
+}
+
+/// 공식 모션 파일의 기준 시나리오 22개: (시작 자세, 차례로 재생할 쪽).
+///
+/// init(1)에서 시작하는 제스처·춤·물구나무, walkready(9)에서 시작하는 킥·패스·앉기/서기·눕기,
+/// 엎드린 자세의 기립 10, 누운 자세의 기립 11. `scripts/sim/run_reference_motions.sh` 와 같은 목록이다.
+pub const SCENARIOS: &[(StartPose, &[usize])] = &[
+    (StartPose::Stand, &[1, 2]),
+    (StartPose::Stand, &[1, 3]),
+    (StartPose::Stand, &[1, 4]),
+    (StartPose::Stand, &[1, 5]),
+    (StartPose::Stand, &[1, 6]),
+    (StartPose::Stand, &[1, 17]),
+    (StartPose::Stand, &[1, 23]),
+    (StartPose::Stand, &[1, 24]),
+    (StartPose::Stand, &[1, 27]),
+    (StartPose::Stand, &[1, 29]),
+    (StartPose::Stand, &[1, 31]),
+    (StartPose::Stand, &[1, 38]),
+    (StartPose::Stand, &[1, 41]),
+    (StartPose::Stand, &[1, 54]),
+    (StartPose::Stand, &[9, 12]),
+    (StartPose::Stand, &[9, 13]),
+    (StartPose::Stand, &[9, 70]),
+    (StartPose::Stand, &[9, 71]),
+    (StartPose::Stand, &[9, 15, 16]),
+    (StartPose::Stand, &[9, 90, 91, 10]),
+    (StartPose::Prone, &[10]),
+    (StartPose::Supine, &[11]),
+];
+
+/// 흔들 요인. 글자 하나가 요인 하나다(`fomgdt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerturbFactors {
+    /// `f` 바닥 마찰 ×0.5~1.0.
+    pub friction: bool,
+    /// `o` 관절 영점 오차 ±`offset_deg`.
+    pub offsets: bool,
+    /// `m` 링크 질량 ×0.9~1.1.
+    pub mass: bool,
+    /// `g` 위치 게인 ×0.8~1.25.
+    pub gain: bool,
+    /// `d` 관절 감쇠 ×0.8~1.25.
+    pub damping: bool,
+    /// `t` 토크 한계 ×0.92~1.0.
+    pub torque: bool,
+}
+
+impl PerturbFactors {
+    /// 여섯 요인 전부.
+    pub const ALL: Self = Self {
+        friction: true,
+        offsets: true,
+        mass: true,
+        gain: true,
+        damping: true,
+        torque: true,
+    };
+
+    /// `"fomgdt"` 의 부분 문자열을 읽는다. 모르는 글자가 있으면 `None`.
+    pub fn parse(letters: &str) -> Option<Self> {
+        let mut out = Self {
+            friction: false,
+            offsets: false,
+            mass: false,
+            gain: false,
+            damping: false,
+            torque: false,
+        };
+        for c in letters.chars() {
+            match c {
+                'f' => out.friction = true,
+                'o' => out.offsets = true,
+                'm' => out.mass = true,
+                'g' => out.gain = true,
+                'd' => out.damping = true,
+                't' => out.torque = true,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+}
+
+/// 모델 값을 실제 로봇에서 있을 법한 범위로 흔든다(결정적 난수 — 같은 씨앗이면 같은 값).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Perturbation {
+    /// 난수 씨앗. 0 이 아니어야 한다.
+    pub seed: u64,
+    /// 흔들 요인. 고르지 않은 요인도 난수는 뽑으므로, 씨앗별 값은 요인 선택과 무관하게 같다.
+    pub factors: PerturbFactors,
+    /// 관절 영점 오차의 범위(도). OP3 축구 연구가 쓴 값은 2.9 다.
+    pub offset_deg: f64,
+}
+
+/// 실제로 적용된 배율.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppliedPerturbation {
+    /// 바닥 마찰 배율.
+    pub friction: f64,
+    /// 위치 게인 배율.
+    pub gain: f64,
+    /// 관절 감쇠 배율.
+    pub damping: f64,
+    /// 토크 한계 배율.
+    pub torque: f64,
+    /// 흔든 뒤의 총 질량(kg).
+    pub total_mass: f64,
+}
+
+/// 기준 실행의 선택 사항. 기본값은 모델을 그대로 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReferenceOptions {
+    /// 모델 값을 흔든다.
+    pub perturbation: Option<Perturbation>,
+    /// 위치 게인 전체에 곱할 배율.
+    pub kp_scale: f64,
+    /// 모든 관절의 토크 한계(N·m)를 이 값으로 바꾼다.
+    pub force_limit: Option<f64>,
+    /// 시뮬 시간 간격(초)을 바꾼다. 8 ms 를 나누어 떨어지게 해야 한다.
+    pub timestep: Option<f64>,
+}
+
+impl Default for ReferenceOptions {
+    fn default() -> Self {
+        Self {
+            perturbation: None,
+            kp_scale: 1.0,
+            force_limit: None,
+            timestep: None,
+        }
+    }
+}
+
+/// 마구잡이 입력 시험의 결과.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FuzzOutcome {
+    /// 최대 관절 토크(N·m).
+    pub max_torque: f64,
+    /// 관절이 허용 범위를 벗어난 정도의 최대(rad).
+    pub worst_range_violation: f64,
+    /// 끝났을 때 몸통 높이(m).
+    pub end_height: f64,
+    /// MuJoCo 수치 경고의 누적 횟수.
+    pub warnings: u64,
+    /// 끝났을 때 모든 좌표가 유한한 값인가.
+    pub finite: bool,
+}
+
+impl FuzzOutcome {
+    /// 통과: 수치 경고가 없고 좌표가 유한하다(넘어지는 것은 상관없다).
+    pub fn passed(&self) -> bool {
+        self.warnings == 0 && self.finite
+    }
+}
+
+/// `scripts/sim/motiontest.c` 와 같은 난수열(64비트 선형 합동).
+struct Lcg(u64);
+
+impl Lcg {
+    fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let bits = (self.0 >> 11) & ((1u64 << 53) - 1);
+        lo + (hi - lo) * bits as f64 / (1u64 << 53) as f64
     }
 }
 
@@ -119,9 +289,15 @@ struct Runner {
     torso: usize,
     /// 모델에 적힌 게인. 페이지의 slope 로 정해지는 P 게인(기본 32)에 비례해 바꾼다.
     base_kp: [f64; NUM_JOINT_SLOTS],
+    kp_scale: f64,
+    /// 관절 영점 오차(rad). 목표에 더해진다.
+    offset: [f64; NUM_JOINT_SLOTS],
     qpos_index: [usize; NUM_JOINT_SLOTS],
     /// 8 ms 틱 하나에 들어가는 시뮬 스텝 수.
     substeps: u32,
+    /// 흔들기에 쓴 난수의 다음 상태(마구잡이 시험이 이어 쓴다).
+    rng: Option<Lcg>,
+    applied: Option<AppliedPerturbation>,
 }
 
 /// 8 ms 틱이 시뮬 스텝의 정수배인지 확인하고 그 배수를 준다. 아니면(0, 음수, NaN, 8 ms 초과,
@@ -142,6 +318,112 @@ fn substeps_per_tick(dt: f64) -> Result<u32, SimError> {
 }
 
 impl Runner {
+    /// 모델을 싣고 선택 사항을 적용한다. 순서는 C 도구와 같다(결과가 한 자리까지 같도록).
+    fn new(model: &Path, options: &ReferenceOptions) -> Result<Self, SimError> {
+        let mut engine = Engine::load(model)?;
+        if engine.actuator_count() != NUM_JOINT_SLOTS - 1 {
+            return Err(SimError::Model(format!(
+                "액추에이터가 20개가 아니다: {}",
+                engine.actuator_count()
+            )));
+        }
+        if !engine.has_free_root() {
+            return Err(SimError::Model("뿌리가 자유 관절이 아니다".into()));
+        }
+        if !(options.kp_scale.is_finite() && options.kp_scale > 0.0) {
+            return Err(SimError::Model(format!(
+                "게인 배율 {} 은 쓸 수 없다",
+                options.kp_scale
+            )));
+        }
+        if let Some(dt) = options.timestep {
+            engine.set_timestep(dt)?;
+        }
+        let substeps = substeps_per_tick(engine.timestep())?;
+        let torso = engine.body_id("body_link")?;
+        let mut base_kp = [0.0; NUM_JOINT_SLOTS];
+        let mut qpos_index = [0usize; NUM_JOINT_SLOTS];
+        for id in 1..NUM_JOINT_SLOTS {
+            base_kp[id] = engine.actuator_kp(id - 1);
+            qpos_index[id] = engine.actuator_qpos_index(id - 1).ok_or_else(|| {
+                SimError::Model(format!("액추에이터 {} 가 관절에 붙어 있지 않다", id - 1))
+            })?;
+        }
+        if let Some(limit) = options.force_limit {
+            if !(limit.is_finite() && limit > 0.0) {
+                return Err(SimError::Model(format!("토크 한계 {limit} 는 쓸 수 없다")));
+            }
+            engine.set_force_limit(limit);
+        }
+
+        let mut offset = [0.0; NUM_JOINT_SLOTS];
+        let mut rng = None;
+        let mut applied = None;
+        if let Some(p) = options.perturbation {
+            if p.seed == 0 || !(p.offset_deg.is_finite() && p.offset_deg >= 0.0) {
+                return Err(SimError::Model(
+                    "흔들기: 씨앗은 0 이 아니어야 하고 영점 범위는 0 이상이어야 한다".into(),
+                ));
+            }
+            let mut r = Lcg(p.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1));
+            for _ in 0..4 {
+                r.uniform(0.0, 1.0);
+            }
+            let mut friction = r.uniform(0.5, 1.0);
+            let mut gain = r.uniform(0.8, 1.25);
+            let mut damping = r.uniform(0.8, 1.25);
+            let mut torque = r.uniform(0.92, 1.0);
+            if !p.factors.friction {
+                friction = 1.0;
+            }
+            if !p.factors.gain {
+                gain = 1.0;
+            }
+            if !p.factors.damping {
+                damping = 1.0;
+            }
+            if !p.factors.torque {
+                torque = 1.0;
+            }
+            engine.scale_friction(friction);
+            for id in 1..NUM_JOINT_SLOTS {
+                let off = r.uniform(-p.offset_deg, p.offset_deg) * PI / 180.0;
+                offset[id] = if p.factors.offsets { off } else { 0.0 };
+                base_kp[id] *= gain;
+            }
+            engine.scale_joint_damping(damping);
+            engine.scale_force_limit(torque);
+            for body in 1..engine.body_count() {
+                let mut k = r.uniform(0.9, 1.1);
+                if !p.factors.mass {
+                    k = 1.0;
+                }
+                engine.scale_body_mass(body, k);
+            }
+            engine.recompute_constants()?;
+            applied = Some(AppliedPerturbation {
+                friction,
+                gain,
+                damping,
+                torque,
+                total_mass: engine.total_mass(),
+            });
+            rng = Some(r);
+        }
+
+        Ok(Self {
+            engine,
+            torso,
+            base_kp,
+            kp_scale: options.kp_scale,
+            offset,
+            qpos_index,
+            substeps,
+            rng,
+            applied,
+        })
+    }
+
     fn tilt_deg(&self) -> f64 {
         let c = self.engine.body_rotation(self.torso)[8].clamp(-1.0, 1.0);
         c.acos() * 180.0 / PI
@@ -162,11 +444,11 @@ impl Runner {
         values: &[u16; NUM_JOINT_SLOTS],
         p_gain: &[i32; NUM_JOINT_SLOTS],
         st: &mut Stats,
-    ) {
+    ) -> Result<(), SimError> {
         let mut clipped = false;
         for id in 1..NUM_JOINT_SLOTS {
             let act = id - 1;
-            let mut q = raw_to_rad(values[id]);
+            let mut q = raw_to_rad(values[id]) + self.offset[id];
             let (lo, hi) = self.engine.actuator_ctrl_range(act);
             if q < lo {
                 q = lo;
@@ -177,7 +459,7 @@ impl Runner {
                 clipped = true;
             }
             self.engine.ctrl_mut()[act] = q;
-            let kp = self.base_kp[id] * (f64::from(p_gain[id]) / 32.0);
+            let kp = self.base_kp[id] * self.kp_scale * (f64::from(p_gain[id]) / 32.0);
             self.engine.set_actuator_kp(act, kp);
         }
         st.clipped += u64::from(clipped);
@@ -185,7 +467,7 @@ impl Runner {
 
         let dt = self.engine.timestep();
         for _ in 0..self.substeps {
-            self.engine.step(1);
+            self.engine.step(1)?;
             let tilt = self.tilt_deg();
             let mut max_force = 0.0f64;
             let mut saturated = false;
@@ -221,46 +503,38 @@ impl Runner {
             }
             st.time += dt;
         }
+        Ok(())
     }
 }
 
-/// 시나리오 하나를 돌린다: 시작 자세에서 2초 안정화한 뒤 `pages` 를 차례로 재생하고,
-/// 페이지마다 1.5초 더 지켜본 뒤 판정한다.
-///
-/// `model` 은 OP2 장면 파일(`models/op2/scene.xml`), `motion_bin` 은 `motion_4096.bin` 의 내용이다.
+/// 시나리오 하나를 기준 모델 그대로 돌린다. [`run_reference_with`] 의 기본 선택 사항 판이다.
 pub fn run_reference(
     model: &Path,
     motion_bin: &[u8],
     start: StartPose,
     pages: &[usize],
 ) -> Result<ReferenceOutcome, SimError> {
-    let engine = Engine::load(model)?;
-    if engine.actuator_count() != NUM_JOINT_SLOTS - 1 {
-        return Err(SimError::Model(format!(
-            "액추에이터가 20개가 아니다: {}",
-            engine.actuator_count()
-        )));
-    }
-    if !engine.has_free_root() {
-        return Err(SimError::Model("뿌리가 자유 관절이 아니다".into()));
-    }
-    let substeps = substeps_per_tick(engine.timestep())?;
-    let torso = engine.body_id("body_link")?;
-    let mut base_kp = [0.0; NUM_JOINT_SLOTS];
-    let mut qpos_index = [0usize; NUM_JOINT_SLOTS];
-    for id in 1..NUM_JOINT_SLOTS {
-        base_kp[id] = engine.actuator_kp(id - 1);
-        qpos_index[id] = engine.actuator_qpos_index(id - 1).ok_or_else(|| {
-            SimError::Model(format!("액추에이터 {} 가 관절에 붙어 있지 않다", id - 1))
-        })?;
-    }
-    let mut runner = Runner {
-        engine,
-        torso,
-        base_kp,
-        qpos_index,
-        substeps,
-    };
+    run_reference_with(
+        model,
+        motion_bin,
+        start,
+        pages,
+        &ReferenceOptions::default(),
+    )
+}
+
+/// 시나리오 하나를 돌린다: 시작 자세에서 2초 안정화한 뒤 `pages` 를 차례로 재생하고,
+/// 페이지마다 1.5초 더 지켜본 뒤 판정한다.
+///
+/// `model` 은 OP2 장면 파일(`models/op2/scene.xml`), `motion_bin` 은 `motion_4096.bin` 의 내용이다.
+pub fn run_reference_with(
+    model: &Path,
+    motion_bin: &[u8],
+    start: StartPose,
+    pages: &[usize],
+    options: &ReferenceOptions,
+) -> Result<ReferenceOutcome, SimError> {
+    let mut runner = Runner::new(model, options)?;
     let mut player = ActionPlayer::new(motion_bin).ok_or_else(|| {
         SimError::Motion("motion_4096.bin 의 크기가 131072 바이트가 아니다".into())
     })?;
@@ -288,7 +562,7 @@ pub fn run_reference(
 
     let mut settle = Stats::new();
     for _ in 0..250 {
-        runner.tick(&player.values, &player.p_gain, &mut settle);
+        runner.tick(&player.values, &player.p_gain, &mut settle)?;
     }
     let settled_height = runner.height();
     let settled_tilt_deg = runner.tilt_deg();
@@ -320,11 +594,16 @@ pub fn run_reference(
                     hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
                 }
             }
-            runner.tick(&player.values, &player.p_gain, &mut st);
+            runner.tick(&player.values, &player.p_gain, &mut st)?;
+        }
+        if player.is_playing() {
+            return Err(SimError::Motion(format!(
+                "page {page} 가 160초 안에 끝나지 않는다(자기 자신으로 이어지는 쪽)"
+            )));
         }
         let play_ticks = st.ticks;
         for _ in 0..188 {
-            runner.tick(&player.values, &player.p_gain, &mut st);
+            runner.tick(&player.values, &player.p_gain, &mut st)?;
         }
 
         let end_tilt_deg = runner.tilt_deg();
@@ -362,6 +641,51 @@ pub fn run_reference(
         settled_height,
         settled_tilt_deg,
         pages: outcomes,
+        perturbation: runner.applied,
+        warnings: runner.engine.warning_count(),
+        finite: runner.engine.qpos().iter().all(|q| q.is_finite()),
+    })
+}
+
+/// 마구잡이 입력 시험: 서서 2초 안정화한 뒤, 0.3초마다 20개 관절 목표를 전 범위에서 새로 뽑아
+/// `seconds` 초 동안 넣는다. 로봇은 넘어진다 — 보는 것은 시뮬이 수치적으로 버티는가다.
+pub fn run_fuzz(
+    model: &Path,
+    seconds: f64,
+    options: &ReferenceOptions,
+) -> Result<FuzzOutcome, SimError> {
+    if !(seconds.is_finite() && (0.0..=86_400.0).contains(&seconds)) {
+        return Err(SimError::Model(format!(
+            "시험 길이 {seconds} 초는 쓸 수 없다"
+        )));
+    }
+    let mut runner = Runner::new(model, options)?;
+    let mut values = [2048u16; NUM_JOINT_SLOTS];
+    let p_gain = [32i32; NUM_JOINT_SLOTS];
+    let mut settle = Stats::new();
+    for _ in 0..250 {
+        runner.tick(&values, &p_gain, &mut settle)?;
+    }
+    let mut rng = runner.rng.take().unwrap_or(Lcg(12345));
+    let mut st = Stats::new();
+    let mut worst = 0.0f64;
+    let ticks = (seconds / TICK_SECONDS) as u64;
+    for t in 0..ticks {
+        if t % 37 == 0 {
+            for value in values.iter_mut().skip(1) {
+                *value = rng.uniform(0.0, 4095.99) as u16;
+            }
+        }
+        runner.tick(&values, &p_gain, &mut st)?;
+        let over = runner.engine.worst_range_violation();
+        if over > worst {
+            worst = over;
+        }
+    }
+    Ok(FuzzOutcome {
+        max_torque: st.max_torque,
+        worst_range_violation: worst,
+        end_height: runner.height(),
         warnings: runner.engine.warning_count(),
         finite: runner.engine.qpos().iter().all(|q| q.is_finite()),
     })

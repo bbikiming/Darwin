@@ -211,12 +211,27 @@ mod tests {
                 // stale prefix 송신 후 잠시 유지.
                 let _ = Write::write_all(&mut s, &[0xAA, 0xBB, 0xCC]);
                 let _ = Write::flush(&mut s);
-                thread::sleep(Duration::from_millis(80));
+                thread::sleep(Duration::from_millis(400));
             }
         });
         let mut bus = TcpBus::connect(&addr.to_string(), Duration::from_millis(500)).unwrap();
-        // peer write 가 도착할 시간을 잠깐 준다.
-        thread::sleep(Duration::from_millis(20));
+        // peer write 가 실제로 도착할 때까지 기다린다. 고정 20 ms 대기는 기계가 바쁠 때
+        // 모자라서, 도착 전에 drain 이 돌아 시험이 가끔 실패했다.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut probe = [0u8; 3];
+        loop {
+            let _ = bus.stream.set_nonblocking(true);
+            let arrived = matches!(bus.stream.peek(&mut probe), Ok(3));
+            let _ = bus.stream.set_nonblocking(false);
+            if arrived {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "stale 바이트가 5초 안에 오지 않음"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
         bus.drain_input().unwrap();
         // drain 이 stale 을 소비했으면 후속 read 는 timeout (버퍼 비어 있음).
         let mut buf = [0u8; 1];

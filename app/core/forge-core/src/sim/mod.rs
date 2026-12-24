@@ -15,4 +15,7 @@ pub mod engine;
 pub mod reference;
 
 pub use engine::{Engine, SimError};
-pub use reference::{run_reference, PageOutcome, ReferenceOutcome, StartPose};
+pub use reference::{
+    run_fuzz, run_reference, run_reference_with, AppliedPerturbation, FuzzOutcome, PageOutcome,
+    PerturbFactors, Perturbation, ReferenceOptions, ReferenceOutcome, StartPose, SCENARIOS,
+};
