@@ -393,27 +393,69 @@ fn scan_transitions(
 ) -> usize {
     let mut prev = *initial;
     let mut unchecked = 0usize;
-    for (k, step) in page.steps.iter().enumerate() {
-        unchecked += scan_step(k, step, &mut prev, entry_max_delta_raw, out);
+    // speed 0 — 온보드 재생기는 step 시간을 1틱으로 줄이고, pause 계산
+    // (`(pause << 5) / header.speed`, Action.cpp:540)에서 0 으로 나눈다.
+    if page.speed == 0 {
+        out.push(GateFinding::hard(
+            GateRule::Velocity,
+            "page speed is 0: the onboard player collapses every step to one 8 ms tick \
+             and divides by zero when computing the pause"
+                .to_string(),
+        ));
     }
-    // repeat > 1 이면 마지막 step 뒤에 다시 step 0 으로 돌아간다 — 그 전이도 실제로
-    // 일어나므로 같은 기준으로 본다.
+    for (k, step) in page.steps.iter().enumerate() {
+        unchecked += scan_step(k, step, page.speed, &mut prev, entry_max_delta_raw, out);
+    }
+    // repeat > 1 이면 마지막 step 뒤에 다시 처음으로 돌아가 **모든 step 을** 한 번 더
+    // 지난다. step 0 만 다시 보면 부족하다: step 0 에서 INVALID 인 관절은 마지막 step 의
+    // 값을 유지한 채 step 1 로 들어가므로, 되돌이의 실제 이동은 step 1 (또는 그 뒤)의
+    // play_time 안에 일어난다. 두 번째 바퀴부터는 상태가 같으므로 한 바퀴면 충분하다.
+    // 첫 바퀴와 같은 전이는 같은 소견을 내므로 새로 나온 것만 남긴다.
     if page.repeat > 1 {
-        if let Some(first) = page.steps.first() {
-            unchecked += scan_step(0, first, &mut prev, None, out);
+        let mut wrap = Vec::new();
+        for (k, step) in page.steps.iter().enumerate() {
+            unchecked += scan_step(k, step, page.speed, &mut prev, None, &mut wrap);
+        }
+        for f in wrap {
+            if !out.contains(&f) {
+                out.push(f);
+            }
         }
     }
     unchecked
 }
 
+/// step 하나가 실제로 걸리는 시간(ms) 중 **짧은 쪽**.
+///
+/// 같은 페이지가 두 곳에서 재생된다:
+/// - 호스트 (`MotionPlayer`, 앱의 `MotionExecutor`): `play_time × 8 ms`. speed 를 보지 않는다.
+/// - 온보드 (ROBOTIS `Action.cpp:541-543,632`, TIME_BASE): `max(1, (time × speed) >> 5)` 틱,
+///   1틱 ≈ 8 ms. speed 32 가 1.0배이고 **작을수록 빠르다**.
+///
+/// 게이트는 커밋 전 마지막 검사이고 커밋된 페이지는 온보드에서 재생되므로, 둘 중 더 빠른
+/// 쪽으로 속도를 계산한다. 종전에는 호스트 시간만 봐서 speed 가 작은 페이지가 실제보다
+/// 느린 것으로 계산됐다 (통합 리뷰, 2026-12).
+///
+/// `play_time == 0` 은 0 을 돌려준다 — 호스트에서는 실제로 0 ms 이고, 그 경우는
+/// 0 ms 점프 규칙이 따로 본다.
+fn effective_play_ms(play_time: u8, speed: u8) -> f64 {
+    if play_time == 0 {
+        return 0.0;
+    }
+    let host_ms = play_time as f64 * 8.0;
+    let onboard_ticks = ((play_time as u32 * speed as u32) >> 5).max(1);
+    host_ms.min(onboard_ticks as f64 * 8.0)
+}
+
 fn scan_step(
     k: usize,
     step: &MotionStep,
+    page_speed: u8,
     prev: &mut [Option<Prev>; JOINT_SLOTS + 1],
     entry_max_delta_raw: Option<u16>,
     out: &mut Vec<GateFinding>,
 ) -> usize {
-    let play_ms = step.play_time as f64 * 8.0;
+    let play_ms = effective_play_ms(step.play_time, page_speed);
     let mut unchecked = 0usize;
     for (slot, prev_slot) in prev.iter_mut().enumerate().skip(1) {
         let Some(target) = valid_target(step.positions[slot]) else {
@@ -658,12 +700,20 @@ fn scan_held_arm_pairs(
     for (k, step) in page.steps.iter().enumerate() {
         scan(k, step, &mut held);
     }
-    // repeat > 1 — step 0 이 마지막 step 의 유지값 위에서 다시 실행된다.
+    // repeat > 1 — 모든 step 이 마지막 step 의 유지값 위에서 한 바퀴 더 실행된다
+    // (`scan_transitions` 의 되돌이와 같은 이유로 step 0 만으로는 부족하다).
     if page.repeat > 1 {
-        if let Some(first) = page.steps.first() {
-            scan(0, first, &mut held);
+        for (k, step) in page.steps.iter().enumerate() {
+            scan(k, step, &mut held);
         }
     }
+    let mut unique: Vec<GateFinding> = Vec::new();
+    for f in found {
+        if !unique.contains(&f) {
+            unique.push(f);
+        }
+    }
+    let mut found = unique;
     out.append(&mut found);
 }
 
@@ -1440,6 +1490,99 @@ mod tests {
             vec![(Some(0), Some(rel as u8)), (Some(1), Some(rsp as u8))],
             "{r:?}"
         );
+    }
+
+    // ── 통합 리뷰 수정 (2026-12): page speed · 되돌이 전체 검사 ──
+
+    #[test]
+    fn effective_play_ms_takes_the_faster_of_host_and_onboard() {
+        // speed 32 = 1.0배 — 호스트와 온보드가 같다.
+        assert_eq!(effective_play_ms(30, 32), 240.0);
+        // speed 16 — 온보드가 2배 빠르다: (30×16)>>5 = 15틱.
+        assert_eq!(effective_play_ms(30, 16), 120.0);
+        // speed 1 — (30×1)>>5 = 0 → 최소 1틱.
+        assert_eq!(effective_play_ms(30, 1), 8.0);
+        // speed 64 — 온보드는 느려지지만 호스트는 그대로다. 빠른 쪽(호스트).
+        assert_eq!(effective_play_ms(30, 64), 240.0);
+        // play_time 0 은 0 ms 점프 규칙의 몫.
+        assert_eq!(effective_play_ms(0, 32), 0.0);
+    }
+
+    #[test]
+    fn low_page_speed_makes_a_slow_looking_step_fast() {
+        // head_pan 2048 → 3000 (952 raw), play_time 30.
+        // speed 32: 240 ms → 3.97 raw/ms (통과). speed 1: 8 ms → 119 raw/ms (하드).
+        let steps = || vec![step(30, &[(19, 2048)]), step(30, &[(19, 3000)])];
+        let normal = gate_page(&page(steps()), &GateOptions::default(), None);
+        assert!(
+            rules(&normal, GateSeverity::Hard).is_empty(),
+            "speed 32 에서는 하드 소견이 없다: {normal:?}"
+        );
+
+        let mut fast = page(steps());
+        fast.speed = 1;
+        let r = gate_page(&fast, &GateOptions::default(), None);
+        assert_eq!(r.verdict, GateVerdict::Blocked, "{r:?}");
+        assert!(rules(&r, GateSeverity::Hard).contains(&GateRule::Velocity));
+    }
+
+    #[test]
+    fn page_speed_zero_is_blocked_even_when_nothing_moves() {
+        let mut p = page(vec![step(32, &[])]);
+        p.speed = 0;
+        let r = gate_page(&p, &GateOptions::default(), None);
+        assert_eq!(r.verdict, GateVerdict::Blocked, "{r:?}");
+        assert!(r
+            .findings
+            .iter()
+            .any(|f| f.is_hard() && f.message.contains("speed is 0")));
+    }
+
+    #[test]
+    fn repeat_wrap_checks_steps_after_step_zero() {
+        // 관절 19: step 0 에서 INVALID(유지), step 1 = 2048 (8 ms), step 2 = 3000 (충분히 느림).
+        // 한 번만 재생하면 문제없다. 반복하면 step 2 의 3000 을 유지한 채 step 0 을 지나
+        // step 1 에서 8 ms 안에 2048 로 돌아간다 — 119 raw/ms.
+        let steps = || {
+            vec![
+                step(125, &[(19, INVALID_BIT)]),
+                step(1, &[(19, 2048)]),
+                step(250, &[(19, 3000)]),
+            ]
+        };
+        let mut once = page(steps());
+        once.repeat = 1;
+        let r1 = gate_page(&once, &GateOptions::default(), None);
+        assert!(
+            !rules(&r1, GateSeverity::Hard).contains(&GateRule::Velocity),
+            "한 번 재생은 되돌이가 없다: {r1:?}"
+        );
+
+        let mut looped = page(steps());
+        looped.repeat = 3;
+        let r = gate_page(&looped, &GateOptions::default(), None);
+        assert_eq!(r.verdict, GateVerdict::Blocked, "{r:?}");
+        let f = r
+            .findings
+            .iter()
+            .find(|f| f.rule == GateRule::Velocity && f.is_hard())
+            .expect("wrap-around velocity finding");
+        assert_eq!(f.step, Some(1));
+        assert_eq!(f.joint, Some(19));
+    }
+
+    #[test]
+    fn repeat_wrap_does_not_duplicate_first_pass_findings() {
+        // 첫 바퀴에서 이미 나온 전이(step 0 → 1)는 되돌이에서 같은 소견을 다시 쌓지 않는다.
+        let mut p = page(vec![step(16, &[(1, 2000)]), step(1, &[(1, 2100)])]);
+        p.repeat = 2;
+        let r = gate_page(&p, &GateOptions::default(), None);
+        let at_step1 = r
+            .findings
+            .iter()
+            .filter(|f| f.rule == GateRule::Velocity && f.step == Some(1))
+            .count();
+        assert_eq!(at_step1, 1, "{r:?}");
     }
 
     #[test]
