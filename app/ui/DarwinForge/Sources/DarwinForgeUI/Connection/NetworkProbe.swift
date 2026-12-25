@@ -1,4 +1,5 @@
 import Foundation
+import ForgeCore
 import Network
 
 /// `@Sendable` 캡처 호환을 위한 단순 박스.
@@ -39,15 +40,21 @@ public enum NetworkProbe {
                 let waitSec = max(1, Int(timeout.rounded(.up)) + 1)
                 task.arguments = ["-c", "1", "-W", "\(waitMs)", "-t", "\(waitSec)", host]
                 let outPipe = Pipe()
+                let errPipe = Pipe()
                 task.standardOutput = outPipe
-                task.standardError = Pipe()
+                task.standardError = errPipe
                 do { try task.run() } catch {
                     cont.resume(returning: .unreachable)
                     return
                 }
+                let out = PipeDrain(outPipe)
+                let err = PipeDrain(errPipe)
                 task.waitUntilExit()
-                let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let text = String(data: data, encoding: .utf8) ?? ""
+                let collected = PipeDrain.finish(out, err)
+                // macOS ping 은 "No route to host"·"Host is down" 을 stderr 에 쓴다. 종전에는 stdout 만
+                // 봐서 아래 unreachable 판정이 한 번도 걸리지 않았다 — 둘을 합쳐서 본다.
+                let text = String(decoding: collected.out, as: UTF8.self)
+                    + "\n" + String(decoding: collected.err, as: UTF8.self)
                 if let rtt = parseRTT(from: text) {
                     cont.resume(returning: .ok(rttMs: rtt))
                 } else if task.terminationStatus == 0 {
@@ -188,11 +195,12 @@ public enum NetworkProbe {
         task.arguments = ["-a", "-n"]
         let pipe = Pipe()
         task.standardOutput = pipe
-        task.standardError = Pipe()
+        task.standardError = FileHandle.nullDevice
         do { try task.run() } catch { return [] }
+        // 주소 테이블이 크면 출력이 파이프 버퍼를 넘는다 — 도는 동안 비운다.
+        let out = PipeDrain(pipe)
         task.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        guard let str = String(data: data, encoding: .utf8) else { return [] }
+        let str = String(decoding: out.finish(), as: UTF8.self)
         var pairs: [(String, String)] = []
         for line in str.components(separatedBy: "\n") {
             // 형식: ? (192.168.123.1) at 0:7:32:40:8c:e8 on en10 ifscope [ethernet]

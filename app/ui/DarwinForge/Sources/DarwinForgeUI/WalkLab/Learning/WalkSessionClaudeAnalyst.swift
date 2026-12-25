@@ -1,4 +1,5 @@
 import Foundation
+import ForgeCore
 
 /// **v1.11.9 (2026-05-19)** — Claude CLI 호출 layer.
 ///
@@ -43,12 +44,13 @@ public actor WalkSessionClaudeAnalyst {
         p.arguments = ["which", "claude"]
         let outPipe = Pipe()
         p.standardOutput = outPipe
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         do {
             try p.run()
+            let drain = PipeDrain(outPipe)
             p.waitUntilExit()
+            let data = drain.finish()
             if p.terminationStatus != 0 { return nil }
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
             let result = String(data: data, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard let r = result, !r.isEmpty,
@@ -152,14 +154,14 @@ public actor WalkSessionClaudeAnalyst {
         process.environment = env
 
         try process.run()
-
-        // stdin write — promtp 전달 후 EOF.
-        if let data = prompt.data(using: .utf8) {
-            try stdinPipe.fileHandleForWriting.write(contentsOf: data)
-        }
-        try stdinPipe.fileHandleForWriting.close()
+        // 출력은 도는 동안 비운다. stdin 을 쓰기 **전에** 시작한다(PipeDrain 참고) — 분석 응답은
+        // 64 KB 를 쉽게 넘고, 종전 순서로는 그때 제한 시간까지 멈췄다.
+        let outDrain = PipeDrain(stdoutPipe)
+        let errDrain = PipeDrain(stderrPipe)
 
         // Timeout 감시 Task.
+        // 제한 시간 감시는 stdin 을 쓰기 **전에** 건다 — 자식이 긴 입력을 읽지 않으면 쓰기에서 막히는데,
+        // 종전에는 그 뒤에야 감시를 걸어 영영 멈출 수 있었다. 감시가 자식을 끝내면 쓰기가 EPIPE 로 풀린다.
         let timeoutTask = Task { [timeoutSeconds] in
             try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
             if process.isRunning {
@@ -167,14 +169,22 @@ public actor WalkSessionClaudeAnalyst {
             }
         }
 
+        // stdin write — promtp 전달 후 EOF.
+        // 자식이 입력을 다 읽기 전에 끝나도(인증 오류 등) SIGPIPE 로 앱이 죽지 않게 하고, 쓰기 실패는
+        // 넘긴다 — 원인은 아래의 종료 코드·stderr 가 알려 준다.
+        stdinPipe.fileHandleForWriting.ignoreSIGPIPE()
+        if let data = prompt.data(using: .utf8) {
+            try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
+        }
+        try? stdinPipe.fileHandleForWriting.close()
+
         // wait 완료.
         process.waitUntilExit()
         timeoutTask.cancel()
 
-        let stdoutData = try stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
-        let stderrData = try stderrPipe.fileHandleForReading.readToEnd() ?? Data()
-        let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrData, encoding: .utf8) ?? ""
+        let collected = PipeDrain.finish(outDrain, errDrain)
+        let stdout = String(decoding: collected.out, as: UTF8.self)
+        let stderr = String(decoding: collected.err, as: UTF8.self)
         self.lastStderr = stderr
 
         let exitStatus = process.terminationStatus

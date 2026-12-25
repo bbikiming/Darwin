@@ -1,4 +1,5 @@
 import Foundation
+import ForgeCore
 
 /// Claude CLI를 비대화형 subprocess로 호출해 사용자 한국어 입력을
 /// `CommandPlan` JSON으로 변환한다.
@@ -132,26 +133,35 @@ public actor ClaudeCommander {
         p.environment = env
 
         try p.run()
-
-        // 사용자 입력은 stdin으로.
-        if let data = userText.data(using: .utf8) {
-            try stdinPipe.fileHandleForWriting.write(contentsOf: data)
-        }
-        try stdinPipe.fileHandleForWriting.close()
+        // 출력은 도는 동안 비운다. stdin 을 쓰기 **전에** 시작한다 — 긴 입력을 쓰는 동안 자식이
+        // 출력을 내기 시작해도 서로 막히지 않게(PipeDrain 참고).
+        let outDrain = PipeDrain(stdoutPipe)
+        let errDrain = PipeDrain(stderrPipe)
 
         // **사이클 125 (audit #18, P1)**: 종전 60초 하드코딩 → init param 사용.
+        // 제한 시간 감시는 stdin 을 쓰기 **전에** 건다 — 자식이 긴 입력을 읽지 않으면 쓰기에서 막히는데,
+        // 종전에는 그 뒤에야 감시를 걸어 영영 멈출 수 있었다. 감시가 자식을 끝내면 쓰기가 EPIPE 로 풀린다.
         let timeoutNs = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
         let timeoutTask = Task { [weak p] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             if p?.isRunning == true { p?.terminate() }
         }
 
+        // 사용자 입력은 stdin으로.
+        // 자식이 입력을 다 읽기 전에 끝나도(인증 오류 등) SIGPIPE 로 앱이 죽지 않게 하고, 쓰기 실패는
+        // 넘긴다 — 원인은 아래의 종료 코드·stderr 가 알려 준다.
+        stdinPipe.fileHandleForWriting.ignoreSIGPIPE()
+        if let data = userText.data(using: .utf8) {
+            try? stdinPipe.fileHandleForWriting.write(contentsOf: data)
+        }
+        try? stdinPipe.fileHandleForWriting.close()
+
         p.waitUntilExit()
         timeoutTask.cancel()
 
-        let stdoutData = try stdoutPipe.fileHandleForReading.readToEnd() ?? Data()
-        let stderrData = try stderrPipe.fileHandleForReading.readToEnd() ?? Data()
-        let stderrText = String(data: stderrData, encoding: .utf8) ?? ""
+        let collected = PipeDrain.finish(outDrain, errDrain)
+        let stdoutData = collected.out
+        let stderrText = String(decoding: collected.err, as: UTF8.self)
 
         if p.terminationStatus != 0 {
             throw CommanderError.nonZeroExit(code: p.terminationStatus, stderr: stderrText)
@@ -197,9 +207,10 @@ public actor ClaudeCommander {
         p.standardOutput = pipe
         do {
             try p.run()
+            let drain = PipeDrain(pipe)
             p.waitUntilExit()
+            let data = drain.finish()
             if p.terminationStatus == 0,
-               let data = try? pipe.fileHandleForReading.readToEnd(),
                let s = String(data: data, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !s.isEmpty {
@@ -236,12 +247,5 @@ public actor ClaudeCommander {
             idx = text.index(after: idx)
         }
         return String(text[start...])
-    }
-}
-
-private extension Pipe {
-    /// macOS 12+ readToEnd() 대체 — 이미 있는 경우 사용.
-    func _readToEnd() throws -> Data? {
-        try fileHandleForReading.readToEnd()
     }
 }

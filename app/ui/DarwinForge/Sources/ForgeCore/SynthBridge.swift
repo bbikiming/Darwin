@@ -86,12 +86,14 @@ public struct SynthBridge {
         } catch {
             return .failure(.commandUnavailable)
         }
+        // 출력은 도는 동안 비운다(끝난 뒤에 읽으면 64 KB 를 넘는 출력에서 멈춘다 — PipeDrain 참고).
+        let outDrain = PipeDrain(stdout)
+        let errDrain = PipeDrain(stderr)
         process.waitUntilExit()
 
-        let outData = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderr.fileHandleForReading.readDataToEndOfFile()
-        let outText = String(data: outData, encoding: .utf8) ?? ""
-        let errText = String(data: errData, encoding: .utf8) ?? ""
+        let collected = PipeDrain.finish(outDrain, errDrain)
+        let outText = String(decoding: collected.out, as: UTF8.self)
+        let errText = String(decoding: collected.err, as: UTF8.self)
 
         if process.terminationStatus != 0 {
             return .failure(.nonZeroExit(

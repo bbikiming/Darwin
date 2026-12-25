@@ -1,4 +1,5 @@
 import Foundation
+import ForgeCore
 import Network
 import os
 
@@ -264,10 +265,14 @@ public final class PersistentSSHChannel: OnboardLineTransport, @unchecked Sendab
             host: host, user: user, command: "exec sh -s",
             connectTimeoutSeconds: 6, options: options
         )
-        let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
+        let stdin = Pipe(); let stdout = Pipe()
         task.standardInput = stdin
         task.standardOutput = stdout
-        task.standardError = stderr
+        // stderr 는 읽지 않으므로 파이프로 받지 않는다. 상주 프로세스라 오류 줄이 쌓여 64 KB 가 차면
+        // 원격 셸이 쓰기에서 막혀 채널 전체가 멈춘다(이후 모든 명령이 제한 시간 뒤 폴백).
+        task.standardError = FileHandle.nullDevice
+        // 원격 셸이 죽은 뒤에 쓰더라도 SIGPIPE 로 앱이 죽지 않고 아래 catch 가 받게 한다.
+        stdin.fileHandleForWriting.ignoreSIGPIPE()
 
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData

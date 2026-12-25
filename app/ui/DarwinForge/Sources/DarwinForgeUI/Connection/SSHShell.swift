@@ -1,4 +1,5 @@
 import Foundation
+import ForgeCore
 
 /// SSH 채널을 통한 즉시 명령 실행 — macOS native `/usr/bin/ssh` subprocess.
 ///
@@ -23,9 +24,13 @@ public enum SSHShell {
         public let stderr: String
         public let exitCode: Int32
         public let elapsedMs: Int
+        /// 출력이 한도(`PipeDrain.defaultLimit`)를 넘어 뒤쪽을 버렸다. `stdout`·`stderr` 자체에는
+        /// 아무 표시도 넣지 않는다(기계가 읽는 출력이 오염되지 않게) — 사람이 보는 `combined` 에만 알린다.
+        public var outputTruncated = false
 
         public var combined: String {
             var s = stdout
+            if outputTruncated { s += SSHShell.truncationNotice }
             if !stderr.isEmpty {
                 if !s.isEmpty { s += "\n" }
                 s += "--- stderr ---\n\(stderr)"
@@ -166,63 +171,24 @@ public enum SSHShell {
     }
 
     /// `scp` 로 로컬 파일을 원격으로 복사 — key 인증 가정 (BatchMode=yes).
-    /// timeout watchdog 는 `run` 과 동일 패턴.
+    /// 실행·제한 시간·출력 수집은 `run` 과 같은 `execute` 가 한다.
     public static func copyFile(localPath: String,
                                 remotePath: String,
                                 host: String,
                                 user: String = "robotis",
                                 timeoutSeconds: TimeInterval = 60,
                                 options: SSHOptions = SSHShell.defaultOptions()) async throws -> Result {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let started = Date()
-                let task = Process()
-                task.launchPath = "/usr/bin/scp"
-                task.arguments = scpArguments(
-                    localPath: localPath, remotePath: remotePath,
-                    host: host, user: user,
-                    connectTimeoutSeconds: Int(min(timeoutSeconds, 10)),
-                    options: options
-                )
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                task.standardOutput = outPipe
-                task.standardError = errPipe
-                do {
-                    try task.run()
-                } catch {
-                    cont.resume(throwing: SSHError.spawnFailed(error.localizedDescription))
-                    return
-                }
-                let timedOut = SSHTimeoutFlag()
-                let timer = DispatchWorkItem {
-                    if task.isRunning { timedOut.set(); task.terminate() }
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds,
-                                                  execute: timer)
-                task.waitUntilExit()
-                timer.cancel()
-                if timedOut.get() {
-                    cont.resume(throwing: SSHError.timeout)
-                    return
-                }
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let stdout = String(data: outData, encoding: .utf8) ?? ""
-                let stderr = String(data: errData, encoding: .utf8) ?? ""
-                let elapsed = Int(Date().timeIntervalSince(started) * 1000)
-                if task.terminationStatus == 255 &&
-                   (stderr.contains("Permission denied") || stderr.contains("publickey")) {
-                    cont.resume(throwing: SSHError.keyAuthRequired)
-                    return
-                }
-                cont.resume(returning: Result(
-                    stdout: stdout, stderr: stderr,
-                    exitCode: task.terminationStatus,
-                    elapsedMs: elapsed
-                ))
-            }
-        }
+        try await execute(
+            launchPath: "/usr/bin/scp",
+            arguments: scpArguments(
+                localPath: localPath, remotePath: remotePath,
+                host: host, user: user,
+                connectTimeoutSeconds: connectTimeout(for: timeoutSeconds),
+                options: options
+            ),
+            stdin: nil,
+            timeoutSeconds: timeoutSeconds
+        )
     }
 
     /// SSH 가능 여부 — port 22 reachable + BatchMode 로 즉시 응답.
@@ -251,23 +217,51 @@ public enum SSHShell {
                            timeoutSeconds: TimeInterval = 30,
                            options: SSHOptions = SSHShell.defaultOptions(),
                            stdin: String? = nil) async throws -> Result {
+        // 2026-05-17 security audit HIGH fix (CVSS ~7.4): MITM 차단.
+        // 종전: `StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null` →
+        //       LAN 공격자가 robot 으로 위장해도 사용자가 인지 못 함.
+        // 신규: `accept-new` → 첫 연결 시 자동 등록, 이후 host key 변경 시 거부 (TOFU).
+        //       known_hosts 는 사용자 홈 디렉터리 default 사용 → 영속 검증.
+        // 2026-06-01: 구형 로봇(OpenSSH 5.9) 호환 옵션 + 전용 RSA 키는
+        //       sshArguments() 가 options 로부터 구성(테스트 가능한 순수 함수).
+        try await execute(
+            launchPath: "/usr/bin/ssh",
+            arguments: sshArguments(
+                host: host, user: user, command: command,
+                connectTimeoutSeconds: connectTimeout(for: timeoutSeconds),
+                options: options
+            ),
+            stdin: stdin,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    /// ssh 의 `ConnectTimeout` 값(초). 전체 제한보다 길지 않게, 최대 10초.
+    /// 0 은 ssh 에서 "제한 없음"이라, 1초 미만의 제한이 0 으로 내려가지 않게 1 로 올린다.
+    static func connectTimeout(for timeoutSeconds: TimeInterval) -> Int {
+        max(1, Int(min(timeoutSeconds, 10)))
+    }
+
+    /// 출력이 한도를 넘어 잘렸을 때 `Result.combined`(사람이 보는 글)에 붙이는 줄.
+    static let truncationNotice = "\n[출력이 \(PipeDrain.defaultLimit / 1024 / 1024) MB 를 넘어 뒤쪽을 잘랐어요]"
+
+    /// ssh·scp 공통 실행기 — 프로세스를 띄우고, 제한 시간을 지키고, 출력을 모아 돌려준다.
+    ///
+    /// 출력은 프로세스가 도는 동안 `PipeDrain` 이 비운다. 종전에는 끝나기를 기다린 뒤에 읽어서,
+    /// 원격 출력이 64 KB 를 넘으면 ssh 가 쓰기에서 막혀 끝나지 못하고 "타임아웃"으로 죽었다
+    /// (원격 콘솔의 `dmesg`·긴 로그, 온보드 빌드 출력).
+    ///
+    /// - Parameter stdin: 자식의 표준입력으로 흘려보낼 문자열(옵션). 보관하지 않는다.
+    static func execute(launchPath: String,
+                        arguments: [String],
+                        stdin: String?,
+                        timeoutSeconds: TimeInterval) async throws -> Result {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Result, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 let started = Date()
                 let task = Process()
-                task.launchPath = "/usr/bin/ssh"
-                // 2026-05-17 security audit HIGH fix (CVSS ~7.4): MITM 차단.
-                // 종전: `StrictHostKeyChecking=no` + `UserKnownHostsFile=/dev/null` →
-                //       LAN 공격자가 robot 으로 위장해도 사용자가 인지 못 함.
-                // 신규: `accept-new` → 첫 연결 시 자동 등록, 이후 host key 변경 시 거부 (TOFU).
-                //       known_hosts 는 사용자 홈 디렉터리 default 사용 → 영속 검증.
-                // 2026-06-01: 구형 로봇(OpenSSH 5.9) 호환 옵션 + 전용 RSA 키는
-                //       sshArguments() 가 options 로부터 구성(테스트 가능한 순수 함수).
-                task.arguments = sshArguments(
-                    host: host, user: user, command: command,
-                    connectTimeoutSeconds: Int(min(timeoutSeconds, 10)),
-                    options: options
-                )
+                task.launchPath = launchPath
+                task.arguments = arguments
                 let outPipe = Pipe()
                 let errPipe = Pipe()
                 task.standardOutput = outPipe
@@ -281,9 +275,15 @@ public enum SSHShell {
                     cont.resume(throwing: SSHError.spawnFailed(error.localizedDescription))
                     return
                 }
+                // 출력 비우기는 stdin 을 쓰기 **전에** 시작한다 — 자식이 입력을 다 읽기 전에 출력을
+                // 내기 시작해도 서로 막히지 않게.
+                let out = PipeDrain(outPipe)
+                let err = PipeDrain(errPipe)
                 if let inPipe, let data = stdin?.data(using: .utf8) {
                     // 비번을 한 줄로 써 보내고 EOF — sudo -S 가 첫 줄을 읽는다. 데이터는 보관 안 함.
-                    inPipe.fileHandleForWriting.write(data)
+                    // 자식이 먼저 죽어 있어도 SIGPIPE 로 앱이 죽지 않게 한다.
+                    inPipe.fileHandleForWriting.ignoreSIGPIPE()
+                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
                     try? inPipe.fileHandleForWriting.close()
                 }
                 // Timeout watchdog. **codex HIGH fix (2026-06-02)**: 종전엔 terminate 만 하고
@@ -303,10 +303,10 @@ public enum SSHShell {
                     return
                 }
 
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let stdout = String(data: outData, encoding: .utf8) ?? ""
-                let stderr = String(data: errData, encoding: .utf8) ?? ""
+                // 잘린 출력은 UTF-8 글자 중간에서 끊길 수 있다 — 통째로 버리지 않고 깨진 글자만 바꾼다.
+                let collected = PipeDrain.finish(out, err)
+                let stdout = String(decoding: collected.out, as: UTF8.self)
+                let stderr = String(decoding: collected.err, as: UTF8.self)
                 let elapsed = Int(Date().timeIntervalSince(started) * 1000)
 
                 // BatchMode 에서 password prompt 가 필요하면 exit 255 + "Permission denied".
@@ -318,7 +318,8 @@ public enum SSHShell {
                 cont.resume(returning: Result(
                     stdout: stdout, stderr: stderr,
                     exitCode: task.terminationStatus,
-                    elapsedMs: elapsed
+                    elapsedMs: elapsed,
+                    outputTruncated: out.isTruncated || err.isTruncated
                 ))
             }
         }
