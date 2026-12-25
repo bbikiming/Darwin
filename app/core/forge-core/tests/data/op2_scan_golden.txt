@@ -36,6 +36,7 @@ PAIR l_hip_yaw_link l_knee_link -0.0014 17
 PAIR l_hip_yaw_link l_ank_pitch_link 0.0080 17
 PAIR l_hip_yaw_link r_hip_roll_link 0.0164 70
 PAIR l_hip_yaw_link r_hip_pitch_link 0.0260 71
+PAIR l_hip_roll_link l_ank_roll_link 0.0146 17
 PAIR l_hip_roll_link r_hip_yaw_link 0.0164 71
 PAIR l_hip_roll_link r_hip_roll_link -0.0039 71
 PAIR l_hip_roll_link r_hip_pitch_link 0.0059 71

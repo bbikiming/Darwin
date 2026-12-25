@@ -1,7 +1,9 @@
 <!-- 생성 파일: scripts/sim/gen_op2_mjcf.py. 직접 고치지 말 것. -->
-<!-- 식별 전 초판: 관성은 메시 볼록 껍질 + URDF 질량, 액추에이터 게인·마찰은 OP3 논문 값, 토크·감쇠는 MX-28 사양. -->
+<!-- 질량·무게중심·관성은 ROBOTIS 공식 CAD 질량 특성(좌표계는 추론, 몸통 텐서만 메시에서 계산). -->
+<!-- 액추에이터 게인·마찰은 OP3 논문 값, 토크·감쇠는 MX-28 사양 — 식별 전. -->
 <mujoco model="robotis_op2">
-  <compiler angle="radian" meshdir="../../vendor/robotis-op2-common/meshes" autolimits="true"/>
+  <!-- inertiafromgeom="false": 관성은 <inertial> 에서만 온다. 빠뜨린 링크는 컴파일 오류가 된다. -->
+  <compiler angle="radian" meshdir="../../vendor/robotis-op2-common/meshes" autolimits="true" inertiafromgeom="false"/>
   <option timestep="0.002"/>
 
   <default>
@@ -51,58 +53,73 @@
     <body name="body_link" pos="0 0 0.3417">
       <freejoint name="root"/>
       <site name="imu" pos="0 0 0"/>
-      <geom name="body_link_geom" type="mesh" mesh="geo_op_body" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.975"/>
+      <inertial pos="-0.019663084 -0.0031158909 -0.039443695" mass="0.97559947" fullinertia="0.00198124801 0.00174327193 0.00191636948 7.88811112e-09 0.000135115586 -1.7514769e-08"/>
+      <geom name="body_link_geom" type="mesh" mesh="geo_op_body" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
       <body name="head_pan_link" pos="0 0 0.0205" quat="1 0 0 0">
         <joint name="head_pan" axis="0 0 1" range="-1.5708 1.5708"/>
-        <geom name="head_pan_link_geom" type="mesh" mesh="geo_op_neck" pos="0 0 0.03" quat="0.707106781 0 0 -0.707106781" mass="0.0243"/>
+        <inertial pos="-0.00071281068 0.0014242818 0.013432414" mass="0.024357719" fullinertia="1.1379812e-05 5.1411124e-06 8.1915737e-06 -2.4729049e-08 -1.9223094e-07 -5.7530255e-07"/>
+        <geom name="head_pan_link_geom" type="mesh" mesh="geo_op_neck" pos="0 0 0.03" quat="0.707106781 0 0 -0.707106781"/>
         <body name="head_tilt_link" pos="0 0 0.03" quat="0.958819735 0 0.284015345 0">
           <joint name="head_tilt" axis="0 -1 0" range="-0.872665 0.872665"/>
-          <geom name="head_tilt_link_geom" type="mesh" mesh="geo_op_head" pos="0 0 0" quat="-1.45030025e-10 -0.707106781 0.707106781 -1.45030025e-10" mass="0.158"/>
+          <inertial pos="-0.00368120372 6.3919849e-05 0.0197450756" mass="0.15804192" fullinertia="0.000105285279 0.0001239683 0.000128388541 -4.91635544e-07 4.04749604e-06 6.16666176e-07"/>
+          <geom name="head_tilt_link_geom" type="mesh" mesh="geo_op_head" pos="0 0 0" quat="-1.45030025e-10 -0.707106781 0.707106781 -1.45030025e-10"/>
           <site name="head_cam_link" pos="0.0332 0 0.0344" quat="1 0 0 0"/>
         </body>
       </body>
       <body name="l_sho_pitch_link" pos="0 0.0575 0" quat="1 0 0 0">
         <joint name="l_sho_pitch" axis="0 1 0" range="-3.14159 3.14159"/>
-        <geom name="l_sho_pitch_link_geom" type="mesh" mesh="geo_op_left_shoulder" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0259"/>
+        <inertial pos="0.0013935747 0.010977381 -0.00573595" mass="0.025913024" fullinertia="5.476798e-06 9.7758165e-06 1.0511104e-05 -4.5174329e-07 3.3406955e-07 1.6911839e-06"/>
+        <geom name="l_sho_pitch_link_geom" type="mesh" mesh="geo_op_left_shoulder" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
         <body name="l_sho_roll_link" pos="0 0.0245 -0.016" quat="0.923879532 0.382683432 0 0">
           <joint name="l_sho_roll" axis="-1 0 0" range="-1.5708 1.5708"/>
-          <geom name="l_sho_roll_link_geom" type="mesh" mesh="geo_op_left_upper-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.168"/>
+          <inertial pos="0.00073406497 0.00065978663 -0.036239046" mass="0.16837715" fullinertia="0.0001134083 0.00012202839 3.8088441e-05 -8.8143449e-07 1.8251448e-06 -2.0812626e-06"/>
+          <geom name="l_sho_roll_link_geom" type="mesh" mesh="geo_op_left_upper-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
           <body name="l_el_link" pos="0.016 0 -0.06" quat="0.707106781 0 -0.707106781 0">
             <joint name="l_el" axis="0 1 0" range="-2.61799 2.61799"/>
-            <geom name="l_el_link_geom" type="mesh" mesh="geo_op_left_lower-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0592"/>
+            <inertial pos="-0.01349008 0.0066656445 -0.045838199" mass="0.059288504" fullinertia="8.684545e-05 8.6855267e-05 2.1192085e-05 4.3636051e-07 -6.4855932e-06 5.3020311e-06"/>
+            <geom name="l_el_link_geom" type="mesh" mesh="geo_op_left_lower-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
           </body>
         </body>
       </body>
       <body name="r_sho_pitch_link" pos="0 -0.0575 0" quat="1 0 0 0">
         <joint name="r_sho_pitch" axis="0 -1 0" range="-3.14159 3.14159"/>
-        <geom name="r_sho_pitch_link_geom" type="mesh" mesh="geo_op_right_shoulder" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0259"/>
+        <inertial pos="0.0013935747 -0.010977381 -0.00573595" mass="0.025913024" fullinertia="5.476798e-06 9.7758165e-06 1.0511104e-05 4.5174329e-07 3.3406955e-07 -1.6911839e-06"/>
+        <geom name="r_sho_pitch_link_geom" type="mesh" mesh="geo_op_right_shoulder" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
         <body name="r_sho_roll_link" pos="0 -0.0245 -0.016" quat="0.923879532 -0.382683432 0 0">
           <joint name="r_sho_roll" axis="-1 0 0" range="-1.5708 1.5708"/>
-          <geom name="r_sho_roll_link_geom" type="mesh" mesh="geo_op_right_upper-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.168"/>
+          <inertial pos="0.00073406497 -0.00065978663 -0.036239046" mass="0.16837715" fullinertia="0.0001134083 0.00012202839 3.8088441e-05 8.8143449e-07 1.8251448e-06 2.0812626e-06"/>
+          <geom name="r_sho_roll_link_geom" type="mesh" mesh="geo_op_right_upper-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
           <body name="r_el_link" pos="0.016 0 -0.06" quat="0.707106781 0 -0.707106781 0">
             <joint name="r_el" axis="0 -1 0" range="-2.61799 2.61799"/>
-            <geom name="r_el_link_geom" type="mesh" mesh="geo_op_right_lower-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0592"/>
+            <inertial pos="-0.01349008 -0.0066656445 -0.045838199" mass="0.059288504" fullinertia="8.684545e-05 8.6855267e-05 2.1192085e-05 -4.3636051e-07 -6.4855932e-06 -5.3020311e-06"/>
+            <geom name="r_el_link_geom" type="mesh" mesh="geo_op_right_lower-arm" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
           </body>
         </body>
       </body>
       <body name="l_hip_yaw_link" pos="-0.005 0.037 -0.0907" quat="1 0 0 0">
         <joint name="l_hip_yaw" axis="0 0 -1" range="-1.5708 1.5708"/>
-        <geom name="l_hip_yaw_link_geom" type="mesh" mesh="geo_op_left_hip-yaw" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+        <inertial pos="0.00048013477 0 -0.013062756" mass="0.027069195" fullinertia="6.1825529e-06 1.5019148e-05 1.1328768e-05 0 -7.3350016e-07 0"/>
+        <geom name="l_hip_yaw_link_geom" type="mesh" mesh="geo_op_left_hip-yaw" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
         <body name="l_hip_roll_link" pos="0 0 -0.0315" quat="1 0 0 0">
           <joint name="l_hip_roll" axis="-1 0 0" range="-1.13446 1.13446"/>
-          <geom name="l_hip_roll_link_geom" type="mesh" mesh="geo_op_left_hip-roll" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+          <inertial pos="-0.018242402 7.9982774e-05 -0.013873116" mass="0.16710792" fullinertia="4.1877668e-05 0.00012259691 0.00011066637 8.1143913e-07 -7.1635476e-06 7.1127469e-07"/>
+          <geom name="l_hip_roll_link_geom" type="mesh" mesh="geo_op_left_hip-roll" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
           <body name="l_hip_pitch_link" pos="0 0 0" quat="1 0 0 0">
             <joint name="l_hip_pitch" axis="0 -1 0" range="-1.91986 1.91986"/>
-            <geom name="l_hip_pitch_link_geom" type="mesh" mesh="geo_op_left_thigh" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+            <inertial pos="0.00069190565 -0.00032263469 -0.062965549" mass="0.11904336" fullinertia="0.00011493509 9.7950272e-05 3.2848287e-05 -2.1223016e-07 -1.9474021e-06 1.2119368e-06"/>
+            <geom name="l_hip_pitch_link_geom" type="mesh" mesh="geo_op_left_thigh" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
             <body name="l_knee_link" pos="0 0 -0.093" quat="1 0 0 0">
               <joint name="l_knee" axis="0 -1 0" range="-2.61799 2.61799"/>
-              <geom name="l_knee_link_geom" type="mesh" mesh="geo_op_left_shin" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0703"/>
+              <inertial pos="0.0065476317 -0.00059246918 -0.039045468" mass="0.070309794" fullinertia="0.00011351516 9.3369608e-05 4.6295534e-05 -2.3992085e-07 -1.2858493e-05 -9.3567395e-07"/>
+              <geom name="l_knee_link_geom" type="mesh" mesh="geo_op_left_shin" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
               <body name="l_ank_pitch_link" pos="0 0 -0.093" quat="1 0 0 0">
                 <joint name="l_ank_pitch" axis="0 1 0" range="-1.5708 1.5708"/>
-                <geom name="l_ank_pitch_link_geom" type="mesh" mesh="geo_op_left_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+                <inertial pos="-0.018536116 -0.00021373151 0.013873116" mass="0.16710792" fullinertia="4.1871103e-05 0.00012079175 0.00010885465 -3.9322246e-07 7.0770117e-06 -7.9781067e-07"/>
+                <geom name="l_ank_pitch_link_geom" type="mesh" mesh="geo_op_left_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
                 <body name="l_ank_roll_link" pos="0 0 0" quat="1 0 0 0">
                   <joint name="l_ank_roll" axis="1 0 0" range="-0.785398 0.785398"/>
-                  <geom name="l_ank_roll_link_geom" type="mesh" mesh="geo_op_left_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794" class="foot_hull"/>
+                  <inertial pos="-0.00050287706 0.0095058847 -0.025995316" mass="0.079446226" fullinertia="3.5840758e-05 6.8325629e-05 8.7890505e-05 2.1869558e-07 9.7620541e-07 2.5330463e-06"/>
+                  <geom name="l_ank_roll_link_geom" type="mesh" mesh="geo_op_left_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" class="foot_hull"/>
                   <geom name="l_sole" class="sole" type="box" pos="-6.57081848e-06 0.0105 -0.032" size="0.0520934277 0.033 0.0015"/>
                 </body>
               </body>
@@ -112,22 +129,28 @@
       </body>
       <body name="r_hip_yaw_link" pos="-0.005 -0.037 -0.0907" quat="1 0 0 0">
         <joint name="r_hip_yaw" axis="0 0 -1" range="-1.5708 1.5708"/>
-        <geom name="r_hip_yaw_link_geom" type="mesh" mesh="geo_op_right_hip-yaw" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+        <inertial pos="0.00048013477 -0 -0.013062756" mass="0.027069195" fullinertia="6.1825529e-06 1.5019148e-05 1.1328768e-05 -0 -7.3350016e-07 -0"/>
+        <geom name="r_hip_yaw_link_geom" type="mesh" mesh="geo_op_right_hip-yaw" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
         <body name="r_hip_roll_link" pos="0 0 -0.0315" quat="1 0 0 0">
           <joint name="r_hip_roll" axis="-1 0 0" range="-1.13446 1.13446"/>
-          <geom name="r_hip_roll_link_geom" type="mesh" mesh="geo_op_right_hip-roll" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+          <inertial pos="-0.018242402 -7.9982774e-05 -0.013873116" mass="0.16710792" fullinertia="4.1877668e-05 0.00012259691 0.00011066637 -8.1143913e-07 -7.1635476e-06 -7.1127469e-07"/>
+          <geom name="r_hip_roll_link_geom" type="mesh" mesh="geo_op_right_hip-roll" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
           <body name="r_hip_pitch_link" pos="0 0 0" quat="1 0 0 0">
             <joint name="r_hip_pitch" axis="0 1 0" range="-1.91986 1.91986"/>
-            <geom name="r_hip_pitch_link_geom" type="mesh" mesh="geo_op_right_thigh" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.119"/>
+            <inertial pos="0.00069190565 0.00032263469 -0.062965549" mass="0.11904336" fullinertia="0.00011493509 9.7950272e-05 3.2848287e-05 2.1223016e-07 -1.9474021e-06 -1.2119368e-06"/>
+            <geom name="r_hip_pitch_link_geom" type="mesh" mesh="geo_op_right_thigh" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
             <body name="r_knee_link" pos="0 0 -0.093" quat="1 0 0 0">
               <joint name="r_knee" axis="0 1 0" range="-2.61799 2.61799"/>
-              <geom name="r_knee_link_geom" type="mesh" mesh="geo_op_right_shin" pos="0 0 -0.093" quat="0.707106781 0 0 -0.707106781" mass="0.0703"/>
+              <inertial pos="0.0065476317 0.00059246918 -0.039045468" mass="0.070309794" fullinertia="0.00011351516 9.3369608e-05 4.6295534e-05 2.3992085e-07 -1.2858493e-05 9.3567395e-07"/>
+              <geom name="r_knee_link_geom" type="mesh" mesh="geo_op_right_shin" pos="0 0 -0.093" quat="0.707106781 0 0 -0.707106781"/>
               <body name="r_ank_pitch_link" pos="0 0 -0.093" quat="1 0 0 0">
                 <joint name="r_ank_pitch" axis="0 -1 0" range="-1.5708 1.5708"/>
-                <geom name="r_ank_pitch_link_geom" type="mesh" mesh="geo_op_right_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.167"/>
+                <inertial pos="-0.018536116 0.00021373151 0.013873116" mass="0.16710792" fullinertia="4.1871103e-05 0.00012079175 0.00010885465 3.9322246e-07 7.0770117e-06 7.9781067e-07"/>
+                <geom name="r_ank_pitch_link_geom" type="mesh" mesh="geo_op_right_ankle" pos="0 0 0" quat="0.707106781 0 0 -0.707106781"/>
                 <body name="r_ank_roll_link" pos="0 0 0" quat="1 0 0 0">
                   <joint name="r_ank_roll" axis="1 0 0" range="-0.785398 0.785398"/>
-                  <geom name="r_ank_roll_link_geom" type="mesh" mesh="geo_op_right_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" mass="0.0794" class="foot_hull"/>
+                  <inertial pos="-0.00050287706 -0.0095058847 -0.025995316" mass="0.079446226" fullinertia="3.5840758e-05 6.8325629e-05 8.7890505e-05 -2.1869558e-07 9.7620541e-07 -2.5330463e-06"/>
+                  <geom name="r_ank_roll_link_geom" type="mesh" mesh="geo_op_right_foot" pos="0 0 0" quat="0.707106781 0 0 -0.707106781" class="foot_hull"/>
                   <geom name="r_sole" class="sole" type="box" pos="-6.57654098e-06 -0.0105 -0.032" size="0.0520934219 0.033 0.0015"/>
                 </body>
               </body>
