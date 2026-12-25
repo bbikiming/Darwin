@@ -485,9 +485,13 @@ final class MotionLearningTests: XCTestCase {
         playback.isActive = true
         XCTAssertTrue(playback.timerIsRunning)
 
+        // 장 수를 정해 두고 기다리지 않는다 — 느린 CI 러너에서는 0.3초에 3장만 그려져 실패했다
+        // (2026-12-25). 타이머가 한 장이라도 더 그리면 충분하고, 넉넉히 10초까지 기다린다.
         let before = shown.count
-        try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertGreaterThan(shown.count, before + 3, "재생 중에는 타이머가 장을 그린다")
+        for _ in 0..<200 where shown.count <= before {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(shown.count, before, "재생 중에는 타이머가 장을 그린다")
 
         playback.restart(playing: false)
         XCTAssertFalse(playback.timerIsRunning)
