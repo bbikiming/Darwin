@@ -55,6 +55,8 @@ if [ "$1" = "--golden-options" ]; then
     "stand 9 13 ; --kp-scale 2"
     "stand 1 23 ; --force 1.5"
     "stand 9 15 16 ; --dt 0.001"
+    "stand 9 71 ; --joint-friction 0.4"
+    "stand 9 12 ; --seed 6 --joint-friction 0.15"
     "supine 11 ; --seed 2 --perturb m --kp-scale 0.5 --dt 0.004"
   )
   for c in "${CASES[@]}"; do

@@ -271,6 +271,9 @@ fn parse_options(words: &[&str]) -> ReferenceOptions {
             "--offset-deg" => offset_deg = value.parse().expect("offset"),
             "--kp-scale" => options.kp_scale = value.parse().expect("kp"),
             "--force" => options.force_limit = Some(value.parse().expect("force")),
+            "--joint-friction" => {
+                options.joint_friction = Some(value.parse().expect("joint friction"))
+            }
             "--dt" => options.timestep = Some(value.parse().expect("dt")),
             other => panic!("모르는 옵션 {other}"),
         }
@@ -340,7 +343,7 @@ fn options_and_fuzz_match_c_tool_bit_for_bit() {
             other => panic!("모르는 줄 {other}"),
         }
     }
-    assert_eq!((cases, fuzzes), (8, 3));
+    assert_eq!((cases, fuzzes), (10, 3));
 }
 
 #[test]
@@ -370,6 +373,14 @@ fn rejects_unusable_options() {
         },
         ReferenceOptions {
             force_limit: Some(-1.0),
+            ..Default::default()
+        },
+        ReferenceOptions {
+            joint_friction: Some(-0.1),
+            ..Default::default()
+        },
+        ReferenceOptions {
+            joint_friction: Some(f64::NAN),
             ..Default::default()
         },
         ReferenceOptions {

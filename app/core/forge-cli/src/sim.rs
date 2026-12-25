@@ -42,6 +42,9 @@ pub struct Tweaks {
     /// 모든 관절의 토크 한계(N·m).
     #[arg(long)]
     force: Option<f64>,
+    /// 모든 관절의 마른 마찰(N·m). 식별하지 못한 값이라 0.03 ~ 0.4 를 훑어 볼 때 쓴다.
+    #[arg(long)]
+    joint_friction: Option<f64>,
     /// 시뮬 시간 간격(초). 8 ms 를 나누어 떨어지게 해야 한다.
     #[arg(long)]
     dt: Option<f64>,
@@ -60,6 +63,7 @@ impl Tweaks {
             }),
             kp_scale: self.kp_scale,
             force_limit: self.force,
+            joint_friction: self.joint_friction,
             timestep: self.dt,
         })
     }

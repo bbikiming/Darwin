@@ -41,6 +41,7 @@ PAIR l_hip_roll_link r_hip_yaw_link 0.0164 71
 PAIR l_hip_roll_link r_hip_roll_link -0.0039 71
 PAIR l_hip_roll_link r_hip_pitch_link 0.0059 71
 PAIR l_hip_roll_link r_knee_link 0.0239 91
+PAIR l_hip_pitch_link l_ank_roll_link 0.0223 17
 PAIR l_hip_pitch_link r_hip_yaw_link 0.0261 70
 PAIR l_hip_pitch_link r_hip_roll_link 0.0060 70
 PAIR l_hip_pitch_link r_hip_pitch_link 0.0165 38
@@ -50,8 +51,13 @@ PAIR l_knee_link r_hip_roll_link 0.0216 17
 PAIR l_knee_link r_hip_pitch_link 0.0148 24
 PAIR l_knee_link r_knee_link 0.0074 54
 PAIR l_knee_link r_ank_pitch_link 0.0144 38
+PAIR l_knee_link r_ank_roll_link 0.0169 17
 PAIR l_ank_pitch_link r_hip_pitch_link 0.0219 71
 PAIR l_ank_pitch_link r_knee_link 0.0144 54
 PAIR l_ank_pitch_link r_ank_pitch_link 0.0195 54
+PAIR l_ank_pitch_link r_ank_roll_link 0.0234 17
+PAIR l_ank_roll_link r_knee_link 0.0177 17
+PAIR l_ank_roll_link r_ank_pitch_link 0.0231 17
+PAIR l_ank_roll_link r_ank_roll_link 0.0242 54
 PAIR r_hip_yaw_link r_knee_link 0.0079 17
 PAIR r_hip_yaw_link r_ank_pitch_link 0.0165 17

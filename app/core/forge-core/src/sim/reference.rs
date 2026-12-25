@@ -227,6 +227,9 @@ pub struct ReferenceOptions {
     pub kp_scale: f64,
     /// 모든 관절의 토크 한계(N·m)를 이 값으로 바꾼다.
     pub force_limit: Option<f64>,
+    /// 모든 관절의 마른 마찰(N·m)을 이 값으로 바꾼다. 서보 감속기 마찰은 식별하지 못했고
+    /// 결과에 영향이 큰 값이라(0.03 ~ 0.4 로 추정), 범위를 훑어 볼 수 있게 한다.
+    pub joint_friction: Option<f64>,
     /// 시뮬 시간 간격(초)을 바꾼다. 8 ms 를 나누어 떨어지게 해야 한다.
     pub timestep: Option<f64>,
 }
@@ -237,6 +240,7 @@ impl Default for ReferenceOptions {
             perturbation: None,
             kp_scale: 1.0,
             force_limit: None,
+            joint_friction: None,
             timestep: None,
         }
     }
@@ -370,6 +374,14 @@ impl Runner {
                 return Err(SimError::Model(format!("토크 한계 {limit} 는 쓸 수 없다")));
             }
             engine.set_force_limit(limit);
+        }
+        if let Some(friction) = options.joint_friction {
+            if !(friction.is_finite() && friction >= 0.0) {
+                return Err(SimError::Model(format!(
+                    "관절 마찰 {friction} 는 쓸 수 없다"
+                )));
+            }
+            engine.set_joint_friction(friction);
         }
 
         let mut offset = [0.0; NUM_JOINT_SLOTS];

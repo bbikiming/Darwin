@@ -33,6 +33,7 @@ extern "C" {
     fn fmj_scale_friction(h: *mut RawHandle, k: c_double);
     fn fmj_scale_joint_damping(h: *mut RawHandle, k: c_double);
     fn fmj_set_force_limit(h: *mut RawHandle, f: c_double);
+    fn fmj_set_joint_friction(h: *mut RawHandle, f: c_double);
     fn fmj_scale_force_limit(h: *mut RawHandle, k: c_double);
     fn fmj_scale_body_mass(h: *mut RawHandle, body: c_int, k: c_double);
     fn fmj_total_mass(h: *const RawHandle) -> c_double;
@@ -311,6 +312,11 @@ impl Engine {
     /// 뿌리 뒤의 모든 관절 감쇠에 `k` 를 곱한다.
     pub fn scale_joint_damping(&mut self, k: f64) {
         unsafe { fmj_scale_joint_damping(self.handle.as_ptr(), k) }
+    }
+
+    /// 뿌리 뒤의 모든 관절의 마른 마찰(N·m)을 `friction` 으로 정한다.
+    pub fn set_joint_friction(&mut self, friction: f64) {
+        unsafe { fmj_set_joint_friction(self.handle.as_ptr(), friction) }
     }
 
     /// 모든 액추에이터의 최대 힘·토크를 `limit` 으로 정한다.

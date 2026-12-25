@@ -180,6 +180,11 @@ void fmj_scale_friction(fmj* h, double k) {
 void fmj_scale_joint_damping(fmj* h, double k) {
   for (int v = 6; v < h->m->nv; v++) h->m->dof_damping[v] *= k;
 }
+// 뿌리 뒤의 모든 관절의 마른 마찰(N·m)을 f 로 정한다. 서보 감속기의 마찰은 식별하지 못한 값이라
+// (models/op2/README.md 「액추에이터 값의 범위」) 범위를 훑어 보는 데 쓴다.
+void fmj_set_joint_friction(fmj* h, double f) {
+  for (int v = 6; v < h->m->nv; v++) h->m->dof_frictionloss[v] = f;
+}
 void fmj_set_force_limit(fmj* h, double f) {
   for (int a = 0; a < h->m->nu; a++) { h->m->actuator_forcerange[2 * a] = -f; h->m->actuator_forcerange[2 * a + 1] = f; }
 }
@@ -204,6 +209,9 @@ void fmj_enable_self_scan(fmj* h, double margin) {
       h->m->geom_conaffinity[g] = 1;
       h->m->geom_margin[g] = margin;
     }
+  // 후보 쌍 걸러내기(midphase)를 끈다. 걸러내기 상자는 컴파일 때의 여유(0)로 만들어져 있어, 여기서
+  // 여유를 키우면 여유 안에 있는 쌍을 놓친다(26쪽 훑기에서 63쌍 중 6~7쌍. 2026-12-25 확인).
+  h->m->opt.disableflags |= mjDSBL_MIDPHASE;
 }
 int fmj_contact_count(const fmj* h) { return (int)h->d->ncon; }
 // i 번째 접촉의 두 몸체와 거리(음수면 겹침). 범위를 벗어나면 0.

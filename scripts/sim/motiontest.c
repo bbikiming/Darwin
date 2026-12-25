@@ -8,6 +8,7 @@
 //             --trace         0.25초마다 상태를 찍는다
 //             --kp-scale <x>  위치 게인 배율(민감도 확인용)
 //             --force <N·m>   토크 한계 덮어쓰기(민감도 확인용)
+//             --joint-friction <N·m>  모든 관절의 마른 마찰 덮어쓰기(식별 전 값이라 범위를 훑는다)
 //             --fine-from <t> 이 시각부터 40 ms 마다 찍는다(--trace 와 함께)
 //             --seed <n>      모델 값을 흔든다(마찰·영점·질량·게인·감쇠·토크). 같은 n 은 같은 결과
 //             --perturb <글자> 흔들 요인만 고른다: f 마찰, o 영점, m 질량, g 게인, d 감쇠, t 토크 (기본 전부)
@@ -356,7 +357,7 @@ static void tick(const mjModel* m, mjData* d, const Action* a, int torso, Stats*
 int main(int argc, char** argv) {
   if (argc < 4) { fprintf(stderr, "usage: motiontest scene.xml motion.bin stand|prone|supine [page...] [options]\n(옵션은 이 파일 머리의 설명 참고)\n"); return 2; }
   int trace = 0, posePage = 9, pages[64], npages = 0;
-  double forceOverride = 0;
+  double forceOverride = 0, jointFriction = -1;
   unsigned long long seed = 0;
   const char* perturb = "fomgdt";
   double offsetDeg = 2.9, fuzzSeconds = 0, dt = 0;
@@ -366,6 +367,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--pose")) posePage = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--kp-scale")) g_kpScale = atof(argv[++i]);
     else if (!strcmp(argv[i], "--force")) forceOverride = atof(argv[++i]);
+    else if (!strcmp(argv[i], "--joint-friction")) jointFriction = atof(argv[++i]);
     else if (!strcmp(argv[i], "--fine-from")) g_fineFrom = atof(argv[++i]);
     else if (!strcmp(argv[i], "--scan")) g_scan = 1;
     else if (!strcmp(argv[i], "--seed")) seed = strtoull(argv[++i], NULL, 10);
@@ -397,6 +399,8 @@ int main(int argc, char** argv) {
     for (int act = 0; act < m->nu; act++) {
       m->actuator_forcerange[2*act] = -forceOverride; m->actuator_forcerange[2*act+1] = forceOverride;
     }
+  if (jointFriction >= 0)
+    for (int v = 6; v < m->nv; v++) m->dof_frictionloss[v] = jointFriction;
 
   if (seed) {
     g_rng = seed * 0x9E3779B97F4A7C15ULL + 1;
@@ -429,6 +433,9 @@ int main(int argc, char** argv) {
     for (int g = 0; g < m->ngeom; g++)
       if (m->geom_bodyid[g] != 0 && m->geom_group[g] != 3) { m->geom_contype[g] = 1; m->geom_conaffinity[g] = 1; m->geom_margin[g] = 0.015; }
     for (int i = 0; i < MAXB; i++) for (int j = 0; j < MAXB; j++) g_minDist[i][j] = 1e9;
+    // 후보 쌍 걸러내기를 끈다 — 걸러내기 상자는 컴파일 때의 여유(0)로 만들어져 있어, 위에서 여유를 키우면
+    // 여유 안의 쌍을 놓친다(63쌍 중 6~7쌍).
+    m->opt.disableflags |= mjDSBL_MIDPHASE;
   }
 
   static Action a;

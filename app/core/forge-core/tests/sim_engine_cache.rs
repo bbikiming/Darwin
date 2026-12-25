@@ -67,3 +67,15 @@ fn an_edited_model_is_recompiled() {
 
     assert!(Engine::load(&dir.join("없는-파일.xml")).is_err());
 }
+
+/// 모델의 질량 분포가 공식 질량 특성에서 온 값인지 지킨다. 생성기를 고치다 관성을 빠뜨리거나
+/// 좌우를 다르게 만들면 여기서 걸린다(근거: models/op2/README.md 「질량 특성」).
+#[test]
+fn model_mass_matches_the_official_mass_properties() {
+    let engine = Engine::load(&op2()).unwrap();
+    let total = engine.total_mass();
+    assert!(
+        (total - 2.9253).abs() < 5e-4,
+        "총 질량 {total} kg — 공식 질량 특성의 합은 2.9253 kg 이다"
+    );
+}

@@ -6,7 +6,7 @@
 //! 요청(`kind` 로 구분):
 //! ```json
 //! {"kind":"motion","model":"…/scene.xml","motions":"…/motion_4096.bin","start":"stand","pages":[9,12],
-//!  "options":{"seed":0,"perturb":"fomgdt","offset_deg":2.9,"kp_scale":1.0,"force":null,"dt":null}}
+//!  "options":{"seed":0,"perturb":"fomgdt","offset_deg":2.9,"kp_scale":1.0,"force":null,"joint_friction":null,"dt":null}}
 //! {"kind":"official","model":"…","motions":"…","page":12,"options":{…}}
 //! {"kind":"sweep","model":"…","motions":"…","seeds":50,"options":{…}}
 //! {"kind":"fuzz","model":"…","seconds":60,"options":{…}}
@@ -165,6 +165,7 @@ struct OptionsJson {
     offset_deg: Option<f64>,
     kp_scale: Option<f64>,
     force: Option<f64>,
+    joint_friction: Option<f64>,
     dt: Option<f64>,
 }
 
@@ -182,6 +183,7 @@ impl OptionsJson {
             }),
             kp_scale: self.kp_scale.unwrap_or(1.0),
             force_limit: self.force,
+            joint_friction: self.joint_friction,
             timestep: self.dt,
         })
     }
