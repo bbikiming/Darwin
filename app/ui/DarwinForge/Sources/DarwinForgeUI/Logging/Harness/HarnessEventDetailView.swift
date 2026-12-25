@@ -351,40 +351,6 @@ struct ContextPill: View {
 
 // MARK: - Namespace counter summary
 
-struct HarnessNamespaceSummary: View {
-    let events: [TelemetryEvent]
-
-    var body: some View {
-        let buckets = bucketed
-        if buckets.isEmpty {
-            EmptyView()
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Namespace 분포 (총 \(events.count) 개)")
-                    .font(.caption.bold()).foregroundStyle(.secondary)
-                FlowingHStack(spacing: 6) {
-                    ForEach(buckets, id: \.0) { ns, count in
-                        HStack(spacing: 3) {
-                            Text(ns).font(.system(.caption2, design: .monospaced))
-                            Text("\(count)").font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 4).fill(Color.gray.opacity(0.10)))
-                    }
-                }
-            }
-        }
-    }
-
-    private var bucketed: [(String, Int)] {
-        var dict: [String: Int] = [:]
-        for ev in events {
-            dict[ev.k.namespace, default: 0] += 1
-        }
-        return dict.sorted { $0.value > $1.value }
-    }
-}
-
 /// 매우 단순한 flowing HStack (LazyVGrid 없이도 동작).
 struct FlowingHStack<Content: View>: View {
     let spacing: CGFloat

@@ -82,13 +82,6 @@ public struct TelemetrySessionMeta: Codable, Sendable {
     }
 }
 
-/// In-flight queue 가 받는 record 명령.
-fileprivate enum RecorderCommand: Sendable {
-    case event(TelemetryEvent)
-    case flush
-    case finalize(endIso: String)
-}
-
 /// 단일 세션을 디스크에 굽는 actor. App 전역에 1개.
 public actor TelemetryRecorder {
     // MARK: Public configuration

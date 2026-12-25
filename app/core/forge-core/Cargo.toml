@@ -25,7 +25,6 @@ crate-type = ["rlib"]
 
 [dependencies]
 thiserror.workspace = true
-anyhow.workspace    = true
 serde.workspace     = true
 serde_json.workspace = true
 tracing.workspace   = true
@@ -35,6 +34,3 @@ serialport = { version = "4.7", default-features = false }
 # macOS 전용 — 다른 플랫폼에선 미사용이므로 target-specific dependency.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-tracing-subscriber.workspace = true

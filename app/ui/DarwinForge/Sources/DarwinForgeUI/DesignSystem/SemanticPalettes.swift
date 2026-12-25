@@ -70,22 +70,6 @@ public enum DFLoadColor {
 
 // MARK: - Connection Palette (연결 상태 4단계)
 
-/// 연결 상태 색상 — Connection / Pilot / WalkLab 헤더 indicator.
-///
-/// `ConnectionStore.Status` 와 1:1 매핑되어 모든 화면이 같은 색을 사용한다.
-public enum DFConnectionColor {
-    /// 연결됨 — 실 로봇 telemetry 수신.
-    public static let connected: Color = DFColor.success
-    /// 연결 중 / reconnect.
-    public static let connecting: Color = DFColor.warning
-    /// 연결 안 됨 — 오프라인.
-    public static let disconnected: Color = DFColor.textSecondary
-    /// 연결 오류 — 명시적 실패 상태.
-    public static let error: Color = DFColor.danger
-    /// 시뮬레이션 전용 — 실 로봇 없이 동작.
-    public static let simOnly: Color = DFColor.info
-}
-
 // MARK: - Chart Palette (Telemetry 6채널)
 
 /// 텔레메트리/진단 차트 6채널 팔레트.

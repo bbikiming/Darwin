@@ -253,7 +253,6 @@ dependencies = [
  "forge-core",
  "mdns-sd",
  "serialport",
- "tracing",
  "tracing-subscriber",
 ]
 
@@ -261,14 +260,12 @@ dependencies = [
 name = "forge-core"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "libc",
  "serde",
  "serde_json",
  "serialport",
  "thiserror 1.0.69",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

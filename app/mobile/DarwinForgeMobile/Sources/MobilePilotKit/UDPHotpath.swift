@@ -135,10 +135,6 @@ public final class RecordingUDPSenderFactory: UDPSenderFactory, @unchecked Senda
 // MARK: - Recording Scheduler (테스트용)
 
 public final class RecordingScheduler: UDPScheduler, @unchecked Sendable {
-    public struct ScheduledItem: Sendable {
-        public let afterMs: Int
-        public let action: @Sendable () -> Void
-    }
     private let lock = NSLock()
     private var _items: [(afterMs: Int, action: @Sendable () -> Void)] = []
 

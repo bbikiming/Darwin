@@ -51,20 +51,3 @@ public extension EnvironmentValues {
         ResponsiveSize(width: dfWindowWidth)
     }
 }
-
-/// 루트 view 에 한 번 부착 — 자식들은 `@Environment(\.dfWindowWidth)` 로 자동 접근.
-public struct ResponsiveContainer<Content: View>: View {
-    @ViewBuilder public let content: () -> Content
-
-    public init(@ViewBuilder content: @escaping () -> Content) {
-        self.content = content
-    }
-
-    public var body: some View {
-        GeometryReader { geo in
-            content()
-                .environment(\.dfWindowWidth, geo.size.width)
-                .environment(\.dfWindowHeight, geo.size.height)
-        }
-    }
-}

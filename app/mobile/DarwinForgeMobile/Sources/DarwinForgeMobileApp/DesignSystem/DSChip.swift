@@ -68,37 +68,3 @@ public struct DSChip: View {
         .accessibilityIdentifier(identifier ?? label)
     }
 }
-
-/// Pill button — circle-ish capsule for toolbar-style toggle.
-public struct DSPillButton: View {
-    let systemImage: String
-    let label: String?
-    let tone: DSChip.Tone
-    let action: () -> Void
-
-    public init(systemImage: String,
-                label: String? = nil,
-                tone: DSChip.Tone = .neutral,
-                action: @escaping () -> Void) {
-        self.systemImage = systemImage
-        self.label = label
-        self.tone = tone
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            HStack(spacing: DS.Space.xs) {
-                Image(systemName: systemImage)
-                if let label {
-                    Text(label).font(DS.Font.chipLabel)
-                }
-            }
-            .padding(.horizontal, DS.Space.m)
-            .padding(.vertical, DS.Space.s)
-            .foregroundStyle(tone.foreground)
-            .background(tone.background, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}

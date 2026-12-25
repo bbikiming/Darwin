@@ -49,21 +49,6 @@ public protocol ImuZeroCalibrationStore: Sendable {
     func save(_ calibration: ImuZeroCalibration)
 }
 
-/// In-memory 구현 — 테스트/preview 용.
-public final class InMemoryImuZeroCalibrationStore: ImuZeroCalibrationStore, @unchecked Sendable {
-    private var value: ImuZeroCalibration?
-    private let lock = NSLock()
-    public init() {}
-    public func load() -> ImuZeroCalibration? {
-        lock.lock(); defer { lock.unlock() }
-        return value
-    }
-    public func save(_ calibration: ImuZeroCalibration) {
-        lock.lock(); defer { lock.unlock() }
-        value = calibration
-    }
-}
-
 /// UserDefaults 기반 구현 — launch 간 영속. 단일 JSON blob 으로 저장(schema 변경에 강인).
 public final class UserDefaultsImuZeroCalibrationStore: ImuZeroCalibrationStore, @unchecked Sendable {
     private let defaults: UserDefaults

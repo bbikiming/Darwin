@@ -73,14 +73,3 @@ public struct SceneOverlayData: Equatable {
 }
 
 // MARK: - 좌표 변환 (robot ROS frame → SceneKit world)
-
-/// ROS REP-103(X 전방·Y 좌·Z 상) → SceneKit(X 우·Y 상·Z 카메라쪽) 변환.
-/// `MeshRig` 루트 회전과 동일 규약: X+→Z-, Y+→X-, Z+→Y+.
-enum SceneFrame {
-    static func fromRobot(_ x: Double, _ y: Double, _ z: Double) -> SCNVector3 {
-        SCNVector3(CGFloat(-y), CGFloat(z), CGFloat(-x))
-    }
-    static func fromRobot(_ v: SIMD3<Double>) -> SCNVector3 {
-        fromRobot(v.x, v.y, v.z)
-    }
-}
