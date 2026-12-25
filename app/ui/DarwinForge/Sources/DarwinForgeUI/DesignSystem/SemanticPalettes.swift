@@ -36,7 +36,7 @@ public enum DFSafetyColor {
 /// 토크/부하 4단계 — 모터 부하 모니터링용.
 ///
 /// 사용 위치:
-/// - TorqueLoadGrid, TorqueLoadSidebar
+/// - TorqueLoadSidebar
 /// - Joint load 표시, IMU 가속도 한계 표시
 ///
 /// 4단계:

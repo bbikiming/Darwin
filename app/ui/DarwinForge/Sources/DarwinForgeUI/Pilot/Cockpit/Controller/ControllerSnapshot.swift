@@ -11,7 +11,7 @@ import Foundation
 /// **축 (axes, 각 [-1, 1])**
 /// - 0 = LS X, 1 = LS Y, 2 = RS X, 3 = RS Y, 4 = LT, 5 = RT
 ///   Y축(1·3)은 **화면 관례 −위/+아래** — M1 프리셋(`moveForward = axis(1, negative)`)과
-///   일치. GC native(위=+1)와 반대이므로 `GCControllerSource` 가 Y 부호를 뒤집어 채운다.
+///   일치. GC native(위=+1)와 반대이므로 스냅샷을 채우는 쪽이 Y 부호를 뒤집는다.
 ///
 /// **버튼 (buttons, bool)**
 /// - 0 = A, 1 = B, 2 = X, 3 = Y, 4 = LB, 5 = RB

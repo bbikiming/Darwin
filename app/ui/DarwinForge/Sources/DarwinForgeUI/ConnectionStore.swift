@@ -124,7 +124,7 @@ public final class ConnectionStore: ObservableObject {
     /// 종전 (V283-3): `ConnectionStore.emergencyStop()` 는 bus FFI (torque OFF) + telemetry 만
     /// 수행. WalkLabSession 의 8-phase 안전 체인 (isRobotWalking=false / walkCycleTask cancel /
     /// sim teardown / pilot EMA hard-zero / safety event log) 무시. JointControlView /
-    /// TorqueLoadGrid / TorqueLoadSidebar / TeleopChannel / 메뉴 ⌘⇧. 어디서 e-stop 을 눌러도
+    /// TorqueLoadSidebar / TeleopChannel / 메뉴 ⌘⇧. 어디서 e-stop 을 눌러도
     /// 보행 cycle Task 가 살아남아 setPosition 재시도 → motor 무응답 + race window.
     ///
     /// 신규: 활성 WalkLabSession (`isWalkActive`) 가 있고 아직 emergency 진입 전이면
@@ -157,7 +157,7 @@ public final class ConnectionStore: ObservableObject {
         set { transport.networkPort = newValue }
     }
 
-    /// 가장 최근 폴링 텔레메트리 (StatusBar / Studio 등 위젯이 구독).
+    /// 가장 최근 폴링 텔레메트리 (Studio 등 위젯이 구독).
     @Published public var lastTelemetry: TelemetrySnapshot?
 
     // MARK: - SSH ↔ LAN parity (2026-06-01) — telemetry source-of-truth + onboard uplink

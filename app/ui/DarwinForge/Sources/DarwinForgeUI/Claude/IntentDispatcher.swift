@@ -368,7 +368,7 @@ public final class IntentDispatcher: ObservableObject {
         return ExecutionResult(speak: KoreanUX.Safety.estopTriggered)
     }
 
-    /// **하위 호환 wrapper** — LLM 경로 및 `EStopButton` 이 호출하는 기존 API.
+    /// **하위 호환 wrapper** — LLM 경로가 호출하는 기존 API.
     /// V288-3 이후 모든 신규 코드는 `fireEmergencyStop()` 을 직접 호출.
     public func emergencyStop() async -> ExecutionResult {
         await fireEmergencyStop()

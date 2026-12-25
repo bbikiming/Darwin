@@ -2,8 +2,8 @@ import Foundation
 
 /// 하드웨어 무관 컨트롤러 입력 소스.
 ///
-/// GCController(`GCControllerSource`) / IOKit HID 폴백 / 테스트용 `MockControllerSource`
-/// 모두 이 프로토콜을 만족 → 드라이버는 구현체를 모른 채 `capture()` 만 호출한다(INPUT-01).
+/// 설정 시트의 `VirtualControllerSource` / 테스트용 `MockControllerSource` 가 이 프로토콜을
+/// 만족 → 드라이버는 구현체를 모른 채 `capture()` 만 호출한다(INPUT-01).
 ///
 /// `@MainActor` — GCController 가 main-actor 의존이고 드라이버도 30Hz main poll 이라
 /// 전 구현을 main 으로 통일한다.

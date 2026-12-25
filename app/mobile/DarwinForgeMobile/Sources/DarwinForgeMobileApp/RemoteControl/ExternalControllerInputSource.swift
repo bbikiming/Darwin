@@ -3,12 +3,13 @@ import MobilePilotKit
 
 /// External controller input source — abstraction over a physical controller.
 ///
-/// Two production implementations live alongside this protocol:
+/// One production implementation lives alongside this protocol:
 /// - `GameControllerSource` — Apple `GameController.framework` (MFi / DualSense /
 ///   Xbox / DJI RC models that expose themselves as MFi over BT/USB). Always
 ///   available on iOS 17+.
-/// - `DJIMobileSDKSource` — DJI Mobile SDK bridge. Marked `@available(*,
-///   unavailable, ...)` until the SDK package is integrated (Phase B+).
+///
+/// A DJI Mobile SDK bridge is not implemented (the unavailable placeholder was
+/// removed 2026-12-25); add a new conformance here when the SDK is integrated.
 ///
 /// The `MockExternalController` lives in the same folder and is used in unit
 /// tests so the adapter logic can be exercised on CI without a physical device.
