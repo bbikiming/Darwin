@@ -140,6 +140,39 @@ final class MotionLearningTests: XCTestCase {
         XCTAssertLessThanOrEqual(check.passed, 3)
     }
 
+    /// 학습은 기본으로 관절 마찰의 추정 범위 전체에서 돈다. 범위가 엔진까지 가는지, 잘못된 범위는 거부되는지 본다.
+    func testJointFrictionRangeReachesTheEngine() throws {
+        try XCTSkipUnless(MotionSim.isAvailable, "물리 없는 빌드")
+        XCTAssertEqual(MotionLearnConfig(page: 12).jointFriction, 0.03...0.4)
+        func config(_ range: ClosedRange<Double>?) -> MotionLearnConfig {
+            MotionLearnConfig(page: 12, group: .legs, maxOffsetDeg: 6, sigmaDeg: 2,
+                              population: 6, trainSeeds: 1, seed: 3, jointFriction: range)
+        }
+        let ranged = try MotionSim.learnStart(config(0.03...0.4), model: model, motions: motions)
+        let plain = try MotionSim.learnStart(config(nil), model: model, motions: motions)
+        let fixed = try MotionSim.learnStart(config(0.03...0.03), model: model, motions: motions)
+        XCTAssertNotEqual(ranged.baseline.cost, plain.baseline.cost, "범위를 주면 흔든 모델의 마찰이 달라진다")
+        XCTAssertEqual(fixed.baseline.cost, plain.baseline.cost, accuracy: 0, "모델 값으로 고정 = 주지 않음")
+        XCTAssertTrue(ranged.state.contains("\"joint_friction\":[0.03,0.4]"), "상태가 범위를 들고 다닌다")
+        XCTAssertThrowsError(try MotionSim.learnStart(config(0.1...9), model: model, motions: motions))
+
+        let zeros = [Double](repeating: 0, count: ranged.task.dims)
+        let a = try MotionSim.learnEvaluate(page: 12, group: .legs, offsetsDeg: zeros, seeds: 4,
+                                            jointFriction: 0.4...0.4, model: model, motions: motions)
+        let b = try MotionSim.learnEvaluate(page: 12, group: .legs, offsetsDeg: zeros, seeds: 4,
+                                            jointFriction: nil, model: model, motions: motions)
+        XCTAssertNotEqual(a.cost, b.cost)
+
+        // 화면 재생: 범위의 아래 끝이 모델 값이면 그대로고, 다르면 그 마찰에서 재생한다.
+        func replay(_ range: ClosedRange<Double>?) throws -> MotionSimTrajectory {
+            try MotionSim.trajectory(page: 12, group: .legs, offsetsDeg: nil, jointFriction: range,
+                                     model: model, motions: motions)
+        }
+        let nominal = try replay(nil)
+        XCTAssertEqual(try replay(0.03...0.4).frames, nominal.frames)
+        XCTAssertNotEqual(try replay(0.4...0.4).frames, nominal.frames)
+    }
+
     func testTamperedStateIsRejected() throws {
         try XCTSkipUnless(MotionSim.isAvailable, "물리 없는 빌드")
         XCTAssertThrowsError(try MotionSim.learnStep(state: "{\"nope\":1}", model: model, motions: motions))

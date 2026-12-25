@@ -7,6 +7,7 @@
 //! ```json
 //! {"kind":"motion","model":"…/scene.xml","motions":"…/motion_4096.bin","start":"stand","pages":[9,12],
 //!  "options":{"seed":0,"perturb":"fomgdt","offset_deg":2.9,"kp_scale":1.0,"force":null,"joint_friction":null,"dt":null}}
+//! (학습 요청의 options 는 perturb · offset_deg · joint_friction 또는 joint_friction_range:[아래,위] 만 본다.)
 //! {"kind":"official","model":"…","motions":"…","page":12,"options":{…}}
 //! {"kind":"sweep","model":"…","motions":"…","seeds":50,"options":{…}}
 //! {"kind":"fuzz","model":"…","seconds":60,"options":{…}}
@@ -166,11 +167,19 @@ struct OptionsJson {
     kp_scale: Option<f64>,
     force: Option<f64>,
     joint_friction: Option<f64>,
+    /// 학습 요청에서만: 관절 마찰을 흔든 모델마다 이 범위 `[아래, 위]` 에서 뽑는다.
+    joint_friction_range: Option<[f64; 2]>,
     dt: Option<f64>,
 }
 
 impl OptionsJson {
     fn build(&self, seed: u64) -> Result<ReferenceOptions, SimError> {
+        if self.joint_friction_range.is_some() {
+            return Err(SimError::Model(
+                "joint_friction_range 는 학습 요청에서만 쓴다. 여기서는 joint_friction 을 준다"
+                    .into(),
+            ));
+        }
         let letters = self.perturb.as_deref().unwrap_or("fomgdt");
         let factors = PerturbFactors::parse(letters).ok_or_else(|| {
             SimError::Model(format!("perturb 는 fomgdt 의 글자만 쓴다: {letters}"))
@@ -195,10 +204,23 @@ impl OptionsJson {
         let factors = PerturbFactors::parse(letters).ok_or_else(|| {
             SimError::Model(format!("perturb 는 fomgdt 의 글자만 쓴다: {letters}"))
         })?;
-        Ok(Randomization {
+        let joint_friction = match (self.joint_friction, self.joint_friction_range) {
+            (Some(_), Some(_)) => {
+                return Err(SimError::Model(
+                    "joint_friction 과 joint_friction_range 는 하나만 준다".into(),
+                ))
+            }
+            (Some(value), None) => Some((value, value)),
+            (None, Some([lo, hi])) => Some((lo, hi)),
+            (None, None) => None,
+        };
+        let randomization = Randomization {
             factors,
             offset_deg: self.offset_deg.unwrap_or(2.9),
-        })
+            joint_friction,
+        };
+        randomization.validate()?;
+        Ok(randomization)
     }
 }
 

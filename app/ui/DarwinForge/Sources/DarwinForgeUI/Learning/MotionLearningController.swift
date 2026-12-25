@@ -64,10 +64,12 @@ public struct MotionLearningBackend: Sendable {
         },
         evaluate: { config, offsets, seeds, assets in
             try MotionSim.learnEvaluate(page: config.page, group: config.group, offsetsDeg: offsets,
-                                        seeds: seeds, model: assets.model, motions: assets.motions)
+                                        seeds: seeds, jointFriction: config.jointFriction,
+                                        model: assets.model, motions: assets.motions)
         },
         trajectory: { config, offsets, assets in
             try MotionSim.trajectory(page: config.page, group: config.group, offsetsDeg: offsets,
+                                     jointFriction: config.jointFriction,
                                      model: assets.model, motions: assets.motions)
         },
         script: { markdown, assets in

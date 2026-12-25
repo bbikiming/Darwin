@@ -195,9 +195,67 @@ pub struct Randomization {
     pub factors: PerturbFactors,
     /// 관절 영점 오차 범위(도).
     pub offset_deg: f64,
+    /// 관절 마른 마찰(N·m)의 범위 `(아래, 위)`. `None` 이면 모델 값을 그대로 쓴다.
+    ///
+    /// 서보 감속기 마찰은 식별하지 못한 값이고(0.03 ~ 0.4 로 추정) 결과를 좌우한다. 범위를 주면
+    /// 흔든 모델마다 그 안에서 값을 뽑아, 어느 한 값에만 맞는 보정이 나오지 않게 한다.
+    /// 아래와 위가 같으면 모든 모델이 그 값을 쓴다. 기준 모델(씨앗 0)은 아래 끝을 쓴다.
+    pub joint_friction: Option<(f64, f64)>,
 }
 
+/// 서보 감속기 마찰의 추정 범위(N·m). 근거는 models/op2/README.md 「액추에이터 값의 범위」.
+/// 학습의 기본값이다: 다섯 동작을 세 번씩 학습해 보면 이 범위에서 학습한 보정이 모델 값(0.03)
+/// 하나에서 학습한 것보다 어느 마찰에서 검증해도 더 잘 서고, 0.4 하나에서 학습한 것은 낮은 마찰에서 오히려 나빠진다.
+pub const ESTIMATED_JOINT_FRICTION: (f64, f64) = (0.03, 0.4);
+
+/// 관절 마찰 범위의 위쪽 한계(N·m). 서보 정격 토크(2.5)에 가까운 마찰은 뜻이 없다.
+pub const MAX_JOINT_FRICTION: f64 = 2.0;
+
 impl Randomization {
+    /// 흔들기만 하는 설정(관절 마찰은 모델 값 그대로).
+    pub fn new(factors: PerturbFactors, offset_deg: f64) -> Self {
+        Self {
+            factors,
+            offset_deg,
+            joint_friction: None,
+        }
+    }
+
+    /// 값이 쓸 만한가.
+    pub fn validate(&self) -> Result<(), SimError> {
+        if !(self.offset_deg.is_finite() && self.offset_deg >= 0.0) {
+            return Err(SimError::Model(format!(
+                "영점 오차 범위 {} 는 쓸 수 없다",
+                self.offset_deg
+            )));
+        }
+        if let Some((lo, hi)) = self.joint_friction {
+            let ok = lo.is_finite() && hi.is_finite() && 0.0 <= lo && lo <= hi;
+            if !ok || hi > MAX_JOINT_FRICTION {
+                return Err(SimError::Model(format!(
+                    "관절 마찰 범위 {lo} ~ {hi} 는 쓸 수 없다: 0 이상 {MAX_JOINT_FRICTION} 이하, 아래 ≤ 위"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// 씨앗 하나의 관절 마찰. 범위 안에서 로그 균등으로 뽑는다(아래가 0 이면 균등).
+    ///
+    /// 흔들기의 난수 열과는 따로 뽑는다 — 그 열은 C 기준 도구와 비트 단위로 맞춰져 있어 건드리지 않는다.
+    pub fn joint_friction_for(&self, seed: u64) -> Option<f64> {
+        let (lo, hi) = self.joint_friction?;
+        if seed == 0 || lo >= hi {
+            return Some(lo);
+        }
+        let u = Gauss(seed ^ 0x6A09_E667_F3BC_C908).uniform();
+        Some(if lo > 0.0 {
+            (lo.ln() + u * (hi.ln() - lo.ln())).exp().clamp(lo, hi)
+        } else {
+            lo + u * (hi - lo)
+        })
+    }
+
     fn options(&self, seed: u64) -> ReferenceOptions {
         ReferenceOptions {
             perturbation: (seed != 0).then_some(Perturbation {
@@ -205,6 +263,7 @@ impl Randomization {
                 factors: self.factors,
                 offset_deg: self.offset_deg,
             }),
+            joint_friction: self.joint_friction_for(seed),
             ..ReferenceOptions::default()
         }
     }
@@ -364,6 +423,7 @@ pub fn evaluate(
             "씨앗은 1개 이상 {MAX_EVAL_SEEDS}개 이하로 준다"
         )));
     }
+    randomization.validate()?;
     let mut all = evaluate_many(
         model,
         motion_bin,
@@ -410,6 +470,9 @@ pub struct LearnState {
     seeds: Vec<u64>,
     perturb: String,
     perturb_offset_deg: f64,
+    /// 관절 마찰 범위(N·m). 이 칸이 없던 때의 상태는 `None`(모델 값)으로 읽는다.
+    #[serde(default)]
+    joint_friction: Option<(f64, f64)>,
     /// 끝낸 세대 수.
     pub generation: u32,
     /// 지금 탐색 폭(도).
@@ -481,10 +544,13 @@ impl LearnState {
                 self.perturb
             ))
         })?;
-        Ok(Randomization {
+        let randomization = Randomization {
             factors,
             offset_deg: self.perturb_offset_deg,
-        })
+            joint_friction: self.joint_friction,
+        };
+        randomization.validate()?;
+        Ok(randomization)
     }
 
     /// 선별 세트의 모델 씨앗(0 = 기준 모델 포함).
@@ -567,9 +633,8 @@ pub fn learn_start(
         && config.sigma_deg > 0.0
         && config.sigma_deg <= config.max_offset_deg
         && (4..=MAX_POPULATION).contains(&config.population)
-        && config.train_seeds <= MAX_TRAIN_SEEDS
-        && config.randomization.offset_deg.is_finite()
-        && config.randomization.offset_deg >= 0.0;
+        && config.train_seeds <= MAX_TRAIN_SEEDS;
+    config.randomization.validate()?;
     if !usable {
         return Err(SimError::Model(format!(
             "학습 설정을 쓸 수 없다: 보정 한계 0~30°, 탐색 폭은 한계 이하, 후보 4~{MAX_POPULATION}개, 흔든 모델 {MAX_TRAIN_SEEDS}개 이하"
@@ -599,6 +664,7 @@ pub fn learn_start(
         seeds,
         perturb: factors_letters(&config.randomization.factors),
         perturb_offset_deg: config.randomization.offset_deg,
+        joint_friction: config.randomization.joint_friction,
         generation: 0,
         sigma: config.sigma_deg,
         mean: zeros.clone(),

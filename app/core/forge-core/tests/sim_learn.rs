@@ -36,10 +36,7 @@ fn call(request: &Value) -> Value {
 }
 
 fn randomization() -> Randomization {
-    Randomization {
-        factors: PerturbFactors::parse("fomgdt").unwrap(),
-        offset_deg: 2.9,
-    }
+    Randomization::new(PerturbFactors::parse("fomgdt").unwrap(), 2.9)
 }
 
 fn config(seed: u64) -> LearnConfig {
@@ -343,4 +340,162 @@ fn tampered_state_is_rejected() {
         }));
         assert_eq!(v["ok"], false, "{key}: {v}");
     }
+}
+
+fn with_friction(range: Option<(f64, f64)>) -> Randomization {
+    Randomization {
+        joint_friction: range,
+        ..randomization()
+    }
+}
+
+/// 관절 마찰은 범위 안에서, 씨앗마다 다르게, 그러나 같은 씨앗이면 늘 같게 뽑힌다.
+#[test]
+fn joint_friction_is_drawn_inside_the_range_per_seed() {
+    assert_eq!(randomization().joint_friction_for(7), None);
+    let fixed = with_friction(Some((0.2, 0.2)));
+    assert!((0..50).all(|s| fixed.joint_friction_for(s) == Some(0.2)));
+
+    let range = with_friction(Some((0.03, 0.4)));
+    assert_eq!(
+        range.joint_friction_for(0),
+        Some(0.03),
+        "기준 모델은 아래 끝"
+    );
+    let values: Vec<f64> = (1..=400)
+        .map(|s| range.joint_friction_for(s).unwrap())
+        .collect();
+    assert!(values.iter().all(|v| (0.03..=0.4).contains(v)));
+    assert_eq!(values[4], range.joint_friction_for(5).unwrap());
+    // 로그 균등: 절반쯤은 기하 평균(≈0.11) 아래에 있고, 양 끝 근처까지 퍼진다.
+    let below = values
+        .iter()
+        .filter(|v| **v < (0.03f64 * 0.4).sqrt())
+        .count();
+    assert!((150..=250).contains(&below), "{below}");
+    assert!(values.iter().any(|v| *v < 0.04) && values.iter().any(|v| *v > 0.3));
+
+    // 아래가 0 이면 균등.
+    let from_zero = with_friction(Some((0.0, 0.4)));
+    assert!((1..=100).all(|s| (0.0..=0.4).contains(&from_zero.joint_friction_for(s).unwrap())));
+}
+
+#[test]
+fn bad_joint_friction_ranges_are_rejected() {
+    let bin = motions();
+    let task = Task::for_official_page(&bin, 12, JointGroup::Legs).unwrap();
+    let zeros = vec![0.0; task.dims()];
+    for bad in [
+        (-0.1, 0.2),
+        (0.4, 0.1),
+        (0.1, f64::NAN),
+        (f64::INFINITY, f64::INFINITY),
+        (0.1, 5.0),
+    ] {
+        let r = with_friction(Some(bad));
+        assert!(r.validate().is_err(), "{bad:?}");
+        assert!(evaluate(&model(), &bin, &task, &zeros, &[0], &r).is_err());
+        let config = LearnConfig {
+            randomization: r,
+            ..config(1)
+        };
+        assert!(learn_start(&model(), &bin, &config).is_err(), "{bad:?}");
+    }
+    assert!(with_friction(Some((0.0, 0.0))).validate().is_ok());
+}
+
+/// 모델에 든 값(0.03)으로 고정하면 아무것도 주지 않은 것과 비트 단위로 같고, 다른 값이면 결과가 달라진다.
+#[test]
+fn joint_friction_reaches_the_simulation() {
+    let bin = motions();
+    let task = Task::for_official_page(&bin, 12, JointGroup::Legs).unwrap();
+    let zeros = vec![0.0; task.dims()];
+    let run = |r: &Randomization| evaluate(&model(), &bin, &task, &zeros, &[0, 7], r).unwrap();
+    let plain = run(&randomization());
+    let same = run(&with_friction(Some((0.03, 0.03))));
+    assert_eq!(plain, same);
+    let stiff = run(&with_friction(Some((0.4, 0.4))));
+    assert_ne!(plain.runs[0].max_tilt_deg, stiff.runs[0].max_tilt_deg);
+    assert_ne!(plain.runs[1].max_tilt_deg, stiff.runs[1].max_tilt_deg);
+    // 범위: 기준 모델(씨앗 0)은 아래 끝이라 그대로고, 흔든 모델은 달라진다.
+    let ranged = run(&with_friction(Some((0.03, 0.4))));
+    assert_eq!(plain.runs[0], ranged.runs[0]);
+    assert_ne!(plain.runs[1].max_tilt_deg, ranged.runs[1].max_tilt_deg);
+}
+
+/// 학습 상태가 마찰 범위를 들고 다닌다. 이 칸이 없던 때의 상태도 그대로 이어 돌 수 있다.
+#[test]
+fn learning_state_carries_the_joint_friction_range() {
+    let start = |options: Value| {
+        call(&json!({
+            "kind":"learn_start","model":model(),"motions":motions_path(),"page":12,"group":"legs",
+            "max_offset_deg":6.0,"sigma_deg":1.5,"population":6,"train_seeds":1,"seed":3,
+            "options":options
+        }))
+    };
+    let step = |state: &str| {
+        call(&json!({
+            "kind":"learn_step","model":model(),"motions":motions_path(),"state":state
+        }))
+    };
+    let plain = start(json!({}));
+    let ranged = start(json!({"joint_friction_range":[0.03, 0.4]}));
+    let fixed = start(json!({"joint_friction":0.4}));
+    for v in [&plain, &ranged, &fixed] {
+        assert_eq!(v["ok"], true, "{v}");
+    }
+    let state_of =
+        |v: &Value| -> Value { serde_json::from_str(v["state"].as_str().unwrap()).unwrap() };
+    assert_eq!(state_of(&plain)["joint_friction"], Value::Null);
+    assert_eq!(state_of(&ranged)["joint_friction"], json!([0.03, 0.4]));
+    assert_eq!(state_of(&fixed)["joint_friction"], json!([0.4, 0.4]));
+    // 선별 세트에 흔든 모델이 있으니 기준 비용부터 다르다.
+    assert_ne!(plain["best_cost"], ranged["best_cost"]);
+    assert_ne!(plain["best_cost"], fixed["best_cost"]);
+
+    // 세대를 돌려도 범위가 남는다. 학습 모델도 그 범위에서 뽑으므로 세대 비용이 모델 값일 때와 다르다.
+    let after = step(ranged["state"].as_str().unwrap());
+    assert_eq!(after["ok"], true, "{after}");
+    let after_plain = step(plain["state"].as_str().unwrap());
+    assert_ne!(after["generation_mean"], after_plain["generation_mean"]);
+    assert_eq!(state_of(&after)["joint_friction"], json!([0.03, 0.4]));
+
+    // 옛 상태(칸 없음) = 모델 값.
+    let mut old = state_of(&plain);
+    old.as_object_mut().unwrap().remove("joint_friction");
+    let from_old = step(&old.to_string());
+    let from_new = step(plain["state"].as_str().unwrap());
+    assert_eq!(from_old["ok"], true, "{from_old}");
+    assert_eq!(from_old["best_cost"], from_new["best_cost"]);
+    assert_eq!(from_old["state"], from_new["state"]);
+
+    // 깨진 범위가 든 상태는 거부한다.
+    let mut broken = state_of(&ranged);
+    broken["joint_friction"] = json!([0.4, 0.1]);
+    assert_eq!(step(&broken.to_string())["ok"], false);
+}
+
+#[test]
+fn joint_friction_options_are_checked_per_request_kind() {
+    // 둘 다 주면 안 된다.
+    let both = call(&json!({
+        "kind":"learn_eval","model":model(),"motions":motions_path(),"page":12,"group":"legs",
+        "offsets_deg":[],"seeds":1,
+        "options":{"joint_friction":0.1,"joint_friction_range":[0.03,0.4]}
+    }));
+    assert_eq!(both["ok"], false, "{both}");
+    assert!(both["error"].as_str().unwrap().contains("하나만"), "{both}");
+    // 범위는 학습 요청에서만.
+    let motion = call(&json!({
+        "kind":"motion","model":model(),"motions":motions_path(),"start":"stand","pages":[9],
+        "options":{"joint_friction_range":[0.03,0.4]}
+    }));
+    assert_eq!(motion["ok"], false, "{motion}");
+    assert!(motion["error"].as_str().unwrap().contains("joint_friction"));
+    // 값 하나는 재생 요청에서도 된다.
+    let single = call(&json!({
+        "kind":"motion","model":model(),"motions":motions_path(),"start":"stand","pages":[9],
+        "options":{"joint_friction":0.4}
+    }));
+    assert_eq!(single["ok"], true, "{single}");
 }

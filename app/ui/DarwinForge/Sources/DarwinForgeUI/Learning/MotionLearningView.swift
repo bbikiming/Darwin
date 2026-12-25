@@ -230,7 +230,7 @@ struct MotionLearningSetupPanel: View {
                         stepper("세대당 후보", value: $controller.population, range: 8...32, step: 4,
                                 help: "한 세대에 시험해 보는 동작 수")
                         stepper("흔든 모델", value: $controller.trainSeeds, range: 2...12, step: 1,
-                                help: "마찰·서보 게인·질량·영점을 바꾼 모델 수. 세대마다 새로 뽑아요")
+                                help: "바닥 마찰·관절 마찰·서보 게인·질량·영점을 바꾼 모델 수. 세대마다 새로 뽑아요")
                         stepper("보정 한계", value: maxOffsetBinding, range: 2...15, step: 1, unit: "°",
                                 help: "키프레임 각도를 원본에서 이만큼까지만 바꿔요")
                     }

@@ -32,9 +32,17 @@ public struct MotionLearnConfig: Equatable, Sendable {
     public var trainSeeds: Int
     /// 난수 씨앗.
     public var seed: UInt64
+    /// 관절 마른 마찰(N·m)의 범위. 흔든 모델마다 이 안에서 값을 뽑는다. nil 이면 모델 값(0.03) 그대로.
+    public var jointFriction: ClosedRange<Double>?
+
+    /// 서보 감속기 마찰의 추정 범위. 식별하지 못한 값이고 결과를 좌우해서, 한 값에만 맞는 보정이
+    /// 나오지 않게 범위 전체에서 학습·검증한다(근거: models/op2/README.md 「액추에이터 값의 범위」).
+    public static let estimatedJointFriction: ClosedRange<Double> = 0.03...0.4
 
     public init(page: Int, group: MotionLearnGroup = .legs, maxOffsetDeg: Double = 8,
-                sigmaDeg: Double = 2, population: Int = 16, trainSeeds: Int = 6, seed: UInt64 = 1) {
+                sigmaDeg: Double = 2, population: Int = 16, trainSeeds: Int = 6, seed: UInt64 = 1,
+                jointFriction: ClosedRange<Double>? = MotionLearnConfig.estimatedJointFriction) {
+        self.jointFriction = jointFriction
         self.page = page
         self.group = group
         self.maxOffsetDeg = maxOffsetDeg
@@ -288,6 +296,7 @@ extension MotionSim {
             "population": config.population,
             "train_seeds": config.trainSeeds,
             "seed": config.seed,
+            "options": frictionOptions(config.jointFriction),
         ], as: MotionLearnStart.self)
     }
 
@@ -301,8 +310,16 @@ extension MotionSim {
         ], as: MotionLearnStep.self)
     }
 
+    /// 학습 요청의 options: 관절 마찰 범위만 싣는다.
+    private static func frictionOptions(_ range: ClosedRange<Double>?) -> [String: Any] {
+        guard let range else { return [:] }
+        return ["joint_friction_range": [range.lowerBound, range.upperBound]]
+    }
+
     /// 보정 하나를 학습에 쓰지 않은 흔든 모델 `seeds` 벌에서 굴려 본다(500 이하).
+    /// `jointFriction` 은 학습 때 쓴 것과 같은 범위를 준다.
     public static func learnEvaluate(page: Int, group: MotionLearnGroup, offsetsDeg: [Double], seeds: Int,
+                                     jointFriction: ClosedRange<Double>? = MotionLearnConfig.estimatedJointFriction,
                                      model: URL, motions: URL) throws -> MotionLearnEvaluation {
         try call([
             "kind": "learn_eval",
@@ -312,11 +329,15 @@ extension MotionSim {
             "group": group.rawValue,
             "offsets_deg": offsetsDeg,
             "seeds": seeds,
+            "options": frictionOptions(jointFriction),
         ], as: MotionLearnEvaluation.self)
     }
 
     /// 쪽 하나를 그 맥락에서 재생하며 화면 재생용 기록을 받는다. `offsetsDeg` 가 nil 이면 기준 동작.
+    /// 재생은 기준 모델에서 한다. 학습의 기준 모델은 마찰 범위의 아래 끝을 쓰므로, `jointFriction` 에
+    /// 학습 때의 범위를 주면 화면이 학습이 점수를 매긴 것과 같은 조건이 된다.
     public static func trajectory(page: Int, group: MotionLearnGroup, offsetsDeg: [Double]?,
+                                  jointFriction: ClosedRange<Double>? = nil,
                                   model: URL, motions: URL) throws -> MotionSimTrajectory {
         var request: [String: Any] = [
             "kind": "trajectory",
@@ -327,6 +348,7 @@ extension MotionSim {
             "every_ticks": 4,
         ]
         if let offsetsDeg { request["offsets_deg"] = offsetsDeg }
+        if let jointFriction { request["options"] = ["joint_friction": jointFriction.lowerBound] }
         return try call(request, as: MotionSimTrajectory.self)
     }
 }

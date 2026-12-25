@@ -124,6 +124,13 @@ pub enum SimCmd {
         /// 학습에 쓰지 않은 흔든 모델로 전후를 비교하는 횟수.
         #[arg(long, default_value_t = 40)]
         validate: usize,
+        /// 학습할 때의 관절 마른 마찰(N·m): 값 하나, `아래,위` 범위(흔든 모델마다 그 안에서 뽑는다),
+        /// 또는 `model`(모델 값 0.03 그대로). 식별하지 못한 값이라 기본은 추정 범위 전체다.
+        #[arg(long, value_name = "N·m[,N·m]|model")]
+        joint_friction: Option<String>,
+        /// 검증을 이 관절 마찰 값들에서 각각 되풀이한다(쉼표로 구분). 학습한 보정이 마찰이 달라도 통하는지 본다.
+        #[arg(long, value_name = "N·m,…", value_delimiter = ',')]
+        validate_frictions: Vec<f64>,
         #[command(flatten)]
         files: Files,
     },
@@ -292,6 +299,8 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
             sigma,
             seed,
             validate,
+            joint_friction,
+            validate_frictions,
             files,
         } => {
             use forge_core::sim::learn::{
@@ -300,10 +309,39 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
             let bin = read_motions(&files)?;
             let group = JointGroup::parse(&group)
                 .with_context(|| format!("group 은 arms / legs / all 중 하나다: {group}"))?;
-            let randomization = Randomization {
-                factors: PerturbFactors::ALL,
-                offset_deg: 2.9,
+            let joint_friction = match joint_friction.as_deref() {
+                None => Some(forge_core::sim::learn::ESTIMATED_JOINT_FRICTION),
+                Some("model") => None,
+                Some(text) => {
+                    let values: Vec<f64> = text
+                        .split(',')
+                        .map(|v| v.trim().parse::<f64>())
+                        .collect::<Result<_, _>>()
+                        .with_context(|| format!("--joint-friction 을 읽지 못했다: {text}"))?;
+                    match values[..] {
+                        [value] => Some((value, value)),
+                        [lo, hi] => Some((lo, hi)),
+                        _ => bail!("--joint-friction 은 값 하나 또는 `아래,위` 다: {text}"),
+                    }
+                }
             };
+            let randomization = Randomization {
+                joint_friction,
+                ..Randomization::new(PerturbFactors::ALL, 2.9)
+            };
+            // 검증 조건은 학습을 다 돌린 뒤에야 쓰인다 — 잘못된 값은 돌리기 전에 알린다.
+            randomization.validate()?;
+            for friction in &validate_frictions {
+                Randomization {
+                    joint_friction: Some((*friction, *friction)),
+                    ..randomization
+                }
+                .validate()
+                .with_context(|| format!("--validate-frictions {friction}"))?;
+            }
+            if validate == 0 && !validate_frictions.is_empty() {
+                bail!("--validate-frictions 는 --validate 가 1 이상일 때만 쓴다");
+            }
             let config = LearnConfig {
                 page,
                 group,
@@ -339,30 +377,51 @@ pub fn handle(cmd: SimCmd) -> Result<()> {
             if validate > 0 {
                 let seeds: Vec<u64> = (0..validate as u64).map(|k| 5000 + k).collect();
                 let zeros = vec![0.0; task.dims()];
-                let before = evaluate(&files.model, &bin, &task, &zeros, &seeds, &randomization)?;
-                let after = evaluate(
-                    &files.model,
-                    &bin,
-                    &task,
-                    &state.best_offsets,
-                    &seeds,
-                    &randomization,
-                )?;
                 let mean =
                     |e: &forge_core::sim::learn::Evaluation,
                      f: fn(&forge_core::sim::learn::RunScore) -> f64| {
                         e.runs.iter().map(f).sum::<f64>() / e.runs.len() as f64
                     };
+                // 학습 때와 같은 조건 하나, 그리고 고른 마찰 값마다 하나씩.
+                let mut conditions = vec![("학습 때와 같은 조건".to_string(), randomization)];
+                for friction in &validate_frictions {
+                    conditions.push((
+                        format!("관절 마찰 {friction} N·m"),
+                        Randomization {
+                            joint_friction: Some((*friction, *friction)),
+                            ..randomization
+                        },
+                    ));
+                }
+                match joint_friction {
+                    None => println!("관절 마찰: 모델 값 그대로"),
+                    Some((lo, hi)) if lo == hi => println!("관절 마찰: {lo} N·m 고정"),
+                    Some((lo, hi)) => {
+                        println!("관절 마찰: 흔든 모델마다 {lo} ~ {hi} N·m 에서 뽑음")
+                    }
+                }
                 println!("검증(학습에 쓰지 않은 흔든 모델 {validate}벌)");
-                for (label, e) in [("기준", &before), ("학습", &after)] {
-                    println!(
-                        "  {label}: 통과 {}/{}  토크한계 {:.2}초  최대기울기 {:.1}°  최대토크 {:.2} N·m",
-                        e.passed(),
-                        e.runs.len(),
-                        mean(e, |r| r.saturated_seconds),
-                        mean(e, |r| r.max_tilt_deg),
-                        mean(e, |r| r.max_torque),
-                    );
+                for (name, condition) in &conditions {
+                    let before = evaluate(&files.model, &bin, &task, &zeros, &seeds, condition)?;
+                    let after = evaluate(
+                        &files.model,
+                        &bin,
+                        &task,
+                        &state.best_offsets,
+                        &seeds,
+                        condition,
+                    )?;
+                    println!(" [{name}]");
+                    for (label, e) in [("기준", &before), ("학습", &after)] {
+                        println!(
+                            "  {label}: 통과 {}/{}  토크한계 {:.2}초  최대기울기 {:.1}°  최대토크 {:.2} N·m",
+                            e.passed(),
+                            e.runs.len(),
+                            mean(e, |r| r.saturated_seconds),
+                            mean(e, |r| r.max_tilt_deg),
+                            mean(e, |r| r.max_torque),
+                        );
+                    }
                 }
             }
             let largest = state
