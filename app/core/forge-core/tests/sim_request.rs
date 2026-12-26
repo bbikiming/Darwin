@@ -103,6 +103,12 @@ fn sweep_and_fuzz_and_version() {
         (json!(22), json!(22), json!(0))
     );
     assert_eq!(v["scenarios"].as_array().unwrap().len(), 22);
+    // 기준 모델 한 번씩은 표본이 아니라 구간을 내지 않는다.
+    assert!(v["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s.get("pass_ci95").is_none()));
     let v = call(
         &json!({"kind":"sweep","model":model(),"motions":motions(),"seeds":2,"options":{"perturb":"g"}}),
     );
@@ -110,6 +116,14 @@ fn sweep_and_fuzz_and_version() {
         (v["total"].clone(), v["runs_per_scenario"].clone()),
         (json!(44), json!(2))
     );
+    // 흔든 모델 둘 이상이면 시나리오마다 통과율의 95% 구간이 붙는다. 합계에는 붙지 않는다.
+    assert!(v.get("pass_ci95").is_none());
+    for scenario in v["scenarios"].as_array().unwrap() {
+        let interval = scenario["pass_ci95"].as_array().expect("구간");
+        let (lo, hi) = (interval[0].as_f64().unwrap(), interval[1].as_f64().unwrap());
+        let rate = scenario["passed"].as_f64().unwrap() / scenario["runs"].as_f64().unwrap();
+        assert!(interval.len() == 2 && 0.0 <= lo && lo <= rate && rate <= hi && hi <= 1.0);
+    }
     let v = call(&json!({"kind":"fuzz","model":model(),"seconds":2.0}));
     assert_eq!(
         (v["ok"].clone(), v["passed"].clone()),

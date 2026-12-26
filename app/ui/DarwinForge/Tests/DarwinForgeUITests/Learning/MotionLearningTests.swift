@@ -13,9 +13,28 @@ final class MotionLearningTests: XCTestCase {
     private nonisolated static let task = MotionLearnTask(page: 12, start: "stand", pages: [9, 12], steps: 2,
                                               joints: [7, 8], dims: 4, inReferenceSet: true)
 
-    private nonisolated static func evaluation(passed: Int, total: Int = 60, tilt: Double = 30) -> MotionLearnEvaluation {
+    private nonisolated static func evaluation(passed: Int, total: Int = 100, tilt: Double = 30) -> MotionLearnEvaluation {
         MotionLearnEvaluation(cost: 50, total: total, passed: passed, meanSaturatedSeconds: 0.5,
                               meanMaxTiltDeg: tilt, meanMaxTorque: 2)
+    }
+
+    /// 전후 통과 수에 맞춘 짝 표. `improved`·`worsened` 를 주지 않으면 한쪽으로만 갈린 것으로 본다.
+    private nonisolated static func paired(before: Int, after: Int, total: Int = 100, improved: Int? = nil,
+                                           worsened: Int? = nil, verdict: MotionLearnPaired.Verdict,
+                                           pText: String = "p=0.02") -> MotionLearnPaired {
+        let improved = improved ?? max(after - before, 0)
+        let worsened = worsened ?? max(before - after, 0)
+        return MotionLearnPaired(total: total, bothPassed: before - worsened, improved: improved,
+                                 worsened: worsened, bothFailed: total - before - improved,
+                                 pValue: 0.02, pText: pText, verdict: verdict)
+    }
+
+    private nonisolated static func validation(before: Int, after: Int, improved: Int, worsened: Int,
+                                               verdict: MotionLearnPaired.Verdict)
+        -> MotionLearningController.Validation {
+        .init(before: evaluation(passed: before), after: evaluation(passed: after),
+              paired: paired(before: before, after: after, improved: improved, worsened: worsened,
+                             verdict: verdict))
     }
 
     private nonisolated static func frame(_ i: Int, marker: Double = 0) -> MotionSimFrame {
@@ -51,9 +70,12 @@ final class MotionLearningTests: XCTestCase {
                 return Self.step(generation, improved: improveAt.contains(generation),
                                  best: improveAt.contains(generation) ? 40 : 100)
             },
-            evaluate: { _, offsets, seeds, _ in
+            compare: { _, offsets, seeds, _ in
                 XCTAssertEqual(seeds, MotionLearningController.validationSeeds)
-                return offsets.allSatisfy { $0 == 0 } ? Self.evaluation(passed: 44) : Self.evaluation(passed: after, tilt: 20)
+                XCTAssertEqual(offsets, [1, -2, 3, 0.5], "원본은 엔진이 같이 굴린다 — 보정만 넘긴다")
+                return MotionLearnComparison(before: Self.evaluation(passed: 44),
+                                             after: Self.evaluation(passed: after, tilt: 20),
+                                             paired: Self.paired(before: 44, after: after, verdict: .better))
             },
             trajectory: { _, offsets, _ in Self.trajectory(marker: offsets == nil ? 0 : 7) })
     }
@@ -92,7 +114,17 @@ final class MotionLearningTests: XCTestCase {
         XCTAssertEqual(controller.track, .learned, "나아지면 학습 결과로 넘어가 보여 준다")
         XCTAssertEqual(controller.validation?.before.passed, 44)
         XCTAssertEqual(controller.validation?.after.passed, 58)
+        XCTAssertEqual(controller.validation?.paired, Self.paired(before: 44, after: 58, verdict: .better))
         XCTAssertEqual(controller.progress, 1)
+    }
+
+    /// 검증은 흩은 씨앗 100벌이다 — 명령줄의 기본과 같다. 연속 번호 60벌은 격자 위의 표본이었다.
+    /// 여기서는 상수만 고정한다. `scattered` 가 요청의 `seed_scheme` 까지 가서 다른 모델을 고르는 것은
+    /// ForgeCoreTests 의 `learnCompare` 시험이 실제 엔진으로 확인한다. `MotionLearningBackend.live` 의
+    /// `compare` 가 이 상수를 넘기는 한 줄은 어느 시험도 타지 않는다(이 묶음은 가짜 백엔드만 쓴다).
+    func testValidationUsesAHundredScatteredModels() {
+        XCTAssertEqual(MotionLearningController.validationSeeds, 100)
+        XCTAssertTrue(MotionLearningController.validationScattered)
     }
 
     func testNoImprovementSkipsValidation() async throws {
@@ -159,7 +191,7 @@ final class MotionLearningTests: XCTestCase {
                                                   backend: MotionLearningBackend(
                                                     start: { _, _ in throw MotionSimError.failed("안 씀") },
                                                     step: { _, _ in throw MotionSimError.failed("안 씀") },
-                                                    evaluate: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
+                                                    compare: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
                                                     trajectory: { config, _, _ in
                                                         Self.trajectory(marker: Double(config.page)) }))
         controller.select(MotionLearningTarget.all[1])
@@ -179,7 +211,7 @@ final class MotionLearningTests: XCTestCase {
         MotionLearningBackend(
             start: { _, _ in throw MotionSimError.failed("안 씀") },
             step: { _, _ in throw MotionSimError.failed("안 씀") },
-            evaluate: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
+            compare: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
             trajectory: { _, _, _ in Self.trajectory(marker: 1) },
             script: { markdown, _ in
                 if let fail { throw MotionSimError.failed(fail) }
@@ -272,7 +304,7 @@ final class MotionLearningTests: XCTestCase {
                                                   backend: MotionLearningBackend(
                                                     start: { _, _ in throw MotionSimError.failed("안 씀") },
                                                     step: { _, _ in throw MotionSimError.failed("안 씀") },
-                                                    evaluate: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
+                                                    compare: { _, _, _, _ in throw MotionSimError.failed("안 씀") },
                                                     trajectory: { _, _, _ in Self.trajectory() },
                                                     script: { _, _ in XCTFail("엔진을 부르면 안 된다"); throw CancellationError() }))
         controller.loadScript("  \n ")
@@ -434,17 +466,49 @@ final class MotionLearningTests: XCTestCase {
     // MARK: 문장·그래프·재생
 
     func testStatusSentences() {
-        let validation = MotionLearningController.Validation(before: Self.evaluation(passed: 44),
-                                                             after: Self.evaluation(passed: 58))
-        let better = MotionLearningResultPanel.status(phase: .finished(stoppedEarly: false), history: [], validation: validation)
+        // 문장은 통과 수의 대소가 아니라 같은 모델끼리 짝지은 판정으로 갈린다.
+        func finished(_ validation: MotionLearningController.Validation, stoppedEarly: Bool = false)
+            -> (title: String, detail: String) {
+            MotionLearningResultPanel.status(phase: .finished(stoppedEarly: stoppedEarly), history: [],
+                                             validation: validation)
+        }
+        let better = finished(Self.validation(before: 44, after: 58, improved: 16, worsened: 2, verdict: .better))
         XCTAssertEqual(better.title, "끝남")
         XCTAssertTrue(better.detail.contains("44 → 58"))
+        XCTAssertTrue(better.detail.contains("늘었어요"))
+        XCTAssertTrue(better.detail.contains("나아진 것 16벌"))
+        XCTAssertTrue(better.detail.contains("나빠진 것 2벌"))
 
-        let worse = MotionLearningResultPanel.status(
-            phase: .finished(stoppedEarly: true), history: [],
-            validation: .init(before: Self.evaluation(passed: 50), after: Self.evaluation(passed: 41)))
+        let worse = finished(Self.validation(before: 50, after: 41, improved: 1, worsened: 10, verdict: .worse),
+                             stoppedEarly: true)
         XCTAssertEqual(worse.title, "멈춤")
+        XCTAssertTrue(worse.detail.contains("50 → 41"))
         XCTAssertTrue(worse.detail.contains("쓰지 않는 편"))
+
+        // 통과 수가 늘었어도 우연과 구분되지 않으면 늘었다고 하지 않는다.
+        let unclearUp = finished(Self.validation(before: 53, after: 56, improved: 7, worsened: 4, verdict: .unclear))
+        XCTAssertTrue(unclearUp.detail.contains("53 → 56"))
+        XCTAssertTrue(unclearUp.detail.contains("우연과 구분되지 않아요"))
+        XCTAssertTrue(unclearUp.detail.contains("나아진 것 7벌, 나빠진 것 4벌"))
+        XCTAssertFalse(unclearUp.detail.contains("늘었어요"))
+        XCTAssertFalse(unclearUp.detail.contains("쓰지 않는 편"))
+
+        // 줄었으면 구분되지 않아도 권하지 않는다 — 나아졌다는 근거가 없다.
+        let unclearDown = finished(Self.validation(before: 53, after: 49, improved: 3, worsened: 7, verdict: .unclear))
+        XCTAssertTrue(unclearDown.detail.contains("53 → 49"))
+        XCTAssertTrue(unclearDown.detail.contains("우연과 구분되지 않지만"))
+        XCTAssertTrue(unclearDown.detail.contains("쓰지 않는 편"))
+
+        let same = finished(Self.validation(before: 50, after: 50, improved: 4, worsened: 4, verdict: .unclear))
+        XCTAssertEqual(same.detail, "서서 끝난 수는 50/100 로 같아요. 아래 지표에서 차이를 확인하세요.")
+
+        XCTAssertEqual(MotionLearningResultPanel.percentRange(0.813687035...0.937458036), "81~94%")
+        XCTAssertEqual(MotionLearningResultPanel.percentRange(0.8388...1), "84~100%")
+        XCTAssertEqual(
+            MotionLearningResultPanel.pairedLine(
+                MotionLearnPaired(total: 100, bothPassed: 75, improved: 6, worsened: 14, bothFailed: 5,
+                                  pValue: 0.11531829833984375, pText: "p=0.12", verdict: .unclear)),
+            "같은 모델끼리: 나아짐 6 · 나빠짐 14 · 그대로 80 (p=0.12)")
 
         let none = MotionLearningResultPanel.status(phase: .finished(stoppedEarly: false), history: [], validation: nil)
         XCTAssertTrue(none.detail.contains("찾지 못했어요"))
@@ -455,6 +519,399 @@ final class MotionLearningTests: XCTestCase {
         XCTAssertTrue(learning.detail.contains("1번"))
         XCTAssertTrue(MotionLearningResultPanel.caveat.contains("실제 로봇"))
         XCTAssertEqual(MotionLearningResultPanel.contextLabel(Self.task), "선 자세 → 9 → 12번")
+    }
+
+    /// 확인 세트의 진행 줄: 확인을 켜지 않았으면 없고, 켰으면 다시 겨룬 횟수와 마지막 결과를 적는다.
+    func testConfirmLine() {
+        func step(_ generation: Int, confirm: MotionLearnConfirm?) -> MotionLearnStep {
+            MotionLearnStep(generation: generation, centerCost: 50, bestCost: 40, baselineCost: 100,
+                            improved: confirm?.accepted == true, sigma: 2, passRate: 0.8,
+                            bestOffsetsDeg: [], state: "s", confirm: confirm)
+        }
+        let plain = [Self.step(1, improved: false, best: 100), Self.step(2, improved: true, best: 40)]
+        XCTAssertNil(MotionLearningResultPanel.confirmLine(baseline: nil, history: plain))
+
+        let baseline = MotionLearnConfirm(cost: 250, passed: 86, total: 100)
+        XCTAssertEqual(MotionLearningResultPanel.confirmLine(baseline: baseline, history: []),
+                       "확인 세트 100벌: 원본 86벌 통과 · 아직 다시 겨룬 결과가 없어요")
+        XCTAssertEqual(MotionLearningResultPanel.confirmLine(baseline: baseline, history: plain),
+                       "확인 세트 100벌: 원본 86벌 통과 · 아직 다시 겨룬 결과가 없어요")
+        let history = [
+            step(1, confirm: nil),
+            step(2, confirm: MotionLearnConfirm(cost: 200, passed: 91, total: 100, accepted: true)),
+            step(3, confirm: MotionLearnConfirm(cost: 400, passed: 81, total: 100, accepted: false)),
+        ]
+        XCTAssertEqual(MotionLearningResultPanel.confirmLine(baseline: baseline, history: history),
+                       "확인 세트 100벌: 원본 86벌 통과 · 다시 겨룬 2번 중 1번 채택(마지막 81/100 기각)")
+        XCTAssertEqual(MotionLearningResultPanel.confirmLine(baseline: baseline, history: Array(history.prefix(2))),
+                       "확인 세트 100벌: 원본 86벌 통과 · 다시 겨룬 1번 중 1번 채택(마지막 91/100 채택)")
+    }
+
+    /// 화면의 학습은 확인 세트 100벌을 켠다(기본). 엔진이 준 기준 점수는 그대로 실어 둔다.
+    func testScreenConfirmsByDefaultAndCarriesTheScore() async throws {
+        let confirm = MotionLearnConfirm(cost: 250, passed: 86, total: 100)
+        var fake = backend()
+        fake.start = { config, _ in
+            XCTAssertEqual(config.confirmSeeds, 100)
+            return MotionLearnStart(task: Self.task, baseline: Self.evaluation(passed: 10, total: 13),
+                                    bestCost: 100, state: "s0", confirm: confirm)
+        }
+        let assets = self.assets
+        let controller = MotionLearningController(available: true, assets: { assets }, backend: fake)
+        XCTAssertEqual(controller.config.confirmSeeds, 100)
+        controller.generations = 2
+        controller.start()
+        try await wait(controller, until: finished)
+        XCTAssertEqual(controller.baselineConfirm, confirm)
+        controller.select(MotionLearningTarget.all[1])
+        XCTAssertNil(controller.baselineConfirm, "동작을 바꾸면 지난 결과와 함께 지운다")
+    }
+
+    // MARK: 거울 전이
+
+    /// 여러 스레드에서 부르는 가짜 엔진이 받은 것을 적어 두는 상자.
+    private final class Calls<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [Value] = []
+        func add(_ value: Value) { lock.lock(); stored.append(value); lock.unlock() }
+        var values: [Value] { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    private nonisolated static func mirror(from: Int = 12, to: Int = 13, exact: Bool = true,
+                                           before: Int = 60, after: Int = 80,
+                                           verdict: MotionLearnPaired.Verdict = .better) -> MotionLearnMirror {
+        let residual = MotionMirrorResidual(cells: 84, maxRaw: exact ? 6 : 75, rmsDeg: exact ? 0.48 : 1.51,
+                                            otherMaxRaw: 76, exact: exact)
+        let partner = MotionLearnTask(page: to, start: "stand", pages: [9, to], steps: 2, joints: [7, 8],
+                                      dims: 4, inReferenceSet: true)
+        guard exact else {
+            return MotionLearnMirror(fromPage: from, page: to, task: partner, residual: residual,
+                                     before: evaluation(passed: before))
+        }
+        return MotionLearnMirror(fromPage: from, page: to, task: partner, residual: residual,
+                                 offsetsDeg: [2, -1, -0.5, -3], before: evaluation(passed: before),
+                                 after: evaluation(passed: after),
+                                 paired: paired(before: before, after: after, verdict: verdict))
+    }
+
+    /// 가짜 엔진이 받은 짝 쪽 요청 하나: 설정과 벌 수(0 이면 거울상인지만 묻는 요청).
+    private struct MirrorCall: Sendable {
+        let config: MotionLearnConfig
+        let seeds: Int
+    }
+
+    /// 짝 쪽 비교를 세는 가짜 엔진. 고른 동작은 `page`, 자기 쪽 판정은 `own` 이다.
+    /// 벌 수 0 으로 물으면 실제 엔진처럼 `result` 에서 전후 비교를 뺀 것(차이와 옮긴 보정)만 돌려준다.
+    private func mirrorBackend(page: Int = 12, own: MotionLearnPaired.Verdict = .better,
+                               calls: Calls<MirrorCall>,
+                               result: @escaping @Sendable () throws -> MotionLearnMirror = { mirror() })
+        -> MotionLearningBackend {
+        var fake = backend()
+        fake.start = { _, _ in
+            MotionLearnStart(task: Self.task, baseline: Self.evaluation(passed: 10, total: 13),
+                             bestCost: 100, state: "s0")
+        }
+        fake.compare = { _, _, _, _ in
+            let after = own == .worse ? 30 : 58
+            return MotionLearnComparison(before: Self.evaluation(passed: 44), after: Self.evaluation(passed: after),
+                                         paired: Self.paired(before: 44, after: after, verdict: own))
+        }
+        fake.mirror = { config, offsets, seeds, _ in
+            XCTAssertEqual(config.page, page)
+            XCTAssertEqual(offsets, [1, -2, 3, 0.5], "학습한 쪽의 보정을 그대로 넘긴다 — 옮기는 것은 엔진이다")
+            XCTAssertTrue([0, MotionLearningController.validationSeeds].contains(seeds), "\(seeds)")
+            calls.add(MirrorCall(config: config, seeds: seeds))
+            let full = try result()
+            guard seeds == 0 else { return full }
+            return MotionLearnMirror(fromPage: full.fromPage, page: full.page, task: full.task,
+                                     residual: full.residual, offsetsDeg: full.offsetsDeg)
+        }
+        return fake
+    }
+
+    private func learned(_ target: MotionLearningTarget, backend: MotionLearningBackend) async throws
+        -> MotionLearningController {
+        let assets = self.assets
+        let controller = MotionLearningController(available: true, assets: { assets }, backend: backend)
+        controller.target = target
+        controller.generations = 3
+        controller.start()
+        try await wait(controller, until: finished)
+        return controller
+    }
+
+    func testMirrorPagesAreTheLegPairs() {
+        let pairs = MotionLearningTarget.all.map { [$0.page, $0.mirrorPage ?? 0] }
+        XCTAssertEqual(pairs, [[12, 13], [13, 12], [70, 71], [71, 70], [15, 0], [16, 0], [10, 0], [11, 0]])
+        XCTAssertNil(MotionLearningTarget(page: 70, title: "", detail: "", group: .all).mirrorPage,
+                     "다리만 바꾸는 과제에서만 옮긴다")
+        XCTAssertTrue(MotionLearningController.Phase.mirrorValidating.isBusy)
+    }
+
+    /// 짝이 있는 동작은 자기 쪽 전후 비교 뒤에 짝 쪽 비교를 한 번 한다: 먼저 굴리지 않고 거울상인지 묻고(벌 수 0),
+    /// 거울상이면 굴린다. 고른 배율도 같이 넘긴다.
+    func testMirrorRunsOnceAfterValidation() async throws {
+        let calls = Calls<MirrorCall>()
+        let controller = try await learned(MotionLearningTarget.all[0], backend: mirrorBackend(calls: calls))
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(calls.values.map(\.seeds), [0, MotionLearningController.validationSeeds])
+        XCTAssertEqual(calls.values.map(\.config.timePct), [100, 100])
+        XCTAssertEqual(controller.mirrorValidation, Self.mirror())
+        XCTAssertNil(controller.mirrorError)
+        XCTAssertFalse(controller.mirrorSkippedAsWorse)
+        XCTAssertEqual(controller.validation?.after.passed, 58)
+        controller.select(MotionLearningTarget.all[2])
+        XCTAssertNil(controller.mirrorValidation, "동작을 바꾸면 지난 결과와 함께 지운다")
+
+        // 학습이 재생 시간 배율을 골랐으면 짝 쪽도 그 배율로 잰다.
+        let timedCalls = Calls<MirrorCall>()
+        var timed = mirrorBackend(calls: timedCalls)
+        timed.start = { _, _ in
+            MotionLearnStart(task: Self.task, baseline: Self.evaluation(passed: 10, total: 13),
+                             bestCost: 100, state: "s0", time: Self.time(pct: 70))
+        }
+        _ = try await learned(MotionLearningTarget.all[0], backend: timed)
+        XCTAssertEqual(timedCalls.values.map(\.config.timePct), [70, 70])
+    }
+
+    /// 거울상이 아닌 쌍(킥)에서는 차이만 묻고 짝 동작을 굴리지 않는다 — 쓰지 않을 원본 100벌을 돌리지 않는다.
+    func testMirrorDoesNotRollAnInexactPair() async throws {
+        let calls = Calls<MirrorCall>()
+        let kick = mirrorBackend(calls: calls) { Self.mirror(exact: false) }
+        let controller = try await learned(MotionLearningTarget.all[0], backend: kick)
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(calls.values.map(\.seeds), [0])
+        let mirror = try XCTUnwrap(controller.mirrorValidation)
+        XCTAssertFalse(mirror.residual.exact)
+        XCTAssertNil(mirror.before)
+        XCTAssertNil(mirror.comparison)
+        XCTAssertNil(controller.mirrorError)
+        XCTAssertFalse(controller.mirrorSkippedAsWorse)
+    }
+
+    /// 자기 쪽에서 나빠진 보정은 옮기지 않고, 옮기지 않았다는 것을 알린다. 구분되지 않는 보정은 옮겨서 잰다.
+    func testMirrorIsSkippedWhenTheOwnResultIsWorse() async throws {
+        let worse = Calls<MirrorCall>()
+        let rejected = try await learned(MotionLearningTarget.all[0], backend: mirrorBackend(own: .worse, calls: worse))
+        XCTAssertEqual(rejected.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(rejected.validation?.paired.verdict, .worse)
+        XCTAssertTrue(worse.values.isEmpty)
+        XCTAssertNil(rejected.mirrorValidation)
+        XCTAssertNil(rejected.mirrorError)
+        XCTAssertTrue(rejected.mirrorSkippedAsWorse)
+        rejected.select(MotionLearningTarget.all[2])
+        XCTAssertFalse(rejected.mirrorSkippedAsWorse, "동작을 바꾸면 지난 결과와 함께 지운다")
+
+        let unclear = Calls<MirrorCall>()
+        let moved = try await learned(MotionLearningTarget.all[0],
+                                      backend: mirrorBackend(own: .unclear, calls: unclear))
+        XCTAssertEqual(unclear.values.map(\.seeds), [0, MotionLearningController.validationSeeds])
+        XCTAssertFalse(moved.mirrorSkippedAsWorse)
+    }
+
+    /// 짝이 없는 동작(앉기 15번)에서는 부르지 않는다.
+    func testMirrorIsSkippedWithoutAPartner() async throws {
+        let calls = Calls<MirrorCall>()
+        let sit = try XCTUnwrap(MotionLearningTarget.all.first { $0.page == 15 })
+        let controller = try await learned(sit, backend: mirrorBackend(page: 15, calls: calls))
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertNotNil(controller.validation)
+        XCTAssertTrue(calls.values.isEmpty)
+        XCTAssertNil(controller.mirrorValidation)
+        XCTAssertNil(controller.mirrorError)
+        XCTAssertFalse(controller.mirrorSkippedAsWorse)
+
+        // 짝이 없는 동작은 자기 쪽에서 나빠져도 짝 이야기를 꺼내지 않는다.
+        let worse = try await learned(sit, backend: mirrorBackend(page: 15, own: .worse, calls: calls))
+        XCTAssertEqual(worse.validation?.paired.verdict, .worse)
+        XCTAssertFalse(worse.mirrorSkippedAsWorse)
+        XCTAssertTrue(calls.values.isEmpty)
+    }
+
+    /// 짝 쪽에서 재지 못해도 이미 나온 자기 쪽 결과는 그대로다 — 실패는 문장으로만 남는다.
+    /// 연결하지 않은 백엔드(기본값)도 같은 길로 간다.
+    func testMirrorFailureKeepsTheOwnResult() async throws {
+        let calls = Calls<MirrorCall>()
+        let failing = mirrorBackend(calls: calls) { throw MotionSimError.failed("짝 쪽을 읽지 못했다") }
+        let controller = try await learned(MotionLearningTarget.all[0], backend: failing)
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(controller.validation?.after.passed, 58)
+        XCTAssertNil(controller.mirrorValidation)
+        XCTAssertTrue(try XCTUnwrap(controller.mirrorError).contains("짝 쪽을 읽지 못했다"))
+
+        let unconnected = try await learned(MotionLearningTarget.all[0], backend: backend())
+        XCTAssertEqual(unconnected.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(unconnected.validation?.after.passed, 58)
+        XCTAssertTrue(try XCTUnwrap(unconnected.mirrorError).contains("연결되지 않았다"))
+    }
+
+    /// 짝 쪽을 재는 동안 화면을 떠나면 늦게 온 결과는 버린다.
+    func testCancelDropsALateMirrorResult() async throws {
+        let calls = Calls<MirrorCall>()
+        let slow = mirrorBackend(calls: calls) {
+            Thread.sleep(forTimeInterval: 0.15)
+            return Self.mirror()
+        }
+        let assets = self.assets
+        let controller = MotionLearningController(available: true, assets: { assets }, backend: slow)
+        controller.generations = 3
+        controller.start()
+        try await wait(controller) { $0.phase == .mirrorValidating }
+        XCTAssertNotNil(controller.validation, "자기 쪽 결과는 짝 쪽을 재는 동안 이미 보인다")
+        controller.cancel()
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: true))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(calls.values.map(\.seeds), [0], "떠난 뒤에는 짝 동작을 굴리지 않는다")
+        XCTAssertNil(controller.mirrorValidation)
+        XCTAssertNil(controller.mirrorError)
+        XCTAssertNotNil(controller.validation)
+    }
+
+    func testMirrorSentences() {
+        typealias Panel = MotionLearningResultPanel
+        XCTAssertEqual(Panel.mirrorTitle(page: 71), "좌우 짝 동작에 옮기면 — 왼발 패스(71번)")
+        XCTAssertEqual(Panel.mirrorTitle(page: 12), "좌우 짝 동작에 옮기면 — 오른발 킥(12번)")
+        XCTAssertEqual(Panel.mirrorTitle(page: nil), "좌우 짝 동작에 옮기면")
+
+        XCTAssertEqual(Panel.mirrorSentence(Self.mirror(exact: false)),
+                       "두 동작이 거울상이 아니에요(다리 차이 최대 6.6°). 보정을 옮기지 않았어요.")
+        let better = Panel.mirrorSentence(Self.mirror(before: 60, after: 80, verdict: .better))
+        XCTAssertTrue(better.contains("60 → 80"))
+        XCTAssertTrue(better.contains("늘었어요"))
+        XCTAssertTrue(better.contains("나아진 것 20벌, 나빠진 것 0벌"))
+        let worse = Panel.mirrorSentence(Self.mirror(before: 60, after: 40, verdict: .worse))
+        XCTAssertTrue(worse.contains("60 → 40"))
+        XCTAssertTrue(worse.contains("쓰지 않는 편"))
+        let unclearUp = Panel.mirrorSentence(Self.mirror(before: 60, after: 63, verdict: .unclear))
+        XCTAssertTrue(unclearUp.contains("우연과 구분되지 않아요"))
+        XCTAssertFalse(unclearUp.contains("늘었어요"))
+        let unclearDown = Panel.mirrorSentence(Self.mirror(before: 60, after: 57, verdict: .unclear))
+        XCTAssertTrue(unclearDown.contains("쓰지 않는 편"))
+        XCTAssertTrue(Panel.mirrorSentence(Self.mirror(before: 60, after: 60, verdict: .unclear))
+            .hasSuffix("서서 끝난 수는 60/100 로 같아요."))
+        // 굴리지 않은 응답(seeds 0).
+        let idle = MotionLearnMirror(fromPage: 70, page: 71, task: Self.task,
+                                     residual: MotionMirrorResidual(cells: 84, maxRaw: 6, rmsDeg: 0.48,
+                                                                    otherMaxRaw: 76, exact: true),
+                                     offsetsDeg: [0])
+        XCTAssertTrue(Panel.mirrorSentence(idle).contains("아직 재지 않았어요"))
+
+        // 학습이 재생 시간 배율을 골랐으면 짝 동작의 "후"는 배율 + 옮긴 보정이다 — 문장이 둘을 같이 적는다.
+        XCTAssertTrue(better.hasPrefix("좌우를 뒤집어 옮긴 보정으로 "))
+        XCTAssertEqual(Panel.mirrorSentence(Self.mirror(), timePct: 100), Panel.mirrorSentence(Self.mirror()))
+        for verdict in [MotionLearnPaired.Verdict.better, .worse, .unclear] {
+            let timed = Panel.mirrorSentence(Self.mirror(before: 60, after: 70, verdict: verdict), timePct: 70)
+            XCTAssertTrue(timed.hasPrefix("재생 시간 배율과 옮긴 보정으로 "), timed)
+            XCTAssertFalse(timed.contains("좌우를 뒤집어 옮긴 보정으로"), timed)
+        }
+        // 거울상이 아니면 배율과 무관하게 같은 문장이다.
+        XCTAssertEqual(Panel.mirrorSentence(Self.mirror(exact: false), timePct: 70),
+                       Panel.mirrorSentence(Self.mirror(exact: false)))
+        XCTAssertEqual(Panel.mirrorSkippedSentence, "이 동작에서 나빠진 보정이라 좌우 짝 동작에 옮기지 않았어요.")
+
+        // 짝 쪽을 재는 동안에도 자기 쪽 판정 문장이 보인다.
+        let own = Self.validation(before: 44, after: 58, improved: 16, worsened: 2, verdict: .better)
+        let busy = Panel.status(phase: .mirrorValidating, history: [], validation: own)
+        XCTAssertEqual(busy.title, "좌우 짝 동작 비교 중")
+        XCTAssertEqual(busy.detail, Panel.verdictSentence(own))
+    }
+
+    // MARK: 재생 시간 배율
+
+    private nonisolated static func time(pct: Int) -> MotionLearnTime {
+        MotionLearnTime(pct: pct, timesBefore: [25, 9, 9], timesAfter: pct == 100 ? [25, 9, 9] : [18, 6, 6],
+                        scan: [
+                            .init(pct: 70, passed: 91, total: 100, improved: 27, worsened: 0, pValue: 1e-8,
+                                  clamped: false),
+                            .init(pct: 100, passed: 64, total: 100, improved: 0, worsened: 0, pValue: 1,
+                                  clamped: false),
+                            .init(pct: 300, passed: 0, total: 0, improved: 0, worsened: 0, pValue: 1,
+                                  clamped: true),
+                        ])
+    }
+
+    func testTimeLabelAndDetail() {
+        XCTAssertEqual(MotionLearningResultPanel.timeLabel(Self.time(pct: 70)), "×0.70 (원본보다 빠르게)")
+        XCTAssertEqual(MotionLearningResultPanel.timeLabel(Self.time(pct: 150)), "×1.50 (원본보다 느리게)")
+        XCTAssertEqual(MotionLearningResultPanel.timeLabel(Self.time(pct: 100)), "그대로")
+        XCTAssertEqual(MotionLearningResultPanel.timeDetail(Self.time(pct: 70)),
+                       "스텝 시간 25,9,9 → 18,6,6. 흔든 모델 100벌에서 서서 끝난 수가 64 → 91."
+                        + " 시뮬 안의 값이에요 — 서보가 못 따라가는 구간의 거동은 모델에 없어요.")
+        XCTAssertEqual(MotionLearningResultPanel.timeDetail(Self.time(pct: 100)),
+                       "배율 1개를 재 봤지만 원본보다 뚜렷이 많이 서는 것이 없어 시간은 바꾸지 않았어요.")
+    }
+
+    /// 재생 기록의 표지에 재생한 배율을 싣는 가짜 엔진: 관절값 = 2048 + 배율(%) (+ 0.5 면 보정도 넣은 것).
+    private func timedBackend(pct: Int?, improveAt: Set<Int>) -> MotionLearningBackend {
+        var fake = backend(improveAt: improveAt)
+        fake.start = { config, _ in
+            XCTAssertEqual(config.timeMode, .off, "화면의 설정은 시간 배율을 켜지 않는다")
+            XCTAssertEqual(config.timePct, 100)
+            return MotionLearnStart(task: Self.task, baseline: Self.evaluation(passed: 10, total: 13),
+                                    bestCost: 100, state: "s0", time: pct.map(Self.time(pct:)))
+        }
+        fake.trajectory = { config, offsets, _ in
+            Self.trajectory(marker: Double(config.timePct) + (offsets == nil ? 0 : 0.5))
+        }
+        fake.compare = { config, offsets, _, _ in
+            // 통과 수에 비교가 받은 배율을, 기울기에 보정 수를 실어 돌려준다.
+            MotionLearnComparison(before: Self.evaluation(passed: 44),
+                                  after: Self.evaluation(passed: config.timePct, tilt: Double(offsets.count)),
+                                  paired: Self.paired(before: 44, after: config.timePct, verdict: .better))
+        }
+        return fake
+    }
+
+    /// 학습이 재생 시간 배율을 골랐으면, 학습 결과의 재생과 전후 비교가 그 배율로 돈다. 원본 재생은 그대로다.
+    func testAdoptedTimeScaleIsPlayedAndCompared() async throws {
+        let assets = self.assets
+        let controller = MotionLearningController(available: true, assets: { assets },
+                                                  backend: timedBackend(pct: 70, improveAt: [2]))
+        controller.generations = 3
+        controller.start()
+        try await wait(controller, until: finished)
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(controller.learnedTime, Self.time(pct: 70))
+        XCTAssertEqual(controller.referenceTrajectory?.frames.first?.joints.first, 2048 + 100)
+        XCTAssertEqual(controller.learnedTrajectory?.frames.first?.joints.first, 2048 + 70.5)
+        XCTAssertEqual(controller.bestOffsets, [1, -2, 3, 0.5])
+        XCTAssertEqual(controller.validation?.after.passed, 70, "비교도 고른 배율로 한다")
+        controller.select(MotionLearningTarget.all[1])
+        XCTAssertNil(controller.learnedTime, "동작을 바꾸면 지난 결과와 함께 지운다")
+    }
+
+    /// 보정을 하나도 못 찾아도, 시간만 바꾼 동작을 보여 주고 원본과 견준다(보정 0).
+    func testAdoptedTimeScaleAloneIsStillValidated() async throws {
+        let assets = self.assets
+        let controller = MotionLearningController(available: true, assets: { assets },
+                                                  backend: timedBackend(pct: 70, improveAt: []))
+        controller.generations = 2
+        controller.start()
+        try await wait(controller, until: finished)
+        XCTAssertEqual(controller.phase, .finished(stoppedEarly: false))
+        XCTAssertEqual(controller.bestOffsets, [0, 0, 0, 0])
+        XCTAssertEqual(controller.learnedTrajectory?.frames.first?.joints.first, 2048 + 70)
+        XCTAssertEqual(controller.track, .learned)
+        XCTAssertEqual(controller.validation?.after.passed, 70)
+        XCTAssertEqual(controller.validation?.after.meanMaxTiltDeg, 4, "보정 0 을 과제의 변수 수만큼 넘긴다")
+    }
+
+    /// 배율을 훑었지만 원본을 그대로 둔 학습과, 시간 배율을 끈 학습은 예전과 똑같이 돈다.
+    func testKeptOrDisabledTimeScaleChangesNothing() async throws {
+        let assets = self.assets
+        for pct in [Int?.none, 100] {
+            let controller = MotionLearningController(available: true, assets: { assets },
+                                                      backend: timedBackend(pct: pct, improveAt: []))
+            XCTAssertEqual(controller.config.timeMode, .off)
+            controller.generations = 2
+            controller.start()
+            try await wait(controller, until: finished)
+            XCTAssertEqual(controller.learnedTime?.pct, pct)
+            XCTAssertEqual(controller.bestOffsets, [])
+            XCTAssertNil(controller.learnedTrajectory)
+            XCTAssertNil(controller.validation, "나아진 것이 없으면 비교하지 않는다")
+            XCTAssertEqual(controller.track, .reference)
+        }
     }
 
     func testChartNormalizationIsLogAndClamped() {

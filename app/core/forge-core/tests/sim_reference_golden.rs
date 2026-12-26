@@ -451,3 +451,119 @@ fn fatal_mujoco_error_becomes_an_error_value() {
     assert!(engine.forward().is_err());
     assert!(engine.reset().is_err());
 }
+
+// ───────────── 재생 시간 배율을 넣은 모션 파일 ─────────────
+
+const TIMESCALE_GOLDEN: &str = include_str!("data/op2_timescale_golden.txt");
+
+/// 기준값 파일의 한 건: `CASE <쪽> <배율 %> ; <시작 자세> <쪽들> ; <C 도구 옵션>` 줄과 그 뒤의 `GOLD` 줄들.
+struct TimescaleCase {
+    page: usize,
+    pct: u32,
+    start: StartPose,
+    pages: Vec<usize>,
+    options: String,
+    gold: Vec<Gold>,
+}
+
+fn timescale_cases() -> Vec<TimescaleCase> {
+    let mut out: Vec<TimescaleCase> = Vec::new();
+    for line in TIMESCALE_GOLDEN.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        match f.first().copied() {
+            Some("CASE") => {
+                let parts: Vec<&str> = line.split(';').collect();
+                assert_eq!(parts.len(), 3, "{line}");
+                let scenario: Vec<&str> = parts[1].split_whitespace().collect();
+                out.push(TimescaleCase {
+                    page: f[1].parse().expect("page"),
+                    pct: f[2].parse().expect("pct"),
+                    start: StartPose::parse(scenario[0]).expect("start"),
+                    pages: scenario[1..]
+                        .iter()
+                        .map(|p| p.parse().expect("page"))
+                        .collect(),
+                    options: parts[2].trim().to_string(),
+                    gold: Vec::new(),
+                });
+            }
+            Some("GOLD") => out
+                .last_mut()
+                .expect("CASE 뒤의 GOLD")
+                .gold
+                .push(parse_gold(&f)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn time_scaled(bin: &[u8], page: usize, pct: u32) -> Vec<u8> {
+    use forge_core::sim::learn::{apply_time_scale, JointGroup, Task};
+    let task = Task::for_official_page(bin, page, JointGroup::Legs).expect("task");
+    let scaled = apply_time_scale(bin, &task, pct).expect("scale");
+    assert_eq!(scaled.clamped_steps, 0);
+    scaled.bin
+}
+
+/// 재생 시간 배율([`forge_core::sim::learn::apply_time_scale`])을 넣은 모션 파일에서도 Rust 실행이
+/// C 기준 도구와 비트 단위로 같다. 배율은 재생기에 들어가기 전의 파일 변환이라 두 재생기는 손대지 않았다 —
+/// 이 시험은 "바뀐 바이트를 두 구현이 같은 궤적으로 읽는다"를 지킨다(짧아진 스텝의 가감속, 줄어든 멈춤).
+///
+/// 기준값(`tests/data/op2_timescale_golden.txt`)을 다시 뽑는 법 — `run_reference_motions.sh` 는 쓰지 않는다:
+/// ```sh
+/// # 1) 배율을 넣은 모션 파일을 내보낸다(<쪽>_<배율>.bin).
+/// FORGE_TIMESCALE_EXPORT=/tmp/ts cargo test -p forge-core --features physics \
+///     --test sim_reference_golden -- --ignored export_time_scaled_motion_files
+/// # 2) CASE 줄마다 무수정 motiontest 로 돌려 GOLD 줄을 받는다.
+/// ./motiontest models/op2/scene.xml /tmp/ts/70_70.bin stand 9 70 --seed 5003 --joint-friction 0.1 --golden | grep '^GOLD'
+/// ```
+#[test]
+fn time_scaled_motions_match_c_tool_bit_for_bit() {
+    let model = repo("models/op2/scene.xml");
+    let bin = std::fs::read(repo(
+        "research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin",
+    ))
+    .expect("official motion file");
+    let cases = timescale_cases();
+    assert_eq!(cases.len(), 4);
+    for case in &cases {
+        let label = format!(
+            "page {} × {} % ; {:?} {:?} ; {}",
+            case.page, case.pct, case.start, case.pages, case.options
+        );
+        let scaled = time_scaled(&bin, case.page, case.pct);
+        let options = parse_options(&case.options.split_whitespace().collect::<Vec<_>>());
+        let outcome =
+            run_reference_with(&model, &scaled, case.start, &case.pages, &options).expect("runs");
+        assert_eq!(outcome.pages.len(), case.gold.len(), "{label}");
+        for (got, want) in outcome.pages.iter().zip(&case.gold) {
+            assert_page(&label, got, want);
+        }
+    }
+    // 70번 쪽 70 %: 재생이 130틱에서 97틱으로 준다. 앞 쪽(9)은 그대로 129틱이다.
+    let first = &cases[0];
+    assert_eq!((first.page, first.pct), (70, 70));
+    assert_eq!((first.gold[0].ticks, first.gold[1].ticks), (129, 97));
+    assert_eq!(first.gold[1].hash, 0xb60b_58d7_92b7_00c9);
+}
+
+/// 기준값을 다시 뽑을 때 쓰는 내보내기. `FORGE_TIMESCALE_EXPORT` 가 가리키는 폴더에 CASE 마다
+/// `<쪽>_<배율>.bin` 을 쓴다. 변수가 없으면 아무것도 하지 않는다.
+#[test]
+#[ignore = "기준값을 다시 뽑을 때만 쓴다"]
+fn export_time_scaled_motion_files() {
+    let Some(dir) = std::env::var_os("FORGE_TIMESCALE_EXPORT").map(PathBuf::from) else {
+        return;
+    };
+    let bin = std::fs::read(repo(
+        "research/robotis-official/ROBOTIS-OP2/op2_manager/config/motion_4096.bin",
+    ))
+    .expect("official motion file");
+    std::fs::create_dir_all(&dir).expect("폴더");
+    for case in timescale_cases() {
+        let path = dir.join(format!("{}_{}.bin", case.page, case.pct));
+        std::fs::write(&path, time_scaled(&bin, case.page, case.pct)).expect("쓰기");
+        println!("{}", path.display());
+    }
+}

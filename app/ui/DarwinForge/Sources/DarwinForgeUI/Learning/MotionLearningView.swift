@@ -318,7 +318,7 @@ struct MotionLearningSetupPanel: View {
     @ViewBuilder
     private var action: some View {
         switch controller.phase {
-        case .preparing, .learning, .validating:
+        case .preparing, .learning, .validating, .mirrorValidating:
             VStack(alignment: .leading, spacing: DFSpace.sm) {
                 ProgressView(value: controller.progress)
                 Text(statusLine)
@@ -343,6 +343,7 @@ struct MotionLearningSetupPanel: View {
         case .preparing: return "원본 동작을 재는 중…"
         case .learning: return "세대 \(controller.completedGenerations) / \(controller.generations)"
         case .validating: return "새 모델 \(MotionLearningController.validationSeeds)벌로 전후 비교 중…"
+        case .mirrorValidating: return "좌우 짝 동작에 옮겨 비교 중…"
         default: return ""
         }
     }
@@ -559,11 +560,25 @@ struct MotionLearningResultPanel: View {
                             .font(.system(size: DFFontSize.s10))
                             .foregroundStyle(DFColor.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let line = Self.confirmLine(baseline: controller.baselineConfirm,
+                                                       history: controller.history) {
+                            Text(line)
+                                .font(.system(size: DFFontSize.s10))
+                                .foregroundStyle(DFColor.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 if let validation = controller.validation {
-                    card("전후 비교 — 학습에 쓰지 않은 모델 \(validation.before.total)벌") {
+                    card("전후 비교 — 학습에 쓰지 않은 모델 \(validation.before.total)벌(같은 모델끼리)") {
                         comparison(validation)
+                    }
+                }
+                if controller.mirrorValidation != nil || controller.mirrorError != nil
+                    || controller.mirrorSkippedAsWorse {
+                    card(Self.mirrorTitle(page: controller.mirrorValidation?.page
+                                          ?? controller.target.mirrorPage)) {
+                        mirrorCard
                     }
                 }
                 if let task = controller.task {
@@ -572,6 +587,13 @@ struct MotionLearningResultPanel: View {
                         row("바꾸는 값", "스텝 \(task.steps) × 관절 \(task.joints.count) = \(task.dims)개")
                         if let largest = controller.bestOffsets.map(abs).max() {
                             row("가장 큰 보정", String(format: "%.1f°", largest))
+                        }
+                        if let time = controller.learnedTime {
+                            row("재생 시간", Self.timeLabel(time))
+                            Text(Self.timeDetail(time))
+                                .font(.system(size: DFFontSize.s10))
+                                .foregroundStyle(DFColor.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -614,24 +636,130 @@ struct MotionLearningResultPanel: View {
                     : "원본보다 나은 동작을 \(improved)번 찾았어요. 뷰포트에 최신 결과가 보여요.")
         case .validating:
             return ("전후 비교 중", "학습에 쓰지 않은 새 모델에서 원본과 결과를 나란히 재요.")
+        case .mirrorValidating:
+            // 자기 쪽 판정은 이미 나왔다 — 짝 동작을 재는 동안에도 보여 준다.
+            return ("좌우 짝 동작 비교 중", validation.map(verdictSentence)
+                    ?? "학습한 보정을 좌우 짝 동작에 옮겨 같은 방식으로 재요.")
         case .finished(let stoppedEarly):
             guard let validation else {
                 return (stoppedEarly ? "멈춤" : "끝남", "원본보다 나은 동작을 찾지 못했어요. 세대 수나 보정 한계를 늘려 보세요.")
             }
-            let (before, after) = (validation.before.passed, validation.after.passed)
-            let total = validation.after.total
-            let verdict: String
-            if after > before {
-                verdict = "새 모델 \(total)벌 중 서서 끝난 수가 \(before) → \(after) 로 늘었어요."
-            } else if after == before {
-                verdict = "서서 끝난 수는 \(before)/\(total) 로 같아요. 아래 지표에서 차이를 확인하세요."
-            } else {
-                verdict = "새 모델에서는 오히려 \(before) → \(after) 로 줄었어요. 이 결과는 쓰지 않는 편이 좋아요."
-            }
-            return (stoppedEarly ? "멈춤" : "끝남", verdict)
+            return (stoppedEarly ? "멈춤" : "끝남", verdictSentence(validation))
         case .failed(let message):
             return ("돌지 못했어요", message)
         }
+    }
+
+    /// 전후 비교를 한 문장으로. 통과 수의 대소가 아니라 같은 모델끼리 짝지은 판정으로 가른다 —
+    /// 통과 수 몇 개 차이는 우연으로도 나온다. 입증 책임은 학습 결과 쪽에 둔다: 구분되지 않으면 권하지 않는다.
+    static func verdictSentence(_ validation: MotionLearningController.Validation) -> String {
+        let (before, after) = (validation.before.passed, validation.after.passed)
+        let total = validation.after.total
+        let paired = validation.paired
+        let pairs = "나아진 것 \(paired.improved)벌, 나빠진 것 \(paired.worsened)벌"
+        switch paired.verdict {
+        case .better:
+            return "새 모델 \(total)벌 중 서서 끝난 수가 \(before) → \(after) 로 늘었어요. 같은 모델끼리 보면 \(pairs)이에요."
+        case .worse:
+            return "새 모델에서는 오히려 \(before) → \(after) 로 줄었어요(\(pairs)). 이 결과는 쓰지 않는 편이 좋아요."
+        case .unclear:
+            if after > before {
+                return "서서 끝난 수는 \(before) → \(after) 이지만, \(total)벌로는 우연과 구분되지 않아요(\(pairs)). 나아졌다고 보기는 일러요."
+            } else if after < before {
+                return "서서 끝난 수는 \(before) → \(after) 로 줄었어요. \(total)벌로는 우연과 구분되지 않지만, 나아졌다는 근거가 없으니 쓰지 않는 편이 좋아요."
+            }
+            return "서서 끝난 수는 \(before)/\(total) 로 같아요. 아래 지표에서 차이를 확인하세요."
+        }
+    }
+
+    /// 거울 짝 카드의 제목: "좌우 짝 동작에 옮기면 — 왼발 패스(71번)".
+    static func mirrorTitle(page: Int?) -> String {
+        guard let page else { return "좌우 짝 동작에 옮기면" }
+        let name = MotionLearningTarget.all.first { $0.page == page }?.title ?? "짝 동작"
+        return "좌우 짝 동작에 옮기면 — \(name)(\(page)번)"
+    }
+
+    /// 자기 쪽 전후 비교에서 나빠진 보정이라 짝 동작에 옮기지 않았을 때의 한 줄.
+    static let mirrorSkippedSentence = "이 동작에서 나빠진 보정이라 좌우 짝 동작에 옮기지 않았어요."
+
+    /// 보정을 좌우 짝 동작에 옮긴 결과를 한 문장으로. 판정 규칙은 `verdictSentence` 와 같다.
+    /// `timePct` 는 학습이 고른 재생 시간 배율(%)이다. 100 이 아니면 짝 동작의 "후"에는 배율과 옮긴 보정이
+    /// 함께 들어 있다 — 차이를 옮긴 보정만의 몫으로 읽지 않게 문장이 둘을 같이 적는다.
+    static func mirrorSentence(_ mirror: MotionLearnMirror, timePct: Int = 100) -> String {
+        guard mirror.residual.exact else {
+            return String(format: "두 동작이 거울상이 아니에요(다리 차이 최대 %.1f°). 보정을 옮기지 않았어요.",
+                          mirror.residual.maxDeg)
+        }
+        guard let compared = mirror.comparison else {
+            return "두 동작은 거울상이에요. 옮긴 보정은 아직 재지 않았어요."
+        }
+        let (before, after) = (compared.before.passed, compared.after.passed)
+        let total = compared.after.total
+        let paired = compared.paired
+        let pairs = "나아진 것 \(paired.improved)벌, 나빠진 것 \(paired.worsened)벌"
+        let head = timePct == 100 ? "좌우를 뒤집어 옮긴 보정으로 " : "재생 시간 배율과 옮긴 보정으로 "
+        switch paired.verdict {
+        case .better:
+            return head + "새 모델 \(total)벌 중 서서 끝난 수가 \(before) → \(after) 로 늘었어요(\(pairs))."
+        case .worse:
+            return head + "서서 끝난 수가 \(before) → \(after) 로 줄었어요(\(pairs)). 이 동작에는 쓰지 않는 편이 좋아요."
+        case .unclear:
+            if after > before {
+                return head + "서서 끝난 수는 \(before) → \(after) 이지만, \(total)벌로는 우연과 구분되지 않아요(\(pairs))."
+            } else if after < before {
+                return head + "서서 끝난 수는 \(before) → \(after) 로 줄었어요. 우연과 구분되지 않지만, "
+                    + "나아졌다는 근거가 없으니 이 동작에는 쓰지 않는 편이 좋아요."
+            }
+            return head + "서서 끝난 수는 \(before)/\(total) 로 같아요."
+        }
+    }
+
+    /// 확인 세트의 진행 한 줄: "확인 세트 100벌: 원본 86벌 통과 · 다시 겨룬 3번 중 1번 채택(마지막 81/100 기각)".
+    /// 확인을 켜지 않은 학습(기준 점수가 없다)에서는 nil.
+    static func confirmLine(baseline: MotionLearnConfirm?, history: [MotionLearnStep]) -> String? {
+        guard let baseline else { return nil }
+        let head = "확인 세트 \(baseline.total)벌: 원본 \(baseline.passed)벌 통과"
+        let checks = history.compactMap(\.confirm)
+        guard let last = checks.last else {
+            return head + " · 아직 다시 겨룬 결과가 없어요"
+        }
+        let accepted = checks.filter { $0.accepted == true }.count
+        let verdict = last.accepted == true ? "채택" : "기각"
+        return head + " · 다시 겨룬 \(checks.count)번 중 \(accepted)번 채택"
+            + "(마지막 \(last.passed)/\(last.total) \(verdict))"
+    }
+
+    /// 고른 재생 시간 배율: "×0.70 (원본보다 빠르게)" · "×1.50 (원본보다 느리게)" · "그대로".
+    static func timeLabel(_ time: MotionLearnTime) -> String {
+        guard time.pct != 100 else { return "그대로" }
+        let scale = String(format: "×%d.%02d", time.pct / 100, time.pct % 100)
+        return scale + (time.pct < 100 ? " (원본보다 빠르게)" : " (원본보다 느리게)")
+    }
+
+    /// 재생 시간 배율의 근거와 한계 한두 문장.
+    static func timeDetail(_ time: MotionLearnTime) -> String {
+        let tried = time.scan.filter { !$0.clamped && $0.pct != 100 }.count
+        guard time.pct != 100 else {
+            return "배율 \(tried)개를 재 봤지만 원본보다 뚜렷이 많이 서는 것이 없어 시간은 바꾸지 않았어요."
+        }
+        let bytes = { (values: [Int]) in values.map(String.init).joined(separator: ",") }
+        var text = "스텝 시간 \(bytes(time.timesBefore)) → \(bytes(time.timesAfter))."
+        if let chosen = time.scan.first(where: { $0.pct == time.pct }),
+           let original = time.scan.first(where: { $0.pct == 100 }) {
+            text += " 흔든 모델 \(chosen.total)벌에서 서서 끝난 수가 \(original.passed) → \(chosen.passed)."
+        }
+        return text + " 시뮬 안의 값이에요 — 서보가 못 따라가는 구간의 거동은 모델에 없어요."
+    }
+
+    /// 구간을 백분율로: "81~94%".
+    static func percentRange(_ range: ClosedRange<Double>) -> String {
+        String(format: "%.0f~%.0f%%", range.lowerBound * 100, range.upperBound * 100)
+    }
+
+    /// 짝 비교 한 줄: "같은 모델끼리: 나아짐 6 · 나빠짐 14 · 그대로 80 (p=0.12)".
+    static func pairedLine(_ paired: MotionLearnPaired) -> String {
+        "같은 모델끼리: 나아짐 \(paired.improved) · 나빠짐 \(paired.worsened) · "
+            + "그대로 \(paired.bothPassed + paired.bothFailed) (\(paired.pText))"
     }
 
     private var statusCard: some View {
@@ -704,18 +832,64 @@ struct MotionLearningResultPanel: View {
         return false
     }
 
+    /// 거울 짝 카드의 내용: 한 문장, 옮겼으면 전후 표. 짝 동작에서 재지 못했으면 그 이유.
+    /// 자기 쪽에서 나빠져 옮기지 않았으면 그 한 줄.
+    @ViewBuilder
+    private var mirrorCard: some View {
+        if let mirror = controller.mirrorValidation {
+            Text(Self.mirrorSentence(mirror, timePct: controller.learnedTime?.pct ?? 100))
+                .font(.system(size: DFFontSize.s12))
+                .fixedSize(horizontal: false, vertical: true)
+            if let compared = mirror.comparison {
+                comparisonGrid(before: compared.before, after: compared.after,
+                               verdict: compared.paired.verdict, afterTitle: "옮긴 결과")
+                Text(Self.pairedLine(compared.paired))
+                    .font(.system(size: DFFontSize.s10))
+                    .foregroundStyle(DFColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let error = controller.mirrorError {
+            Text("짝 동작에서는 재지 못했어요. 위의 전후 비교는 그대로예요.\n" + error)
+                .font(.system(size: DFFontSize.s11))
+                .foregroundStyle(DFColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        } else if controller.mirrorSkippedAsWorse {
+            Text(Self.mirrorSkippedSentence)
+                .font(.system(size: DFFontSize.s12))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func comparison(_ validation: MotionLearningController.Validation) -> some View {
         let (b, a) = (validation.before, validation.after)
-        return Grid(alignment: .leading, horizontalSpacing: DFSpace.sm3, verticalSpacing: DFSpace.xs2) {
+        return VStack(alignment: .leading, spacing: DFSpace.xs2) {
+            comparisonGrid(before: b, after: a, verdict: validation.paired.verdict)
+            Text(Self.pairedLine(validation.paired))
+                .font(.system(size: DFFontSize.s10))
+                .foregroundStyle(DFColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func comparisonGrid(before b: MotionLearnEvaluation, after a: MotionLearnEvaluation,
+                                verdict: MotionLearnPaired.Verdict,
+                                afterTitle: String = "학습 결과") -> some View {
+        Grid(alignment: .leading, horizontalSpacing: DFSpace.sm3, verticalSpacing: DFSpace.xs2) {
             GridRow {
                 Text("")
                 Text("원본").gridColumnAlignment(.trailing)
-                Text("학습 결과").gridColumnAlignment(.trailing)
+                Text(afterTitle).gridColumnAlignment(.trailing)
             }
             .font(.system(size: DFFontSize.s10, weight: .semibold))
             .foregroundStyle(DFColor.textSecondary)
+            // 화살표는 통과 수의 대소가 아니라 짝 판정을 따른다.
             compareRow("서서 끝남", "\(b.passed)/\(b.total)", "\(a.passed)/\(a.total)",
-                       better: a.passed > b.passed, worse: a.passed < b.passed)
+                       better: verdict == .better, worse: verdict == .worse)
+            if let beforeRange = b.passInterval, let afterRange = a.passInterval {
+                compareRow("95% 구간", Self.percentRange(beforeRange), Self.percentRange(afterRange),
+                           better: false, worse: false)
+            }
             compareRow("최대 기울기", String(format: "%.1f°", b.meanMaxTiltDeg),
                        String(format: "%.1f°", a.meanMaxTiltDeg),
                        better: a.meanMaxTiltDeg < b.meanMaxTiltDeg - 0.5,

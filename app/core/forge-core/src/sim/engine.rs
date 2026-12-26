@@ -59,6 +59,7 @@ extern "C" {
     fn fmj_actuator_ctrl_max(h: *const RawHandle, act: c_int) -> c_double;
     fn fmj_actuator_force_max(h: *const RawHandle, act: c_int) -> c_double;
     fn fmj_actuator_kp(h: *const RawHandle, act: c_int) -> c_double;
+    fn fmj_actuator_no_load_speed(h: *const RawHandle, act: c_int) -> c_double;
     fn fmj_set_actuator_kp(h: *mut RawHandle, act: c_int, kp: c_double);
     fn fmj_warning_count(h: *const RawHandle) -> c_long;
 }
@@ -468,6 +469,15 @@ impl Engine {
     pub fn actuator_kp(&self, actuator: usize) -> f64 {
         assert!(actuator < self.nu, "actuator index out of range");
         unsafe { fmj_actuator_kp(self.handle.as_ptr(), actuator as c_int) }
+    }
+
+    /// 액추에이터의 무부하 속도(rad/s) = 토크 한계 ÷ 관절 감쇠. 토크-속도 직선의 가로 절편이다.
+    /// 마른 마찰은 뺀 이상값이라, 마찰이 있으면 실제 무부하 속도는 마찰 ÷ 감쇠만큼 낮다.
+    /// 관절형이 아니거나 감쇠·토크 한계가 0 이면 `None`.
+    pub fn actuator_no_load_speed(&self, actuator: usize) -> Option<f64> {
+        assert!(actuator < self.nu, "actuator index out of range");
+        let speed = unsafe { fmj_actuator_no_load_speed(self.handle.as_ptr(), actuator as c_int) };
+        (speed > 0.0).then_some(speed)
     }
 
     /// 위치 액추에이터의 비례 게인을 바꾼다.

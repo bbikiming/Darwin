@@ -14,6 +14,7 @@
 //! - `vision`     — Sprint 6
 //! - `db`         — Sprint 4
 //! - [`synth`]    — Sprint 9+ (Motion Synthesis 엔진, 스켈레톤)
+//! - [`stats`]    — 검증 통계(통과율 구간, 짝지은 전후 비교). 물리 없이도 빌드된다
 //!
 //! # 라이선스
 //! Apache 2.0. ROBOTIS upstream framework와 호환.
@@ -32,6 +33,7 @@ pub mod safety;
 pub mod serial;
 #[cfg(feature = "physics")]
 pub mod sim;
+pub mod stats;
 pub mod strategy;
 pub mod synth;
 pub mod vision;

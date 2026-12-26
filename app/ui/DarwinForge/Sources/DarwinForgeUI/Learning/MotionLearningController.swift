@@ -25,33 +25,58 @@ public struct MotionLearningTarget: Identifiable, Equatable, Sendable {
         .init(page: 10, title: "엎드려 있다 일어나기", detail: "엎드린 자세에서 일어선다", group: .all),
         .init(page: 11, title: "누워 있다 일어나기", detail: "누운 자세에서 일어선다", group: .all),
     ]
+
+    /// 좌우 짝 동작의 쪽 번호(오른발 ↔ 왼발). 없으면 nil.
+    /// 표에 있다고 보정을 옮기는 것은 아니다 — 두 쪽이 실제로 거울상인지는 엔진이 잰다(킥 12↔13 은 아니다).
+    public static func mirrorPage(of page: Int) -> Int? {
+        switch page {
+        case 12: return 13
+        case 13: return 12
+        case 70: return 71
+        case 71: return 70
+        default: return nil
+        }
+    }
+
+    /// 이 동작의 좌우 짝 동작의 쪽 번호. 다리만 바꾸는 동작에서만 본다(거울상 판정이 다리만 본다).
+    public var mirrorPage: Int? { group == .legs ? Self.mirrorPage(of: page) : nil }
 }
 
 /// 학습 엔진과의 창구. 시험에서는 가짜를 넣는다. 모든 함수는 주 스레드 밖에서 불린다.
 public struct MotionLearningBackend: Sendable {
     public var start: @Sendable (_ config: MotionLearnConfig, _ assets: MotionSimAssets) throws -> MotionLearnStart
     public var step: @Sendable (_ state: String, _ assets: MotionSimAssets) throws -> MotionLearnStep
-    public var evaluate: @Sendable (_ config: MotionLearnConfig, _ offsets: [Double], _ seeds: Int,
-                                    _ assets: MotionSimAssets) throws -> MotionLearnEvaluation
+    /// 보정 없는 원본과 보정한 동작을 같은 흔든 모델 `seeds` 벌에서 굴려 짝지어 비교한다.
+    public var compare: @Sendable (_ config: MotionLearnConfig, _ offsets: [Double], _ seeds: Int,
+                                   _ assets: MotionSimAssets) throws -> MotionLearnComparison
     public var trajectory: @Sendable (_ config: MotionLearnConfig, _ offsets: [Double]?,
                                       _ assets: MotionSimAssets) throws -> MotionSimTrajectory
     /// 마크다운 대본을 모션으로 바꿔 재생한다.
     public var script: @Sendable (_ markdown: String, _ assets: MotionSimAssets) throws -> MotionScriptResult
+    /// `config` 의 쪽에서 학습한 보정을 좌우 짝 쪽으로 옮겨, 그 쪽에서 전후를 `seeds` 벌로 비교한다.
+    /// `seeds` 가 0 이면 굴리지 않고 두 쪽이 거울상인지(차이)만 돌려준다.
+    public var mirror: @Sendable (_ config: MotionLearnConfig, _ offsets: [Double], _ seeds: Int,
+                                  _ assets: MotionSimAssets) throws -> MotionLearnMirror
 
     public init(
         start: @escaping @Sendable (MotionLearnConfig, MotionSimAssets) throws -> MotionLearnStart,
         step: @escaping @Sendable (String, MotionSimAssets) throws -> MotionLearnStep,
-        evaluate: @escaping @Sendable (MotionLearnConfig, [Double], Int, MotionSimAssets) throws -> MotionLearnEvaluation,
+        compare: @escaping @Sendable (MotionLearnConfig, [Double], Int, MotionSimAssets) throws -> MotionLearnComparison,
         trajectory: @escaping @Sendable (MotionLearnConfig, [Double]?, MotionSimAssets) throws -> MotionSimTrajectory,
         script: @escaping @Sendable (String, MotionSimAssets) throws -> MotionScriptResult = { _, _ in
             throw MotionSimError.failed("대본 재생이 연결되지 않았다")
+        },
+        mirror: @escaping @Sendable (MotionLearnConfig, [Double], Int, MotionSimAssets) throws
+            -> MotionLearnMirror = { _, _, _, _ in
+            throw MotionSimError.failed("거울 짝 비교가 연결되지 않았다")
         }
     ) {
         self.start = start
         self.step = step
-        self.evaluate = evaluate
+        self.compare = compare
         self.trajectory = trajectory
         self.script = script
+        self.mirror = mirror
     }
 
     /// 실제 물리 엔진.
@@ -62,18 +87,27 @@ public struct MotionLearningBackend: Sendable {
         step: { state, assets in
             try MotionSim.learnStep(state: state, model: assets.model, motions: assets.motions)
         },
-        evaluate: { config, offsets, seeds, assets in
-            try MotionSim.learnEvaluate(page: config.page, group: config.group, offsetsDeg: offsets,
-                                        seeds: seeds, jointFriction: config.jointFriction,
-                                        model: assets.model, motions: assets.motions)
+        compare: { config, offsets, seeds, assets in
+            try MotionSim.learnCompare(page: config.page, group: config.group, offsetsDeg: offsets,
+                                       seeds: seeds, jointFriction: config.jointFriction,
+                                       scattered: MotionLearningController.validationScattered,
+                                       timePct: config.timePct,
+                                       model: assets.model, motions: assets.motions)
         },
         trajectory: { config, offsets, assets in
             try MotionSim.trajectory(page: config.page, group: config.group, offsetsDeg: offsets,
-                                     jointFriction: config.jointFriction,
+                                     jointFriction: config.jointFriction, timePct: config.timePct,
                                      model: assets.model, motions: assets.motions)
         },
         script: { markdown, assets in
             try MotionSim.playScript(markdown, model: assets.model, motions: assets.motions)
+        },
+        mirror: { config, offsets, seeds, assets in
+            try MotionSim.learnMirror(page: config.page, group: config.group, offsetsDeg: offsets,
+                                      seeds: seeds, jointFriction: config.jointFriction,
+                                      scattered: MotionLearningController.validationScattered,
+                                      timePct: config.timePct,
+                                      model: assets.model, motions: assets.motions)
         })
 }
 
@@ -90,6 +124,8 @@ public final class MotionLearningController: ObservableObject {
         case learning
         /// 학습에 쓰지 않은 모델로 전후를 비교하고 있다.
         case validating
+        /// 보정을 좌우 짝 동작에 옮겨 그 동작에서 전후를 비교하고 있다. 자기 쪽 전후 비교는 이미 나와 있다.
+        case mirrorValidating
         /// 끝났다(중간에 멈춘 경우 포함).
         case finished(stoppedEarly: Bool)
         /// 돌지 못했다. 사용자에게 보여 줄 문장.
@@ -98,7 +134,7 @@ public final class MotionLearningController: ObservableObject {
         /// 계산이 돌고 있는가.
         public var isBusy: Bool {
             switch self {
-            case .preparing, .learning, .validating: return true
+            case .preparing, .learning, .validating, .mirrorValidating: return true
             case .idle, .finished, .failed: return false
             }
         }
@@ -113,10 +149,18 @@ public final class MotionLearningController: ObservableObject {
         public var id: String { rawValue }
     }
 
-    /// 전후 비교(학습에 쓰지 않은 흔든 모델).
+    /// 전후 비교(학습에 쓰지 않은 흔든 모델). 전후는 같은 모델들에서 굴린 것이다.
     public struct Validation: Equatable, Sendable {
         public let before: MotionLearnEvaluation
         public let after: MotionLearnEvaluation
+        /// 같은 모델끼리 짝지은 표와 판정.
+        public let paired: MotionLearnPaired
+
+        public init(before: MotionLearnEvaluation, after: MotionLearnEvaluation, paired: MotionLearnPaired) {
+            self.before = before
+            self.after = after
+            self.paired = paired
+        }
     }
 
     // MARK: 설정 (학습 중에는 화면이 잠근다)
@@ -139,10 +183,21 @@ public final class MotionLearningController: ObservableObject {
     @Published public private(set) var task: MotionLearnTask?
     /// 기준 동작의 평가(선별 세트).
     @Published public private(set) var baseline: MotionLearnEvaluation?
+    /// 기준 동작의 확인 세트 점수. 확인을 켠 학습에서만 채워진다(지금 화면의 설정은 켜지 않는다).
+    @Published public private(set) var baselineConfirm: MotionLearnConfirm?
+    /// 재생 시간 배율 훑기의 결과. 시간 배율을 켠 학습에서만 채워진다(지금 화면의 설정은 켜지 않는다).
+    @Published public private(set) var learnedTime: MotionLearnTime?
     /// 세대별 결과.
     @Published public private(set) var history: [MotionLearnStep] = []
     /// 전후 비교.
     @Published public private(set) var validation: Validation?
+    /// 보정을 좌우 짝 동작에 옮겨 잰 결과. 짝이 있는 동작(킥·패스)에서, 자기 쪽 전후 비교가 나빠지지
+    /// 않았을 때만 잰다. 두 동작이 거울상이 아니면 차이만 들어 있다(짝 동작을 굴리지 않는다).
+    @Published public private(set) var mirrorValidation: MotionLearnMirror?
+    /// 짝이 있는 동작인데 자기 쪽 전후 비교에서 나빠진 보정이라 옮기지 않았는가. 화면이 그 이유를 한 줄로 알린다.
+    @Published public private(set) var mirrorSkippedAsWorse = false
+    /// 짝 동작에서 재지 못한 이유. 이 실패는 자기 쪽 결과를 가리지 않는다 — 화면이 따로 보여 준다.
+    @Published public private(set) var mirrorError: String?
     /// 공식 원본의 재생 기록.
     @Published public private(set) var referenceTrajectory: MotionSimTrajectory?
     /// 지금까지 최고 보정의 재생 기록.
@@ -158,8 +213,11 @@ public final class MotionLearningController: ObservableObject {
     /// 대본을 바꾸는 중인가.
     @Published public private(set) var isLoadingScript = false
 
-    /// 검증에 쓰는 흔든 모델 수.
-    public nonisolated static let validationSeeds = 60
+    /// 검증에 쓰는 흔든 모델 수. 명령줄(`forge sim learn`)의 기본과 같다.
+    public nonisolated static let validationSeeds = 100
+    /// 검증 모델의 씨앗을 흩어서 고르는가. 연속 번호(5000 부터)는 흔든 값들이 격자를 이뤄 서로 독립인
+    /// 표본이 아니라서 흩어 쓴다. 거짓으로 돌리면 2026-12-26 전의 방식(연속 번호)이다.
+    public nonisolated static let validationScattered = true
 
     private let available: Bool
     private let assets: () -> MotionSimAssets?
@@ -343,8 +401,13 @@ public final class MotionLearningController: ObservableObject {
         phase = .idle
         task = nil
         baseline = nil
+        baselineConfirm = nil
+        learnedTime = nil
         history = []
         validation = nil
+        mirrorValidation = nil
+        mirrorSkippedAsWorse = false
+        mirrorError = nil
         referenceTrajectory = nil
         learnedTrajectory = nil
         bestOffsets = []
@@ -369,7 +432,25 @@ public final class MotionLearningController: ObservableObject {
             guard isCurrent(id) else { return }
             task = started.task
             baseline = started.baseline
+            baselineConfirm = started.confirm
+            learnedTime = started.time
             referenceTrajectory = reference
+            // 학습이 재생 시간 배율을 골랐으면, 그 뒤의 재생과 전후 비교는 그 배율을 넣은 동작으로 한다.
+            // 원본 재생(위)과 비교의 "전"은 그대로 원본이다.
+            var config = config
+            config.timePct = started.time?.pct ?? 100
+            if config.timePct != 100 {
+                // 보정을 하나도 못 찾아도 시간만 바꾼 동작이 결과다 — 보여 주고, 끝에서 원본과 견준다.
+                bestOffsets = [Double](repeating: 0, count: started.task.dims)
+                let played = config
+                let timed = try await Task.detached(priority: .userInitiated) {
+                    try backend.trajectory(played, nil, assets)
+                }.value
+                guard isCurrent(id) else { return }
+                learnedTrajectory = timed
+                track = .learned
+            }
+            let played = config
             phase = .learning
 
             var state = started.state
@@ -387,7 +468,7 @@ public final class MotionLearningController: ObservableObject {
                     bestOffsets = step.bestOffsetsDeg
                     let offsets = step.bestOffsetsDeg
                     let learned = try await Task.detached(priority: .userInitiated) {
-                        try backend.trajectory(config, offsets, assets)
+                        try backend.trajectory(played, offsets, assets)
                     }.value
                     guard isCurrent(id) else { return }
                     learnedTrajectory = learned
@@ -402,17 +483,38 @@ public final class MotionLearningController: ObservableObject {
             }
             phase = .validating
             let offsets = bestOffsets
-            let zeros = [Double](repeating: 0, count: offsets.count)
             let seeds = Self.validationSeeds
-            let before = try await Task.detached(priority: .userInitiated) {
-                try backend.evaluate(config, zeros, seeds, assets)
+            // 원본과 보정한 동작을 같은 모델들에서 한 번에 굴린다 — 모델마다 전후를 짝지어 볼 수 있다.
+            let compared = try await Task.detached(priority: .userInitiated) {
+                try backend.compare(played, offsets, seeds, assets)
             }.value
             guard isCurrent(id) else { return }
-            let after = try await Task.detached(priority: .userInitiated) {
-                try backend.evaluate(config, offsets, seeds, assets)
-            }.value
-            guard isCurrent(id) else { return }
-            validation = Validation(before: before, after: after)
+            validation = Validation(before: compared.before, after: compared.after, paired: compared.paired)
+            // 좌우 짝 동작이 있으면 보정을 옮겨 그 동작에서도 잰다. 자기 쪽에서 나빠진 보정은 옮기지 않는다.
+            if MotionLearningTarget.mirrorPage(of: played.page) != nil, played.group == .legs {
+                if compared.paired.verdict == .worse {
+                    mirrorSkippedAsWorse = true
+                } else {
+                    phase = .mirrorValidating
+                    // 먼저 굴리지 않고 두 동작이 거울상인지만 묻는다(벌 수 0). 거울상일 때만 짝 동작을 굴린다 —
+                    // 거울상이 아닌 쌍(킥)에서 쓰지 않을 원본을 굴리지 않는다.
+                    // 여기서의 실패는 이미 나온 자기 쪽 결과를 가리지 않는다 — 문장으로만 알린다.
+                    var mirrored = await Task.detached(priority: .userInitiated) {
+                        Result { try backend.mirror(played, offsets, 0, assets) }
+                    }.value
+                    guard isCurrent(id) else { return }
+                    if case .success(let probe) = mirrored, probe.residual.exact {
+                        mirrored = await Task.detached(priority: .userInitiated) {
+                            Result { try backend.mirror(played, offsets, seeds, assets) }
+                        }.value
+                        guard isCurrent(id) else { return }
+                    }
+                    switch mirrored {
+                    case .success(let mirror): mirrorValidation = mirror
+                    case .failure(let error): mirrorError = MotionSimController.describe(error)
+                    }
+                }
+            }
             phase = .finished(stoppedEarly: stoppedEarly)
         } catch {
             guard isCurrent(id) else { return }

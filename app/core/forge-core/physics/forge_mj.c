@@ -158,6 +158,16 @@ double fmj_actuator_ctrl_min(const fmj* h, int act) { return h->m->actuator_ctrl
 double fmj_actuator_ctrl_max(const fmj* h, int act) { return h->m->actuator_ctrlrange[2 * act + 1]; }
 double fmj_actuator_force_max(const fmj* h, int act) { return h->m->actuator_forcerange[2 * act + 1]; }
 double fmj_actuator_kp(const fmj* h, int act) { return h->m->actuator_gainprm[mjNGAIN * act]; }
+// 액추에이터의 무부하 속도(rad/s): 토크 한계 ÷ 그 관절의 감쇠. 토크-속도 직선의 가로 절편이다
+// (마른 마찰은 뺀 이상값 — 마찰이 있으면 실제 무부하 속도는 마찰 ÷ 감쇠만큼 낮다).
+// 관절형 전동이 아니거나 감쇠가 0 이면 -1. 토크 한계가 없는 액추에이터(forcerange 0 0)는 0 을 준다
+// (actuator_forcelimited 는 보지 않는다) — Rust 쪽이 0 이하를 None 으로 바꾼다. 모델을 읽기만 한다.
+double fmj_actuator_no_load_speed(const fmj* h, int act) {
+  if (act < 0 || act >= h->m->nu || h->m->actuator_trntype[act] != mjTRN_JOINT) return -1;
+  double b = h->m->dof_damping[h->m->jnt_dofadr[h->m->actuator_trnid[2 * act]]];
+  if (!(b > 0)) return -1;
+  return h->m->actuator_forcerange[2 * act + 1] / b;
+}
 // 위치 액추에이터의 비례 게인: force = kp·(ctrl − q).
 void fmj_set_actuator_kp(fmj* h, int act, double kp) {
   h->m->actuator_gainprm[mjNGAIN * act] = kp;
