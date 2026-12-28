@@ -189,6 +189,8 @@ public final class MotionLearningController: ObservableObject {
     @Published public private(set) var learnedTime: MotionLearnTime?
     /// 세대별 결과.
     @Published public private(set) var history: [MotionLearnStep] = []
+    /// 세대마다 걸린 시간(초). 남은 시간을 어림하는 데 쓴다(`history` 와 길이가 같다).
+    @Published public private(set) var stepSeconds: [Double] = []
     /// 전후 비교.
     @Published public private(set) var validation: Validation?
     /// 보정을 좌우 짝 동작에 옮겨 잰 결과. 짝이 있는 동작(킥·패스)에서, 자기 쪽 전후 비교가 나빠지지
@@ -404,6 +406,7 @@ public final class MotionLearningController: ObservableObject {
         baselineConfirm = nil
         learnedTime = nil
         history = []
+        stepSeconds = []
         validation = nil
         mirrorValidation = nil
         mirrorSkippedAsWorse = false
@@ -458,11 +461,13 @@ public final class MotionLearningController: ObservableObject {
             for _ in 0..<generations {
                 if stopRequested { stoppedEarly = true; break }
                 let current = state
+                let began = Date()
                 let step = try await Task.detached(priority: .userInitiated) {
                     try backend.step(current, assets)
                 }.value
                 guard isCurrent(id) else { return }
                 state = step.state
+                stepSeconds.append(Date().timeIntervalSince(began))
                 history.append(step)
                 if step.improved {
                     bestOffsets = step.bestOffsetsDeg

@@ -552,11 +552,10 @@ struct MotionLearningResultPanel: View {
                 }
                 if !controller.history.isEmpty {
                     card("진행") {
-                        MotionLearningCostChart(baseline: controller.history.first?.baselineCost,
-                                                best: controller.history.map(\.bestCost),
-                                                center: controller.history.map(\.centerCost))
-                            .frame(height: 120)
-                        Text("선 = 지금까지의 최고, 점 = 그 세대의 중심. 아래로 갈수록 좋아요(로그 눈금).")
+                        MotionLearningKPIRow(history: controller.history,
+                                             confirmEnabled: controller.baselineConfirm != nil)
+                        MotionLearningProgressChart(history: controller.history)
+                        Text("비용은 아래로 갈수록 좋아요(로그 눈금). 그래프에 마우스를 올리면 그 세대의 값이 보여요.")
                             .font(.system(size: DFFontSize.s10))
                             .foregroundStyle(DFColor.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -765,12 +764,11 @@ struct MotionLearningResultPanel: View {
     private var statusCard: some View {
         let status = Self.status(phase: controller.phase, history: controller.history,
                                  validation: controller.validation)
-        return card(status.title) {
-            Text(status.detail)
-                .font(.system(size: DFFontSize.s12))
-                .foregroundStyle(statusIsError ? DFColor.danger : DFColor.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        return MotionLearningMonitorHeader(
+            title: status.title, detail: status.detail, phase: controller.phase,
+            history: controller.history, generations: controller.generations,
+            stepSeconds: controller.stepSeconds, hasMirror: controller.target.mirrorPage != nil,
+            baselineConfirm: controller.baselineConfirm, validation: controller.validation)
     }
 
     /// 대본 재생 결과를 한두 문장으로.
@@ -827,11 +825,6 @@ struct MotionLearningResultPanel: View {
         }
     }
 
-    private var statusIsError: Bool {
-        if case .failed = controller.phase { return true }
-        return false
-    }
-
     /// 거울 짝 카드의 내용: 한 문장, 옮겼으면 전후 표. 짝 동작에서 재지 못했으면 그 이유.
     /// 자기 쪽에서 나빠져 옮기지 않았으면 그 한 줄.
     @ViewBuilder
@@ -841,12 +834,14 @@ struct MotionLearningResultPanel: View {
                 .font(.system(size: DFFontSize.s12))
                 .fixedSize(horizontal: false, vertical: true)
             if let compared = mirror.comparison {
+                MotionLearningCompareHeadline(before: compared.before, after: compared.after,
+                                              afterTitle: "옮긴 결과", verdict: compared.paired.verdict)
+                MotionLearningPassCompare(before: compared.before, after: compared.after,
+                                          afterTitle: "옮긴 결과", verdict: compared.paired.verdict)
+                MotionLearningPairedBar(paired: compared.paired)
+                Divider()
                 comparisonGrid(before: compared.before, after: compared.after,
                                verdict: compared.paired.verdict, afterTitle: "옮긴 결과")
-                Text(Self.pairedLine(compared.paired))
-                    .font(.system(size: DFFontSize.s10))
-                    .foregroundStyle(DFColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         } else if let error = controller.mirrorError {
             Text("짝 동작에서는 재지 못했어요. 위의 전후 비교는 그대로예요.\n" + error)
@@ -863,12 +858,12 @@ struct MotionLearningResultPanel: View {
 
     private func comparison(_ validation: MotionLearningController.Validation) -> some View {
         let (b, a) = (validation.before, validation.after)
-        return VStack(alignment: .leading, spacing: DFSpace.xs2) {
+        return VStack(alignment: .leading, spacing: DFSpace.sm) {
+            MotionLearningPassCompare(before: b, after: a, afterTitle: "학습 결과",
+                                      verdict: validation.paired.verdict)
+            MotionLearningPairedBar(paired: validation.paired)
+            Divider()
             comparisonGrid(before: b, after: a, verdict: validation.paired.verdict)
-            Text(Self.pairedLine(validation.paired))
-                .font(.system(size: DFFontSize.s10))
-                .foregroundStyle(DFColor.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
