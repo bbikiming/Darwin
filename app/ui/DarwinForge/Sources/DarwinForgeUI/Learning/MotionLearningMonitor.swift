@@ -12,7 +12,8 @@ import SwiftUI
 enum MotionLearningMonitor {
     /// 단계 막대의 한 칸.
     struct Stage: Equatable {
-        enum State: Equatable { case done, active, pending, failed }
+        /// skipped = 그 단계를 일부러 돌리지 않았다(끝났지만 한 일이 없다).
+        enum State: Equatable { case done, active, pending, failed, skipped }
         let title: String
         let state: State
     }
@@ -78,9 +79,30 @@ enum MotionLearningMonitor {
         return since >= stallGenerations ? .stalled(since: since) : .improving(since: since)
     }
 
+    /// 짝 비교 단계가 어떻게 끝났는가. 끝났다고 다 "비교했다"가 아니다.
+    enum MirrorOutcome: Equatable {
+        /// 아직 결과가 없다.
+        case none
+        /// 보정을 짝 동작에 옮겨 실제로 비교했다.
+        case compared
+        /// 옮기지 않았다(거울 관계가 아니거나, 이 동작에서 나빠진 보정이라).
+        case skipped
+        /// 비교하다 오류가 났다.
+        case failed
+    }
+
+    static func mirrorOutcome(mirror: MotionLearnMirror?, skippedAsWorse: Bool,
+                              error: String?) -> MirrorOutcome {
+        if let mirror {
+            return mirror.residual.exact && mirror.comparison != nil ? .compared : .skipped
+        }
+        if error != nil { return .failed }
+        return skippedAsWorse ? .skipped : .none
+    }
+
     /// 단계 막대. 좌우 짝 동작이 있는 동작만 넷째 칸을 둔다.
     static func stages(phase: MotionLearningController.Phase, hasMirror: Bool,
-                       hasValidation: Bool) -> [Stage] {
+                       hasValidation: Bool, mirror: MirrorOutcome = .none) -> [Stage] {
         var titles = ["원본 재기", "학습", "전후 비교"]
         if hasMirror { titles.append("짝 비교") }
         let active: Int?
@@ -100,7 +122,18 @@ enum MotionLearningMonitor {
                 state = .failed
             } else if case .finished = phase {
                 // 나은 동작을 못 찾고 끝났으면 비교 단계는 돌지 않았다.
-                state = (index >= 2 && !hasValidation) ? .pending : .done
+                if index >= 2 && !hasValidation {
+                    state = .pending
+                } else if index == 3 {
+                    switch mirror {
+                    case .compared: state = .done
+                    case .skipped: state = .skipped
+                    case .failed: state = .failed
+                    case .none: state = .pending
+                    }
+                } else {
+                    state = .done
+                }
             } else if let active {
                 state = index < active ? .done : (index == active ? .active : .pending)
             } else {
@@ -256,6 +289,7 @@ struct MotionLearningMonitorHeader: View {
     let generations: Int
     let stepSeconds: [Double]
     let hasMirror: Bool
+    var mirror: MotionLearningMonitor.MirrorOutcome = .none
     let baselineConfirm: MotionLearnConfirm?
     let validation: MotionLearningController.Validation?
 
@@ -281,7 +315,7 @@ struct MotionLearningMonitorHeader: View {
             }
             if phase != .idle {
                 MotionLearningStageBar(stages: MotionLearningMonitor.stages(
-                    phase: phase, hasMirror: hasMirror, hasValidation: verdict != nil))
+                    phase: phase, hasMirror: hasMirror, hasValidation: verdict != nil, mirror: mirror))
             }
             Text(detail)
                 .font(.system(size: DFFontSize.s12))
@@ -552,7 +586,8 @@ struct MotionLearningStageBar: View {
             ForEach(Array(stages.enumerated()), id: \.offset) { index, stage in
                 if index > 0 {
                     Rectangle()
-                        .fill(stage.state == .pending ? MotionLearningHUD.track : MotionLearningHUD.cyan.opacity(0.6))
+                        .fill(stage.state == .pending || stage.state == .skipped
+                              ? MotionLearningHUD.track : MotionLearningHUD.cyan.opacity(0.6))
                         .frame(height: 1)
                         .frame(maxWidth: .infinity)
                 }
@@ -560,9 +595,10 @@ struct MotionLearningStageBar: View {
                     Image(systemName: symbol(stage.state))
                         .font(.system(size: DFFontSize.s10, weight: .bold))
                         .foregroundStyle(color(stage.state))
-                    Text(stage.title)
+                    Text(stage.state == .skipped ? "\(stage.title) 안 함" : stage.title)
                         .font(.system(size: DFFontSize.s10, weight: stage.state == .active ? .bold : .regular))
-                        .foregroundStyle(stage.state == .pending ? MotionLearningHUD.dim : MotionLearningHUD.text)
+                        .foregroundStyle(stage.state == .pending || stage.state == .skipped
+                                         ? MotionLearningHUD.dim : MotionLearningHUD.text)
                         .lineLimit(1)
                         .fixedSize()
                 }
@@ -578,6 +614,7 @@ struct MotionLearningStageBar: View {
         case .active: return "circle.dotted.circle"
         case .pending: return "circle"
         case .failed: return "exclamationmark.circle"
+        case .skipped: return "minus.circle"
         }
     }
 
@@ -587,6 +624,7 @@ struct MotionLearningStageBar: View {
         case .active: return MotionLearningHUD.cyan
         case .pending: return MotionLearningHUD.dim.opacity(0.6)
         case .failed: return MotionLearningHUD.red
+        case .skipped: return MotionLearningHUD.dim
         }
     }
 
@@ -596,6 +634,7 @@ struct MotionLearningStageBar: View {
         case .active: return "진행 중"
         case .pending: return "대기"
         case .failed: return "실패"
+        case .skipped: return "하지 않음"
         }
     }
 }

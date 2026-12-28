@@ -42,7 +42,26 @@ final class MotionLearningMonitorTests: XCTestCase {
         XCTAssertEqual(states(.learning), [.done, .active, .pending, .pending])
         XCTAssertEqual(states(.validating), [.done, .done, .active, .pending])
         XCTAssertEqual(states(.mirrorValidating), [.done, .done, .done, .active])
-        XCTAssertEqual(states(.finished(stoppedEarly: false), validation: true), [.done, .done, .done, .done])
+        // 짝 비교는 실제로 비교했을 때만 끝남으로 센다. 결과가 없으면 대기.
+        XCTAssertEqual(states(.finished(stoppedEarly: false), validation: true), [.done, .done, .done, .pending])
+        func finished(_ mirror: MotionLearningMonitor.MirrorOutcome) -> MotionLearningMonitor.Stage.State? {
+            MotionLearningMonitor.stages(phase: .finished(stoppedEarly: false), hasMirror: true,
+                                         hasValidation: true, mirror: mirror).last?.state
+        }
+        XCTAssertEqual(finished(.compared), .done)
+        XCTAssertEqual(finished(.skipped), .skipped)
+        XCTAssertEqual(finished(.failed), .failed)
+        XCTAssertEqual(MotionLearningMonitor.mirrorOutcome(mirror: nil, skippedAsWorse: false, error: nil), .none)
+        XCTAssertEqual(MotionLearningMonitor.mirrorOutcome(mirror: nil, skippedAsWorse: true, error: nil), .skipped)
+        XCTAssertEqual(MotionLearningMonitor.mirrorOutcome(mirror: nil, skippedAsWorse: false, error: "x"), .failed)
+        // 거울 관계가 아니라 옮기지 않은 응답은 "비교함"이 아니다.
+        let partner = MotionLearnTask(page: 13, start: "stand", pages: [9, 13], steps: 2, joints: [7, 8],
+                                      dims: 4, inReferenceSet: true)
+        let notMirror = MotionLearnMirror(
+            fromPage: 12, page: 13, task: partner,
+            residual: MotionMirrorResidual(cells: 84, maxRaw: 75, rmsDeg: 1.51, otherMaxRaw: 76, exact: false))
+        XCTAssertEqual(MotionLearningMonitor.mirrorOutcome(mirror: notMirror, skippedAsWorse: false, error: nil),
+                       .skipped)
         // 나은 동작을 못 찾고 끝났으면 비교 단계는 돌지 않았다.
         XCTAssertEqual(states(.finished(stoppedEarly: true)), [.done, .done, .pending, .pending])
         XCTAssertEqual(states(.failed("x"), mirror: false), [.failed, .failed, .failed])

@@ -768,6 +768,9 @@ struct MotionLearningResultPanel: View {
             title: status.title, detail: status.detail, phase: controller.phase,
             history: controller.history, generations: controller.generations,
             stepSeconds: controller.stepSeconds, hasMirror: controller.target.mirrorPage != nil,
+            mirror: MotionLearningMonitor.mirrorOutcome(
+                mirror: controller.mirrorValidation, skippedAsWorse: controller.mirrorSkippedAsWorse,
+                error: controller.mirrorError),
             baselineConfirm: controller.baselineConfirm, validation: controller.validation)
     }
 
