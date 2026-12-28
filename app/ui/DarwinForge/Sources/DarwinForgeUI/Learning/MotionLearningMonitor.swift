@@ -419,8 +419,7 @@ struct MotionLearningMonitorHeader: View {
                 let width = max((geo.size.width - gap * CGFloat(total - 1)) / CGFloat(total), 1)
                 HStack(spacing: gap) {
                     ForEach(0..<total, id: \.self) { index in
-                        RoundedRectangle(cornerRadius: 1.5)
-                            .fill(MotionLearningMonitor.segment(index: index, history: history).color)
+                        segmentCell(MotionLearningMonitor.segment(index: index, history: history))
                             .frame(width: width)
                     }
                 }
@@ -429,16 +428,44 @@ struct MotionLearningMonitorHeader: View {
             .accessibilityElement()
             .accessibilityLabel("학습 진행")
             .accessibilityValue("\(done) / \(generations) 세대")
-            HStack {
+            HStack(spacing: DFSpace.sm) {
                 Text("세대 \(done) / \(generations)")
-                Spacer(minLength: DFSpace.xs)
+                    .font(.system(size: DFFontSize.s10, weight: .semibold, design: .monospaced))
+                Spacer(minLength: 0)
+                segmentLegend(.improved, "새 최고")
+                segmentLegend(.rejected, "기각")
                 if let remaining {
-                    Text("남은 시간 " + MotionLearningMonitor.durationText(remaining))
+                    Text(MotionLearningMonitor.durationText(remaining) + " 남음")
+                        .font(.system(size: DFFontSize.s10, weight: .semibold, design: .monospaced))
                 }
             }
-            .font(.system(size: DFFontSize.s10, weight: .semibold, design: .monospaced))
+            .lineLimit(1)
             .foregroundStyle(MotionLearningHUD.dim)
         }
+    }
+
+    /// 칸 하나. 색만으로 가르지 않는다(흑백 테마·색각): 새 최고는 꽉 찬 칸, 기각은 속 빈 테두리 칸,
+    /// 그 밖의 끝난 세대는 낮은 칸이다.
+    @ViewBuilder
+    private func segmentCell(_ segment: MotionLearningMonitor.Segment) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 1.5)
+        switch segment {
+        case .rejected:
+            shape.strokeBorder(segment.color, lineWidth: 1.5)
+        case .done:
+            shape.fill(segment.color).padding(.vertical, 2.5)
+        case .improved, .pending:
+            shape.fill(segment.color)
+        }
+    }
+
+    private func segmentLegend(_ segment: MotionLearningMonitor.Segment, _ label: String) -> some View {
+        HStack(spacing: 3) {
+            segmentCell(segment).frame(width: 7, height: 10)
+            Text(label).font(.system(size: DFFontSize.s10, weight: .semibold))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
     }
 }
 
@@ -663,8 +690,9 @@ struct MotionLearningProgressChart: View {
                  ?? (history.last.map(MotionLearningMonitor.readout) ?? ""))
                 .font(.system(size: DFFontSize.s10, design: .monospaced))
                 .foregroundStyle(DFColor.textPrimary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                // 확인 결과가 붙은 세대는 두 줄이 된다. 가리킬 때마다 그래프가 위아래로 튀지 않게 늘 두 줄을 잡아 둔다.
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .top, spacing: DFSpace.xs) {
                 axis(top: String(format: "%.0f", high), bottom: String(format: "%.0f", low), caption: "비용")
                     .frame(width: Self.axisWidth, height: Self.costHeight)
