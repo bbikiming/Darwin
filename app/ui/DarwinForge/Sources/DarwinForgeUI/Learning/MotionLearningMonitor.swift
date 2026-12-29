@@ -992,6 +992,9 @@ struct MotionLearningCompareHeadline: View {
                 }
                 .font(.system(size: DFFontSize.s10, weight: .bold))
             }
+            // 좁은 패널에서 "+14%p" 가 "+14%" / "p" 로 쪼개지지 않게 — 줄어드는 쪽은 큰 숫자다.
+            .lineLimit(1)
+            .fixedSize()
         }
         .padding(DFSpace.sm)
         .background(verdict.tint.opacity(DFOpacity.o10), in: RoundedRectangle(cornerRadius: DFRadius.sm))
@@ -1013,6 +1016,8 @@ struct MotionLearningCompareHeadline: View {
                 Text("%").font(.system(size: DFFontSize.s12, weight: .bold))
             }
             .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
         }
     }
 }
